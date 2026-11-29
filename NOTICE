@@ -1,0 +1,3 @@
+QuakeStop uses seismic waveform data from public FDSN data centres. Each record's
+network, data centre, source URL, DOI/licence and retrieval date are listed in
+corpus/out/manifest.json, produced by the corpus builder.

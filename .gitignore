@@ -1,0 +1,20 @@
+# secrets
+.env
+.env.*
+!.env.example
+target/**/qs.env
+# build output
+target/build/
+target/**/*.o
+console/.next/
+console/node_modules/
+console/data/
+corpus/out/
+corpus/.venv/
+model/out/*.ubj
+model/.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+# local QEMU state
+qemu/
