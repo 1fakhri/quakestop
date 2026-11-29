@@ -1,0 +1,5 @@
+* text=auto eol=lf
+*.png binary
+*.qsr binary
+*.onnx binary
+*.mseed binary
