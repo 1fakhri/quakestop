@@ -30,6 +30,11 @@ typedef struct {
 #define QS_H_FLAT   4
 #define QS_H_SPIKE  8
 #define QS_H_CLIP   16
+#define QS_H_SKEW   32   /* origin time later than arrival time by > tolerance (station clock ahead) */
+/* Flags that take a station OUT of the vote / dense-mode healthy_mask. SPIKE and CLIP are
+ * informational only: they fire on genuine strong motion and must not exclude a station.
+ *   healthy_mask bit i = !(flags_i & QS_H_EXCLUDE_MASK) */
+#define QS_H_EXCLUDE_MASK  (QS_H_GAP | QS_H_STALE | QS_H_FLAT | QS_H_SKEW)
 
 /* Status message types */
 #define QS_ST_DECISION  1

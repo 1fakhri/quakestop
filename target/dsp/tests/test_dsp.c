@@ -89,6 +89,7 @@ static qs_pkt_t mkpkt(uint32_t seq, uint64_t origin, uint64_t late_ns, float (*g
     return p;
 }
 static float noise(void) { return 0.01f * rnd(); }
+static float offnoise(void) { return 0.5f + 0.01f * rnd(); }
 static float constant(void) { return 0.5f; }
 
 static void health_gap_stale_flat_spike(void)
@@ -127,6 +128,96 @@ static void health_gap_stale_flat_spike(void)
     CHECK((f & QS_H_FLAT) != 0);
 }
 
+
+static void stalta_dc_offset(void)
+{
+    /* 0.01 m/s^2 DC offset must not blind the detector to a P wave 10x the noise. */
+    qs_stalta_t s; qs_stalta_init(&s, 0.2f, 10.0f, 100.0f);
+    for (int i = 0; i < 2000; i++) qs_stalta_push(&s, 0.01f + 1e-4f * rnd());
+    float maxr = 0.0f;
+    for (int i = 0; i < 100; i++) {
+        float r = qs_stalta_push(&s, 0.01f + 1e-3f * rnd());
+        if (r > maxr) maxr = r;
+    }
+    CHECK(maxr > 5.0f);
+}
+
+static void onsite_cold_start_bias(void)
+{
+    /* Quiet station with a 0.01 m/s^2 offset: a cold-initialised window must not report. */
+    qs_onsite_t o; qs_onsite_out_t out; memset(&out, 0, sizeof out);
+    qs_onsite_init(&o, 100.0f);
+    for (int i = 0; i < 1000; i++) {                       /* 10 s, no trigger */
+        qs_onsite_push(&o, 0.01f + 1e-4f * rnd(), &out);
+        CHECK(out.ready == 0);
+    }
+    qs_onsite_trigger(&o);                                  /* too early: filter not warm */
+    for (int i = 0; i < 300; i++) qs_onsite_push(&o, 0.01f + 1e-4f * rnd(), &out);
+    CHECK(out.ready == 0);
+    for (int i = 0; i < 2000; i++) {                        /* warm now, no trigger */
+        qs_onsite_push(&o, 0.01f + 1e-4f * rnd(), &out);
+        CHECK(out.ready == 0);
+    }
+    qs_onsite_trigger(&o);
+    for (int i = 0; i < 300; i++) qs_onsite_push(&o, 0.01f + 1e-4f * rnd(), &out);
+    CHECK(out.ready == 1);
+    CHECK(out.pd_cm < 0.05f);                               /* offset removed: no false Pd */
+}
+
+static void health_dc_offset_spike(void)
+{
+    qs_health_t h; qs_health_init(&h);
+    uint64_t t = QS_NS_PER_S; uint32_t seq = 1; uint16_t f = 0;
+    for (int i = 0; i < 30; i++, seq++, t += 100000000ull) {
+        qs_pkt_t p = mkpkt(seq, t, 5000000ull, offnoise);
+        f = qs_health_update(&h, &p, p.t_arrival_ns);
+    }
+    CHECK(f == 0);
+    qs_pkt_t sp = mkpkt(seq, t, 5000000ull, offnoise);
+    sp.z[3] += 1.0f;                                        /* huge vs 0.006 rms, small vs offset^2 */
+    f = qs_health_update(&h, &sp, sp.t_arrival_ns);
+    CHECK((f & QS_H_SPIKE) != 0);
+}
+
+static void health_clock_skew(void)
+{
+    qs_health_t h; qs_health_init(&h);
+    uint64_t t = 1000ull * QS_NS_PER_S;
+    qs_pkt_t p = mkpkt(1, t, 5000000ull, noise);
+    CHECK((qs_health_update(&h, &p, p.t_arrival_ns) & QS_H_SKEW) == 0);
+    qs_pkt_t q = mkpkt(2, t + 100000000ull, 0, noise);      /* station clock 1 s ahead of arrival */
+    q.t_arrival_ns = q.t_origin_ns - 1000000000ull;
+    CHECK((qs_health_update(&h, &q, q.t_arrival_ns) & QS_H_SKEW) != 0);
+    qs_pkt_t r = mkpkt(3, t + 200000000ull, 0, noise);      /* 50 ms ahead: within tolerance */
+    r.t_arrival_ns = r.t_origin_ns - 50000000ull;
+    CHECK((qs_health_update(&h, &r, r.t_arrival_ns) & QS_H_SKEW) == 0);
+    /* packet times and vote times share the wall clock */
+    uint64_t w = qs_wall_ns();
+    CHECK(w > 1500000000ull * QS_NS_PER_S);                 /* after 2017: UTC epoch, not boot time */
+}
+
+static void health_exclude_mask(void)
+{
+    CHECK((QS_H_EXCLUDE_MASK & (QS_H_GAP | QS_H_STALE | QS_H_FLAT | QS_H_SKEW)) ==
+          (QS_H_GAP | QS_H_STALE | QS_H_FLAT | QS_H_SKEW));
+    CHECK((QS_H_EXCLUDE_MASK & (QS_H_SPIKE | QS_H_CLIP)) == 0);
+}
+
+static void vote_possible_and_invalid(void)
+{
+    CHECK(qs_vote_possible(3, 2, 7u) == 1);
+    CHECK(qs_vote_possible(3, 2, 5u) == 1);
+    CHECK(qs_vote_possible(3, 2, 1u) == 0);                 /* only 1 healthy: fall back to on-site */
+    CHECK(qs_vote_possible(3, 2, 0u) == 0);
+    CHECK(qs_vote_possible(3, 2, 0xF8u) == 0);              /* bits beyond n ignored */
+    CHECK(qs_vote_possible(0, 1, 1u) == 0);
+    CHECK(qs_vote_possible(3, 0, 7u) == 0);
+    qs_trig_t tr[3] = { { 5 }, { 6 }, { 7 } };
+    CHECK(qs_vote(tr, 3, 0, 10, 10, 7u) == 0);              /* k < 1 invalid, not clamped */
+    CHECK(qs_vote(tr, 0, 1, 10, 10, 7u) == 0);              /* n <= 0 invalid */
+    CHECK(qs_vote(tr, 3, 3, 10, 10, 7u) == 1);
+}
+
 static void clock_sane(void)
 {
     uint64_t a = qs_now_ns(), b = qs_now_ns();
@@ -141,6 +232,12 @@ int main(void)
     TH_RUN(onsite_known_pulse);
     TH_RUN(mmi_roundtrip);
     TH_RUN(health_gap_stale_flat_spike);
+    TH_RUN(stalta_dc_offset);
+    TH_RUN(onsite_cold_start_bias);
+    TH_RUN(health_dc_offset_spike);
+    TH_RUN(health_clock_skew);
+    TH_RUN(health_exclude_mask);
+    TH_RUN(vote_possible_and_invalid);
     TH_RUN(clock_sane);
     TH_DONE();
 }
