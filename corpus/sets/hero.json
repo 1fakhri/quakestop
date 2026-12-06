@@ -1,0 +1,80 @@
+{
+ "set_id": "hero",
+ "events": [
+  {
+   "event_id": "hero-napa-72282711",
+   "class": "local",
+   "catalog": "NCEDC",
+   "catalog_id": "72282711",
+   "data_centre": "NCEDC",
+   "networks": "BK,NC",
+   "origin_time": "2014-08-24T10:20:44.070Z",
+   "mag": 6.02,
+   "lat": 38.2152,
+   "lon": -122.3123,
+   "depth_km": 11.1,
+   "site": {
+    "name": "Oakland",
+    "lat": 37.8,
+    "lon": -122.27
+   },
+   "search_radius_deg": 1.5
+  },
+  {
+   "event_id": "hero-ridgecrest-38457511",
+   "class": "local",
+   "catalog": "SCEDC",
+   "catalog_id": "38457511",
+   "data_centre": "SCEDC",
+   "networks": "CI",
+   "origin_time": "2019-07-06T03:19:53.040Z",
+   "mag": 7.1,
+   "lat": 35.7695,
+   "lon": -117.5993,
+   "depth_km": 8.0,
+   "site": {
+    "name": "Ridgecrest",
+    "lat": 35.62,
+    "lon": -117.67
+   },
+   "search_radius_deg": 1.5
+  },
+  {
+   "event_id": "hero-ridgecrest-38443183",
+   "class": "local",
+   "catalog": "SCEDC",
+   "catalog_id": "38443183",
+   "data_centre": "SCEDC",
+   "networks": "CI",
+   "origin_time": "2019-07-04T17:33:49.000Z",
+   "mag": 6.4,
+   "lat": 35.7053,
+   "lon": -117.5038,
+   "depth_km": 10.5,
+   "site": {
+    "name": "Ridgecrest",
+    "lat": 35.62,
+    "lon": -117.67
+   },
+   "search_radius_deg": 1.5
+  },
+  {
+   "event_id": "hero-cianjur-20221121",
+   "class": "local",
+   "catalog": "manual: origin time/Mw from task brief (GEOFON, 2022-11-21 06:21:11 UTC, Mw 5.49); epicentre approximate",
+   "data_centre": "GEOFON",
+   "networks": "GE",
+   "origin_time": "2022-11-21T06:21:11.000Z",
+   "mag": 5.49,
+   "lat": -6.84,
+   "lon": 107.05,
+   "site": {
+    "name": "Cianjur",
+    "lat": -6.82,
+    "lon": 107.14
+   },
+   "search_radius_deg": 6.0,
+   "link_delay_ms": 40
+  }
+ ]
+}

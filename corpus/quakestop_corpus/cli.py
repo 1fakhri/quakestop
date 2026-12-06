@@ -1,0 +1,34 @@
+import argparse
+import sys
+from collections import Counter
+from pathlib import Path
+
+from .fetch import Fetcher
+from .manifest import build_set
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="qs-corpus")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    b = sub.add_parser("build", help="fetch, convert, label and write .qsr files + manifest.json")
+    b.add_argument("--set", required=True)
+    b.add_argument("--out", default="out/")
+    b.add_argument("--cache", default=None, help="default: <out>/cache")
+    s = sub.add_parser("select", help="pick events from FDSN catalogs and write sets/*.json")
+    s.add_argument("--sets-dir", default="sets")
+    s.add_argument("--cache", default="out/cache")
+    a = ap.parse_args(argv)
+    if a.cmd == "build":
+        out = Path(a.out)
+        m = build_set(a.set, Fetcher(a.cache or out / "cache"), out)
+        c = Counter(e["class"] for e in m["events"])
+        stops = sum(1 for e in m["events"] if e["class"].startswith("local") and e["expected"] == "stop")
+        print(f"events {len(m['events'])} {dict(c)}; local expected stop: {stops}; dropped {len(m['dropped'])}")
+    else:
+        from .select import run_select
+        run_select(Fetcher(a.cache), Path(a.sets_dir))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
