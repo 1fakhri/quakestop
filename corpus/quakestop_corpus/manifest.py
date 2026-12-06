@@ -58,6 +58,14 @@ def _candidates(inv, site, t1, t2):
     return sorted(out, key=lambda c: c["site_dist_km"])
 
 
+def to_acc_100hz(data, fs, band):
+    """Production conversion of a response-corrected trace to m/s^2 at 100 Hz: accelerometer (HN) data is
+    already acceleration and is resampled; broadband (HH/BH) data is velocity and is differentiated."""
+    if band == "HN":
+        return convert.resample_to_100(data, fs)
+    return convert.velocity_to_acceleration_100hz(data, fs)
+
+
 def _process(fetcher, catalog, cand, band, loc, t0, n):
     """Download + response removal + 100 Hz regrid for one station/band. Returns (3,n) array, url."""
     pt1, pt2 = t0 - PAD_S, t0 + n / convert.RATE_HZ + PAD_S
@@ -65,7 +73,10 @@ def _process(fetcher, catalog, cand, band, loc, t0, n):
     st, url = fetcher.waveforms(catalog, cand["net"], cand["sta"], loc, cha, pt1, pt2)
     if st is None:
         raise NoData("no waveform data")
-    st.merge(method=1)
+    try:
+        st.merge(method=1)
+    except Exception as e:  # inconsistent sampling rate / dtype: one bad record must not abort the build
+        raise NoData(f"merge failed: {e}")
     if len(st) != 3 or any(np.ma.isMaskedArray(tr.data) for tr in st):
         raise NoData("data gaps or incomplete components")
     if any(tr.stats.starttime > t0 - 5 or tr.stats.endtime < t0 + n / 100.0 + 5 for tr in st):
@@ -78,7 +89,7 @@ def _process(fetcher, catalog, cand, band, loc, t0, n):
     st.taper(0.05)
     nyq = min(tr.stats.sampling_rate for tr in st) / 2
     try:
-        st.remove_response(inventory=inv, output="ACC",
+        st.remove_response(inventory=inv, output="ACC" if band == "HN" else "VEL",
                            pre_filt=(0.02, 0.05, min(40.0, 0.8 * nyq), min(48.0, 0.95 * nyq)))
         if {tr.stats.channel[2] for tr in st} != {"Z", "N", "E"}:
             st.rotate("->ZNE", inventory=inv)
@@ -88,7 +99,7 @@ def _process(fetcher, catalog, cand, band, loc, t0, n):
     rows = []
     for c in "ZNE":
         tr = by[c]
-        y = convert.resample_to_100(tr.data, tr.stats.sampling_rate)
+        y = to_acc_100hz(tr.data, tr.stats.sampling_rate, band)
         rows.append(convert.regrid(y, tr.stats.starttime.timestamp, t0.timestamp, n))
     arr = np.vstack(rows)
     if not np.isfinite(arr).all():
@@ -130,6 +141,8 @@ def process_event(entry, fetcher, want=3, max_tries=30):
 def _inject_fault(acc, fault):
     a, rate = acc.copy(), convert.RATE_HZ
     i, k = int(fault["t_start_s"] * rate), int(fault["duration_s"] * rate)
+    if i < 1 or k < 1 or i + k > a.shape[1]:
+        raise ValueError(f"fault window [{i}, {i + k}) outside record of {a.shape[1]} samples: {fault}")
     if fault["kind"] == "spike":
         a[:, i:i + k] = fault["amplitude_ms2"]
     elif fault["kind"] == "gap":
@@ -145,6 +158,8 @@ def build_event(entry, fetcher, out_dir, retrieved):
     t0, n, sts = process_event(entry, fetcher)
     site_rec = label.label_record(sts[0]["acc"], convert.RATE_HZ)
     fault = entry.get("fault")
+    if fault and fault.get("station_index", 0) >= len(sts):
+        raise NoData(f"fault station_index {fault['station_index']} but only {len(sts)} stations")
     delay = int(entry.get("link_delay_ms", 0))
     t0_ns = int(round(t0.timestamp * 1e9))
     stations = []
@@ -170,7 +185,7 @@ def build_event(entry, fetcher, out_dir, retrieved):
         "expected": site_rec["expected"], "site_mmi": round(site_rec["site_mmi"], 2),
         "t_strong_ns": None if site_rec["t_strong_s"] is None else int(round(site_rec["t_strong_s"] * 1e9)),
         "class": cls, "t0_ns": t0_ns, "n_samples": n, "catalog": entry.get("catalog"),
-        "data_centre": entry["data_centre"],
+        "data_centre": entry["data_centre"], "site_mode": entry.get("site_mode", "fixed"),
         **({"label_note": "injected fault"} if cls == "glitch" else {}),
     }
 
@@ -189,7 +204,11 @@ def build_set(set_path, fetcher, out_dir, log=print):
     manifest = {
         "set_id": spec.get("set_id"), "retrieved": retrieved, "format": "QSR1 100 Hz Z,N,E float32 m/s^2",
         "t_strong_ns_reference": "nanoseconds after t0_ns (the start of every station file of the event)",
-        "labelling": "Worden et al. 2012 PGA->MMI on the site (first-listed) station's horizontal PGA; stop iff MMI >= 4.0",
+        "labelling": "Worden et al. 2012 PGA->MMI on the site (first-listed) station's horizontal PGA; stop iff MMI >= 4.0. "
+        "BIASES: (1) site_mode 'epicentral' events (strong-*) were kept only if they labelled 'stop' "
+        "(outcome-selected), so they must not be used to estimate stop base rates; (2) for those the site "
+        "station is ~4-24 km from the epicentre whereas 'fixed'-site no_stop cases are ~10-100 km, so "
+        "distance correlates with label: stratify evaluation by site_mode.",
         "events": events, "dropped": dropped}
     Path(out_dir).mkdir(parents=True, exist_ok=True)
     (Path(out_dir) / "manifest.json").write_text(json.dumps(manifest, indent=1))

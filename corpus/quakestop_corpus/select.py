@@ -30,7 +30,7 @@ def _local_entry(ev, centre, site, networks, radius=1.5, prefix=None):
             "catalog_id": ev["catalog_id"], "data_centre": centre, "networks": networks,
             "origin_time": _iso(ev["origin_time"]), "mag": round(ev["mag"], 2), "lat": round(ev["lat"], 4),
             "lon": round(ev["lon"], 4), "depth_km": round(ev["depth_km"], 1), "site": site,
-            "search_radius_deg": radius}
+            "search_radius_deg": radius, "site_mode": "fixed"}
 
 
 def _largest(fetcher, centre, t1, t2, minmag, site, radius=1.5):
@@ -98,11 +98,11 @@ def select_local(fetcher, heroes, log, n_rc=24, n_bay=18):
     return chosen
 
 
-def select_strong(fetcher, heroes, log, want=14):
+def select_strong(fetcher, heroes, log, want=14, exclude=()):
     """Stronger local events with the metro-line site placed at the epicentral region, so that enough
     cases genuinely cross MMI 4.0 (Oakland/Ridgecrest-anchored events rarely do). Kept only if the
     labelled record says "stop" (balance: the site-anchored events above supply the no_stop cases)."""
-    hero_ids = {h["catalog_id"] for h in heroes if h.get("catalog_id")}
+    hero_ids = {h["catalog_id"] for h in heroes if h.get("catalog_id")} | set(exclude)
     pools = (("SCEDC", "CI", 34.3, -117.8, 3.0), ("NCEDC", "BK,NC", 37.5, -122.0, 2.5))
     out = []
     for centre, nets, lat, lon, rad in pools:
@@ -116,6 +116,7 @@ def select_strong(fetcher, heroes, log, want=14):
                 break
             site = {"name": f"epicentral-{ev['catalog_id']}", "lat": round(ev["lat"], 3), "lon": round(ev["lon"], 3)}
             ent = _local_entry(ev, centre, site, nets, radius=0.4, prefix=f"strong-{centre.lower()}")
+            ent["site_mode"] = "epicentral"
             try:
                 t0, n, sts = process_event(ent, fetcher, max_tries=6)
             except NoData as e:
@@ -186,7 +187,7 @@ def run_select(fetcher, sets_dir, log=print):
     (sets_dir / "hero.json").write_text(json.dumps({"set_id": "hero", "events": heroes}, indent=1))
     log("hero set written")
     local = select_local(fetcher, heroes, log)
-    strong = select_strong(fetcher, heroes, log)
+    strong = select_strong(fetcher, heroes, log, exclude={e["catalog_id"] for e in local})
     local = local + strong
     tele = select_teleseisms(fetcher, log)
     gl = select_glitches(fetcher, log)

@@ -1,13 +1,13 @@
 import numpy as np
 
-from quakestop_corpus import convert
+from quakestop_corpus import convert, manifest
 
 
 def test_velocity_to_acceleration_100hz():
     fs = 200.0
     t = np.arange(0, 20, 1 / fs)
     v = 1.0 * np.sin(2 * np.pi * 1.0 * t)  # 1 cm/s amplitude, 1 Hz
-    a = convert.velocity_to_acceleration_100hz(v, fs)
+    a = manifest.to_acc_100hz(v, fs, "HH")  # production path for velocity (broadband) channels
     assert len(a) == 2000  # 20 s at exactly 100 Hz
     amp = np.max(np.abs(a[300:-300]))  # skip filter edges
     assert abs(amp - 2 * np.pi) / (2 * np.pi) < 0.01
@@ -38,3 +38,10 @@ def test_regrid_aligns_to_common_grid():
     out = convert.regrid(y, 100.003, 100.0 + 1.0, 500)
     # grid sample j is at 101.0 + j/100 -> index (101.0 - 100.003)*100 + j
     assert np.allclose(out, 99.7 + np.arange(500))
+
+
+def test_accelerometer_band_is_resampled_not_differentiated():
+    fs = 200.0
+    t = np.arange(0, 10, 1 / fs)
+    a = manifest.to_acc_100hz(np.sin(2 * np.pi * t), fs, "HN")
+    assert len(a) == 1000 and abs(np.max(np.abs(a[100:-100])) - 1.0) < 0.02

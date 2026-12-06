@@ -18,7 +18,8 @@
     "lat": 37.8,
     "lon": -122.27
    },
-   "search_radius_deg": 1.5
+   "search_radius_deg": 1.5,
+   "site_mode": "fixed"
   },
   {
    "event_id": "hero-ridgecrest-38457511",
@@ -37,7 +38,8 @@
     "lat": 35.62,
     "lon": -117.67
    },
-   "search_radius_deg": 1.5
+   "search_radius_deg": 1.5,
+   "site_mode": "fixed"
   },
   {
    "event_id": "hero-ridgecrest-38443183",
@@ -56,7 +58,8 @@
     "lat": 35.62,
     "lon": -117.67
    },
-   "search_radius_deg": 1.5
+   "search_radius_deg": 1.5,
+   "site_mode": "fixed"
   },
   {
    "event_id": "scedc-38457687",
@@ -75,7 +78,8 @@
     "lat": 35.62,
     "lon": -117.67
    },
-   "search_radius_deg": 1.5
+   "search_radius_deg": 1.5,
+   "site_mode": "fixed"
   },
   {
    "event_id": "scedc-38457847",
@@ -94,7 +98,8 @@
     "lat": 35.62,
     "lon": -117.67
    },
-   "search_radius_deg": 1.5
+   "search_radius_deg": 1.5,
+   "site_mode": "fixed"
   },
   {
    "event_id": "scedc-38450263",
@@ -113,7 +118,8 @@
     "lat": 35.62,
     "lon": -117.67
    },
-   "search_radius_deg": 1.5
+   "search_radius_deg": 1.5,
+   "site_mode": "fixed"
   },
   {
    "event_id": "scedc-38457487",
@@ -132,7 +138,8 @@
     "lat": 35.62,
     "lon": -117.67
    },
-   "search_radius_deg": 1.5
+   "search_radius_deg": 1.5,
+   "site_mode": "fixed"
   },
   {
    "event_id": "scedc-38457703",
@@ -151,7 +158,8 @@
     "lat": 35.62,
     "lon": -117.67
    },
-   "search_radius_deg": 1.5
+   "search_radius_deg": 1.5,
+   "site_mode": "fixed"
   },
   {
    "event_id": "scedc-38548295",
@@ -170,7 +178,8 @@
     "lat": 35.62,
     "lon": -117.67
    },
-   "search_radius_deg": 1.5
+   "search_radius_deg": 1.5,
+   "site_mode": "fixed"
   },
   {
    "event_id": "scedc-38485391",
@@ -189,7 +198,8 @@
     "lat": 35.62,
     "lon": -117.67
    },
-   "search_radius_deg": 1.5
+   "search_radius_deg": 1.5,
+   "site_mode": "fixed"
   },
   {
    "event_id": "scedc-38453279",
@@ -208,7 +218,8 @@
     "lat": 35.62,
     "lon": -117.67
    },
-   "search_radius_deg": 1.5
+   "search_radius_deg": 1.5,
+   "site_mode": "fixed"
   },
   {
    "event_id": "scedc-38443215",
@@ -227,7 +238,8 @@
     "lat": 35.62,
     "lon": -117.67
    },
-   "search_radius_deg": 1.5
+   "search_radius_deg": 1.5,
+   "site_mode": "fixed"
   },
   {
    "event_id": "scedc-38585023",
@@ -246,7 +258,8 @@
     "lat": 35.62,
     "lon": -117.67
    },
-   "search_radius_deg": 1.5
+   "search_radius_deg": 1.5,
+   "site_mode": "fixed"
   },
   {
    "event_id": "scedc-37219908",
@@ -265,7 +278,8 @@
     "lat": 35.62,
     "lon": -117.67
    },
-   "search_radius_deg": 1.5
+   "search_radius_deg": 1.5,
+   "site_mode": "fixed"
   },
   {
    "event_id": "scedc-37219740",
@@ -284,7 +298,8 @@
     "lat": 35.62,
     "lon": -117.67
    },
-   "search_radius_deg": 1.5
+   "search_radius_deg": 1.5,
+   "site_mode": "fixed"
   },
   {
    "event_id": "scedc-37219668",
@@ -303,7 +318,8 @@
     "lat": 35.62,
     "lon": -117.67
    },
-   "search_radius_deg": 1.5
+   "search_radius_deg": 1.5,
+   "site_mode": "fixed"
   },
   {
    "event_id": "scedc-37219156",
@@ -322,7 +338,8 @@
     "lat": 35.62,
     "lon": -117.67
    },
-   "search_radius_deg": 1.5
+   "search_radius_deg": 1.5,
+   "site_mode": "fixed"
   },
   {
    "event_id": "scedc-38583335",
@@ -341,7 +358,8 @@
     "lat": 35.62,
     "lon": -117.67
    },
-   "search_radius_deg": 1.5
+   "search_radius_deg": 1.5,
+   "site_mode": "fixed"
   },
   {
    "event_id": "scedc-38522647",
@@ -360,7 +378,8 @@
     "lat": 35.62,
     "lon": -117.67
    },
-   "search_radius_deg": 1.5
+   "search_radius_deg": 1.5,
+   "site_mode": "fixed"
   },
   {
    "event_id": "scedc-39232936",
@@ -379,7 +398,8 @@
     "lat": 35.62,
     "lon": -117.67
    },
-   "search_radius_deg": 1.5
+   "search_radius_deg": 1.5,
+   "site_mode": "fixed"
   },
   {
    "event_id": "scedc-38461007",
@@ -398,7 +418,8 @@
     "lat": 35.62,
     "lon": -117.67
    },
-   "search_radius_deg": 1.5
+   "search_radius_deg": 1.5,
+   "site_mode": "fixed"
   },
   {
    "event_id": "scedc-38446159",
@@ -417,7 +438,8 @@
     "lat": 35.62,
     "lon": -117.67
    },
-   "search_radius_deg": 1.5
+   "search_radius_deg": 1.5,
+   "site_mode": "fixed"
   },
   {
    "event_id": "scedc-38467815",
@@ -436,7 +458,8 @@
     "lat": 35.62,
     "lon": -117.67
    },
-   "search_radius_deg": 1.5
+   "search_radius_deg": 1.5,
+   "site_mode": "fixed"
   },
   {
    "event_id": "scedc-38457967",
@@ -455,7 +478,8 @@
     "lat": 35.62,
     "lon": -117.67
    },
-   "search_radius_deg": 1.5
+   "search_radius_deg": 1.5,
+   "site_mode": "fixed"
   },
   {
    "event_id": "scedc-37421925",
@@ -474,7 +498,8 @@
     "lat": 35.62,
     "lon": -117.67
    },
-   "search_radius_deg": 1.5
+   "search_radius_deg": 1.5,
+   "site_mode": "fixed"
   },
   {
    "event_id": "scedc-37222508",
@@ -493,7 +518,8 @@
     "lat": 35.62,
     "lon": -117.67
    },
-   "search_radius_deg": 1.5
+   "search_radius_deg": 1.5,
+   "site_mode": "fixed"
   },
   {
    "event_id": "scedc-38447623",
@@ -512,7 +538,8 @@
     "lat": 35.62,
     "lon": -117.67
    },
-   "search_radius_deg": 1.5
+   "search_radius_deg": 1.5,
+   "site_mode": "fixed"
   },
   {
    "event_id": "ncedc-73799091",
@@ -531,7 +558,28 @@
     "lat": 37.8,
     "lon": -122.27
    },
-   "search_radius_deg": 1.5
+   "search_radius_deg": 1.5,
+   "site_mode": "fixed"
+  },
+  {
+   "event_id": "ncedc-72737985",
+   "class": "local",
+   "catalog": "NCEDC",
+   "catalog_id": "72737985",
+   "data_centre": "NCEDC",
+   "networks": "BK,NC",
+   "origin_time": "2016-12-14T16:41:05.530Z",
+   "mag": 5.01,
+   "lat": 38.8222,
+   "lon": -122.8413,
+   "depth_km": 1.5,
+   "site": {
+    "name": "Oakland",
+    "lat": 37.8,
+    "lon": -122.27
+   },
+   "search_radius_deg": 1.5,
+   "site_mode": "fixed"
   },
   {
    "event_id": "ncedc-73292360",
@@ -550,7 +598,8 @@
     "lat": 37.8,
     "lon": -122.27
    },
-   "search_radius_deg": 1.5
+   "search_radius_deg": 1.5,
+   "site_mode": "fixed"
   },
   {
    "event_id": "ncedc-75111126",
@@ -569,7 +618,48 @@
     "lat": 37.8,
     "lon": -122.27
    },
-   "search_radius_deg": 1.5
+   "search_radius_deg": 1.5,
+   "site_mode": "fixed"
+  },
+  {
+   "event_id": "ncedc-71627835",
+   "class": "local",
+   "catalog": "NCEDC",
+   "catalog_id": "71627835",
+   "data_centre": "NCEDC",
+   "networks": "BK,NC",
+   "origin_time": "2011-08-27T07:18:21.150Z",
+   "mag": 4.64,
+   "lat": 36.5843,
+   "lon": -121.1808,
+   "depth_km": 7.5,
+   "site": {
+    "name": "Oakland",
+    "lat": 37.8,
+    "lon": -122.27
+   },
+   "search_radius_deg": 1.5,
+   "site_mode": "fixed"
+  },
+  {
+   "event_id": "ncedc-72923380",
+   "class": "local",
+   "catalog": "NCEDC",
+   "catalog_id": "72923380",
+   "data_centre": "NCEDC",
+   "networks": "BK,NC",
+   "origin_time": "2017-11-13T19:31:29.050Z",
+   "mag": 4.58,
+   "lat": 36.6305,
+   "lon": -121.2443,
+   "depth_km": 6.3,
+   "site": {
+    "name": "Oakland",
+    "lat": 37.8,
+    "lon": -122.27
+   },
+   "search_radius_deg": 1.5,
+   "site_mode": "fixed"
   },
   {
    "event_id": "ncedc-75268551",
@@ -588,7 +678,28 @@
     "lat": 37.8,
     "lon": -122.27
    },
-   "search_radius_deg": 1.5
+   "search_radius_deg": 1.5,
+   "site_mode": "fixed"
+  },
+  {
+   "event_id": "ncedc-72882765",
+   "class": "local",
+   "catalog": "NCEDC",
+   "catalog_id": "72882765",
+   "data_centre": "NCEDC",
+   "networks": "BK,NC",
+   "origin_time": "2017-08-31T15:59:16.280Z",
+   "mag": 3.52,
+   "lat": 38.621,
+   "lon": -122.7033,
+   "depth_km": 6.7,
+   "site": {
+    "name": "Oakland",
+    "lat": 37.8,
+    "lon": -122.27
+   },
+   "search_radius_deg": 1.5,
+   "site_mode": "fixed"
   },
   {
    "event_id": "ncedc-73574191",
@@ -607,7 +718,8 @@
     "lat": 37.8,
     "lon": -122.27
    },
-   "search_radius_deg": 1.5
+   "search_radius_deg": 1.5,
+   "site_mode": "fixed"
   },
   {
    "event_id": "ncedc-73510910",
@@ -626,7 +738,48 @@
     "lat": 37.8,
     "lon": -122.27
    },
-   "search_radius_deg": 1.5
+   "search_radius_deg": 1.5,
+   "site_mode": "fixed"
+  },
+  {
+   "event_id": "ncedc-71813266",
+   "class": "local",
+   "catalog": "NCEDC",
+   "catalog_id": "71813266",
+   "data_centre": "NCEDC",
+   "networks": "BK,NC",
+   "origin_time": "2012-07-09T00:01:18.140Z",
+   "mag": 3.91,
+   "lat": 38.8193,
+   "lon": -122.7962,
+   "depth_km": 3.0,
+   "site": {
+    "name": "Oakland",
+    "lat": 37.8,
+    "lon": -122.27
+   },
+   "search_radius_deg": 1.5,
+   "site_mode": "fixed"
+  },
+  {
+   "event_id": "ncedc-73105346",
+   "class": "local",
+   "catalog": "NCEDC",
+   "catalog_id": "73105346",
+   "data_centre": "NCEDC",
+   "networks": "BK,NC",
+   "origin_time": "2018-11-02T15:27:03.690Z",
+   "mag": 3.55,
+   "lat": 36.6763,
+   "lon": -121.303,
+   "depth_km": 5.3,
+   "site": {
+    "name": "Oakland",
+    "lat": 37.8,
+    "lon": -122.27
+   },
+   "search_radius_deg": 1.5,
+   "site_mode": "fixed"
   },
   {
    "event_id": "ncedc-71736656",
@@ -645,7 +798,8 @@
     "lat": 37.8,
     "lon": -122.27
    },
-   "search_radius_deg": 1.5
+   "search_radius_deg": 1.5,
+   "site_mode": "fixed"
   },
   {
    "event_id": "ncedc-71444201",
@@ -664,7 +818,48 @@
     "lat": 37.8,
     "lon": -122.27
    },
-   "search_radius_deg": 1.5
+   "search_radius_deg": 1.5,
+   "site_mode": "fixed"
+  },
+  {
+   "event_id": "ncedc-72662921",
+   "class": "local",
+   "catalog": "NCEDC",
+   "catalog_id": "72662921",
+   "data_centre": "NCEDC",
+   "networks": "BK,NC",
+   "origin_time": "2016-07-18T09:27:25.020Z",
+   "mag": 3.68,
+   "lat": 37.0295,
+   "lon": -121.1982,
+   "depth_km": 2.0,
+   "site": {
+    "name": "Oakland",
+    "lat": 37.8,
+    "lon": -122.27
+   },
+   "search_radius_deg": 1.5,
+   "site_mode": "fixed"
+  },
+  {
+   "event_id": "ncedc-72876100",
+   "class": "local",
+   "catalog": "NCEDC",
+   "catalog_id": "72876100",
+   "data_centre": "NCEDC",
+   "networks": "BK,NC",
+   "origin_time": "2017-08-24T12:54:32.120Z",
+   "mag": 3.5,
+   "lat": 38.7975,
+   "lon": -122.7795,
+   "depth_km": 1.1,
+   "site": {
+    "name": "Oakland",
+    "lat": 37.8,
+    "lon": -122.27
+   },
+   "search_radius_deg": 1.5,
+   "site_mode": "fixed"
   },
   {
    "event_id": "ncedc-75132987",
@@ -683,7 +878,8 @@
     "lat": 37.8,
     "lon": -122.27
    },
-   "search_radius_deg": 1.5
+   "search_radius_deg": 1.5,
+   "site_mode": "fixed"
   },
   {
    "event_id": "ncedc-75270286",
@@ -702,159 +898,8 @@
     "lat": 37.8,
     "lon": -122.27
    },
-   "search_radius_deg": 1.5
-  },
-  {
-   "event_id": "ncedc-71086369",
-   "class": "local",
-   "catalog": "NCEDC",
-   "catalog_id": "71086369",
-   "data_centre": "NCEDC",
-   "networks": "BK,NC",
-   "origin_time": "2014-08-24T10:21:10.840Z",
-   "mag": 3.8,
-   "lat": 38.7602,
-   "lon": -122.7257,
-   "depth_km": 0.2,
-   "site": {
-    "name": "Oakland",
-    "lat": 37.8,
-    "lon": -122.27
-   },
-   "search_radius_deg": 1.5
-  },
-  {
-   "event_id": "ncedc-73836266",
-   "class": "local",
-   "catalog": "NCEDC",
-   "catalog_id": "73836266",
-   "data_centre": "NCEDC",
-   "networks": "BK,NC",
-   "origin_time": "2023-01-23T13:58:02.950Z",
-   "mag": 3.62,
-   "lat": 37.1093,
-   "lon": -121.5168,
-   "depth_km": 5.7,
-   "site": {
-    "name": "Oakland",
-    "lat": 37.8,
-    "lon": -122.27
-   },
-   "search_radius_deg": 1.5
-  },
-  {
-   "event_id": "ncedc-73819746",
-   "class": "local",
-   "catalog": "NCEDC",
-   "catalog_id": "73819746",
-   "data_centre": "NCEDC",
-   "networks": "BK,NC",
-   "origin_time": "2022-12-17T11:39:42.860Z",
-   "mag": 3.57,
-   "lat": 37.9182,
-   "lon": -122.304,
-   "depth_km": 5.5,
-   "site": {
-    "name": "Oakland",
-    "lat": 37.8,
-    "lon": -122.27
-   },
-   "search_radius_deg": 1.5
-  },
-  {
-   "event_id": "ncedc-71667366",
-   "class": "local",
-   "catalog": "NCEDC",
-   "catalog_id": "71667366",
-   "data_centre": "NCEDC",
-   "networks": "BK,NC",
-   "origin_time": "2011-10-20T21:41:04.260Z",
-   "mag": 3.95,
-   "lat": 37.857,
-   "lon": -122.2527,
-   "depth_km": 8.0,
-   "site": {
-    "name": "Oakland",
-    "lat": 37.8,
-    "lon": -122.27
-   },
-   "search_radius_deg": 1.5
-  },
-  {
-   "event_id": "ncedc-75095671",
-   "class": "local",
-   "catalog": "NCEDC",
-   "catalog_id": "75095671",
-   "data_centre": "NCEDC",
-   "networks": "BK,NC",
-   "origin_time": "2024-12-05T18:47:36.030Z",
-   "mag": 4.27,
-   "lat": 38.8442,
-   "lon": -122.827,
-   "depth_km": 0.4,
-   "site": {
-    "name": "Oakland",
-    "lat": 37.8,
-    "lon": -122.27
-   },
-   "search_radius_deg": 1.5
-  },
-  {
-   "event_id": "ncedc-73526151",
-   "class": "local",
-   "catalog": "NCEDC",
-   "catalog_id": "73526151",
-   "data_centre": "NCEDC",
-   "networks": "BK,NC",
-   "origin_time": "2021-02-22T01:38:13.840Z",
-   "mag": 3.76,
-   "lat": 37.0457,
-   "lon": -121.4782,
-   "depth_km": 6.2,
-   "site": {
-    "name": "Oakland",
-    "lat": 37.8,
-    "lon": -122.27
-   },
-   "search_radius_deg": 1.5
-  },
-  {
-   "event_id": "ncedc-73654060",
-   "class": "local",
-   "catalog": "NCEDC",
-   "catalog_id": "73654060",
-   "data_centre": "NCEDC",
-   "networks": "BK,NC",
-   "origin_time": "2021-11-17T19:43:43.550Z",
-   "mag": 3.86,
-   "lat": 37.7892,
-   "lon": -121.9688,
-   "depth_km": 10.3,
-   "site": {
-    "name": "Oakland",
-    "lat": 37.8,
-    "lon": -122.27
-   },
-   "search_radius_deg": 1.5
-  },
-  {
-   "event_id": "ncedc-73972711",
-   "class": "local",
-   "catalog": "NCEDC",
-   "catalog_id": "73972711",
-   "data_centre": "NCEDC",
-   "networks": "BK,NC",
-   "origin_time": "2023-12-07T06:16:51.830Z",
-   "mag": 3.7,
-   "lat": 36.8508,
-   "lon": -120.9697,
-   "depth_km": 6.5,
-   "site": {
-    "name": "Oakland",
-    "lat": 37.8,
-    "lon": -122.27
-   },
-   "search_radius_deg": 1.5
+   "search_radius_deg": 1.5,
+   "site_mode": "fixed"
   },
   {
    "event_id": "strong-scedc-39493944",
@@ -873,7 +918,8 @@
     "lat": 36.447,
     "lon": -117.975
    },
-   "search_radius_deg": 0.4
+   "search_radius_deg": 0.4,
+   "site_mode": "epicentral"
   },
   {
    "event_id": "strong-scedc-14745580",
@@ -892,7 +938,8 @@
     "lat": 32.705,
     "lon": -115.911
    },
-   "search_radius_deg": 0.4
+   "search_radius_deg": 0.4,
+   "site_mode": "epicentral"
   },
   {
    "event_id": "strong-scedc-10159042",
@@ -911,7 +958,8 @@
     "lat": 32.7,
     "lon": -115.921
    },
-   "search_radius_deg": 0.4
+   "search_radius_deg": 0.4,
+   "site_mode": "epicentral"
   },
   {
    "event_id": "strong-scedc-39462536",
@@ -930,7 +978,8 @@
     "lat": 35.615,
     "lon": -117.428
    },
-   "search_radius_deg": 0.4
+   "search_radius_deg": 0.4,
+   "site_mode": "epicentral"
   },
   {
    "event_id": "strong-scedc-37088500",
@@ -949,45 +998,48 @@
     "lat": 33.024,
     "lon": -115.549
    },
-   "search_radius_deg": 0.4
+   "search_radius_deg": 0.4,
+   "site_mode": "epicentral"
   },
   {
-   "event_id": "strong-scedc-38457687",
+   "event_id": "strong-scedc-10736069",
    "class": "local",
    "catalog": "SCEDC",
-   "catalog_id": "38457687",
+   "catalog_id": "10736069",
    "data_centre": "SCEDC",
    "networks": "CI",
-   "origin_time": "2019-07-06T03:47:53.420Z",
-   "mag": 5.5,
-   "lat": 35.9012,
-   "lon": -117.7495,
-   "depth_km": 5.0,
+   "origin_time": "2010-07-07T23:53:33.480Z",
+   "mag": 5.42,
+   "lat": 33.4173,
+   "lon": -116.4747,
+   "depth_km": 12.3,
    "site": {
-    "name": "epicentral-38457687",
-    "lat": 35.901,
-    "lon": -117.749
+    "name": "epicentral-10736069",
+    "lat": 33.417,
+    "lon": -116.475
    },
-   "search_radius_deg": 0.4
+   "search_radius_deg": 0.4,
+   "site_mode": "epicentral"
   },
   {
-   "event_id": "strong-scedc-38457847",
+   "event_id": "strong-scedc-15200401",
    "class": "local",
    "catalog": "SCEDC",
-   "catalog_id": "38457847",
+   "catalog_id": "15200401",
    "data_centre": "SCEDC",
    "networks": "CI",
-   "origin_time": "2019-07-06T04:18:55.790Z",
-   "mag": 5.44,
-   "lat": 35.9102,
-   "lon": -117.6848,
-   "depth_km": 7.4,
+   "origin_time": "2012-08-26T20:57:58.220Z",
+   "mag": 5.41,
+   "lat": 33.0185,
+   "lon": -115.5403,
+   "depth_km": 8.3,
    "site": {
-    "name": "epicentral-38457847",
-    "lat": 35.91,
-    "lon": -117.685
+    "name": "epicentral-15200401",
+    "lat": 33.019,
+    "lon": -115.54
    },
-   "search_radius_deg": 0.4
+   "search_radius_deg": 0.4,
+   "site_mode": "epicentral"
   },
   {
    "event_id": "strong-ncedc-71863625",
@@ -1006,102 +1058,8 @@
     "lat": 36.31,
     "lon": -120.856
    },
-   "search_radius_deg": 0.4
-  },
-  {
-   "event_id": "strong-ncedc-73799091",
-   "class": "local",
-   "catalog": "NCEDC",
-   "catalog_id": "73799091",
-   "data_centre": "NCEDC",
-   "networks": "BK,NC",
-   "origin_time": "2022-10-25T18:42:02.710Z",
-   "mag": 5.06,
-   "lat": 37.3115,
-   "lon": -121.672,
-   "depth_km": 8.4,
-   "site": {
-    "name": "epicentral-73799091",
-    "lat": 37.312,
-    "lon": -121.672
-   },
-   "search_radius_deg": 0.4
-  },
-  {
-   "event_id": "strong-ncedc-72737985",
-   "class": "local",
-   "catalog": "NCEDC",
-   "catalog_id": "72737985",
-   "data_centre": "NCEDC",
-   "networks": "BK,NC",
-   "origin_time": "2016-12-14T16:41:05.530Z",
-   "mag": 5.01,
-   "lat": 38.8222,
-   "lon": -122.8413,
-   "depth_km": 1.5,
-   "site": {
-    "name": "epicentral-72737985",
-    "lat": 38.822,
-    "lon": -122.841
-   },
-   "search_radius_deg": 0.4
-  },
-  {
-   "event_id": "strong-ncedc-73292360",
-   "class": "local",
-   "catalog": "NCEDC",
-   "catalog_id": "73292360",
-   "data_centre": "NCEDC",
-   "networks": "BK,NC",
-   "origin_time": "2019-10-15T19:42:30.540Z",
-   "mag": 4.71,
-   "lat": 36.6455,
-   "lon": -121.274,
-   "depth_km": 10.1,
-   "site": {
-    "name": "epicentral-73292360",
-    "lat": 36.645,
-    "lon": -121.274
-   },
-   "search_radius_deg": 0.4
-  },
-  {
-   "event_id": "strong-ncedc-75111126",
-   "class": "local",
-   "catalog": "NCEDC",
-   "catalog_id": "75111126",
-   "data_centre": "NCEDC",
-   "networks": "BK,NC",
-   "origin_time": "2025-01-02T02:34:04.660Z",
-   "mag": 4.65,
-   "lat": 38.8455,
-   "lon": -122.7563,
-   "depth_km": 1.4,
-   "site": {
-    "name": "epicentral-75111126",
-    "lat": 38.846,
-    "lon": -122.756
-   },
-   "search_radius_deg": 0.4
-  },
-  {
-   "event_id": "strong-ncedc-71627835",
-   "class": "local",
-   "catalog": "NCEDC",
-   "catalog_id": "71627835",
-   "data_centre": "NCEDC",
-   "networks": "BK,NC",
-   "origin_time": "2011-08-27T07:18:21.150Z",
-   "mag": 4.64,
-   "lat": 36.5843,
-   "lon": -121.1808,
-   "depth_km": 7.5,
-   "site": {
-    "name": "epicentral-71627835",
-    "lat": 36.584,
-    "lon": -121.181
-   },
-   "search_radius_deg": 0.4
+   "search_radius_deg": 0.4,
+   "site_mode": "epicentral"
   },
   {
    "event_id": "strong-ncedc-73559265",
@@ -1120,7 +1078,108 @@
     "lat": 39.461,
     "lon": -120.314
    },
-   "search_radius_deg": 0.4
+   "search_radius_deg": 0.4,
+   "site_mode": "epicentral"
+  },
+  {
+   "event_id": "strong-ncedc-72141176",
+   "class": "local",
+   "catalog": "NCEDC",
+   "catalog_id": "72141176",
+   "data_centre": "NCEDC",
+   "networks": "BK,NC",
+   "origin_time": "2014-01-12T20:24:46.740Z",
+   "mag": 4.53,
+   "lat": 38.8135,
+   "lon": -122.8162,
+   "depth_km": 1.9,
+   "site": {
+    "name": "epicentral-72141176",
+    "lat": 38.813,
+    "lon": -122.816
+   },
+   "search_radius_deg": 0.4,
+   "site_mode": "epicentral"
+  },
+  {
+   "event_id": "strong-ncedc-73938736",
+   "class": "local",
+   "catalog": "NCEDC",
+   "catalog_id": "73938736",
+   "data_centre": "NCEDC",
+   "networks": "BK,NC",
+   "origin_time": "2023-09-19T04:13:10.380Z",
+   "mag": 4.53,
+   "lat": 37.4382,
+   "lon": -121.2958,
+   "depth_km": 3.5,
+   "site": {
+    "name": "epicentral-73938736",
+    "lat": 37.438,
+    "lon": -121.296
+   },
+   "search_radius_deg": 0.4,
+   "site_mode": "epicentral"
+  },
+  {
+   "event_id": "strong-ncedc-71508850",
+   "class": "local",
+   "catalog": "NCEDC",
+   "catalog_id": "71508850",
+   "data_centre": "NCEDC",
+   "networks": "BK,NC",
+   "origin_time": "2011-01-12T08:51:03.680Z",
+   "mag": 4.5,
+   "lat": 36.7712,
+   "lon": -121.4963,
+   "depth_km": 7.7,
+   "site": {
+    "name": "epicentral-71508850",
+    "lat": 36.771,
+    "lon": -121.496
+   },
+   "search_radius_deg": 0.4,
+   "site_mode": "epicentral"
+  },
+  {
+   "event_id": "strong-ncedc-75017972",
+   "class": "local",
+   "catalog": "NCEDC",
+   "catalog_id": "75017972",
+   "data_centre": "NCEDC",
+   "networks": "BK,NC",
+   "origin_time": "2024-06-08T19:34:29.120Z",
+   "mag": 4.48,
+   "lat": 38.814,
+   "lon": -122.8218,
+   "depth_km": 3.5,
+   "site": {
+    "name": "epicentral-75017972",
+    "lat": 38.814,
+    "lon": -122.822
+   },
+   "search_radius_deg": 0.4,
+   "site_mode": "epicentral"
+  },
+  {
+   "event_id": "strong-ncedc-73291880",
+   "class": "local",
+   "catalog": "NCEDC",
+   "catalog_id": "73291880",
+   "data_centre": "NCEDC",
+   "networks": "BK,NC",
+   "origin_time": "2019-10-15T05:33:42.810Z",
+   "mag": 4.46,
+   "lat": 37.938,
+   "lon": -122.057,
+   "depth_km": 14.0,
+   "site": {
+    "name": "epicentral-73291880",
+    "lat": 37.938,
+    "lon": -122.057
+   },
+   "search_radius_deg": 0.4,
+   "site_mode": "epicentral"
   },
   {
    "event_id": "tele-usc000nzvd",
