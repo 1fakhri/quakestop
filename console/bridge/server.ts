@@ -1,0 +1,278 @@
+import http from "node:http";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { WebSocketServer, WebSocket } from "ws";
+import { assertToken } from "./token.ts";
+import { Store } from "./db.ts";
+import { StatusdClient } from "./statusd-client.ts";
+import { MAX_LINE, validateCommand } from "./validate.ts";
+import { runValidation as runSet, DEFAULT_CORPUS_DIR } from "./runner.ts";
+import type { ConnInfo, Hello, Line, StateLine, ValidationRun } from "./types.ts";
+
+export interface BridgeOptions {
+  statusdAddr: string; // host:port of statusd
+  token: string;
+  port: number; // bridge port (0 = ephemeral, tests)
+  consolePort?: number; // default 4310
+  dbPath?: string; // default console/.data/bridge.sqlite
+  corpusDir?: string;
+  validationTimeoutMs?: number;
+  backoffMinMs?: number;
+  backoffMaxMs?: number;
+  log?: (msg: string) => void;
+}
+
+export interface Bridge {
+  port: number;
+  client: StatusdClient;
+  store: Store;
+  readonly validating: boolean;
+  runValidation(setId: string): Promise<ValidationRun>;
+  close(): Promise<void>;
+}
+
+const HOST = "127.0.0.1";
+const DEFAULT_DB = join(dirname(fileURLToPath(import.meta.url)), "..", ".data", "bridge.sqlite");
+const MAX_WS_CLIENTS = 32;
+
+export async function startBridge(opts: BridgeOptions): Promise<Bridge> {
+  const token = assertToken(opts.token);
+  const log = opts.log ?? ((m) => console.error(`[bridge] ${m}`));
+  const consolePort = opts.consolePort ?? 4310;
+  const allowedOrigins = new Set([`http://127.0.0.1:${consolePort}`, `http://localhost:${consolePort}`]);
+
+  const store = new Store(opts.dbPath ?? DEFAULT_DB);
+  const client = new StatusdClient({ addr: opts.statusdAddr, token, backoffMinMs: opts.backoffMinMs, backoffMaxMs: opts.backoffMaxMs, log });
+  const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_LINE });
+
+  let lastConn: ConnInfo = { status: "disconnected" };
+  let validating = false;
+
+  const broadcast = (msg: Record<string, unknown>) => {
+    const data = JSON.stringify(msg);
+    for (const ws of wss.clients) if (ws.readyState === WebSocket.OPEN) ws.send(data);
+  };
+  const stateMsg = () => ({ kind: "state", state: client.lastState ?? null, hello: client.lastHello ?? null });
+
+  client.on("conn", (c) => {
+    lastConn = c;
+    broadcast({ kind: "conn", ...c });
+  });
+  client.on("hello", () => broadcast(stateMsg()));
+  client.on("state", () => broadcast(stateMsg()));
+  client.on("event", (l) => {
+    try {
+      if (store.upsertEvent(l.event) !== "unchanged") broadcast({ kind: "event", event: l.event });
+    } catch (e) {
+      log(`dropped invalid event line: ${(e as Error).message}`);
+    }
+  });
+  client.on("line", (l: Line) => {
+    if (!["hello", "state", "event", "reply"].includes(l.type)) broadcast({ kind: "line", line: l });
+  });
+
+  async function runValidation(setId: string): Promise<ValidationRun> {
+    if (validating) throw new Error("validation already running");
+    validating = true;
+    try {
+      return await runSet({
+        client, store, setId, corpusDir: opts.corpusDir ?? DEFAULT_CORPUS_DIR, timeoutMs: opts.validationTimeoutMs,
+        onProgress: (run) => broadcast({ kind: "run", run }),
+      });
+    } finally {
+      validating = false;
+    }
+  }
+
+  // ---- HTTP ----
+  let boundPort = 0;
+  const hostOk = (h: string | undefined) => h === `127.0.0.1:${boundPort}` || h === `localhost:${boundPort}`;
+
+  const send = (res: http.ServerResponse, status: number, body?: unknown, origin?: string) => {
+    const headers: Record<string, string> = { "content-type": "application/json", "cache-control": "no-store" };
+    if (origin) {
+      headers["access-control-allow-origin"] = origin;
+      headers["vary"] = "Origin";
+    }
+    res.writeHead(status, headers);
+    res.end(body === undefined ? undefined : JSON.stringify(body));
+  };
+
+  function readBody(req: http.IncomingMessage): Promise<string | "too_large"> {
+    return new Promise((resolve, reject) => {
+      const chunks: Buffer[] = [];
+      let n = 0;
+      req.on("data", (c: Buffer) => {
+        n += c.length;
+        if (n > MAX_LINE) {
+          chunks.length = 0;
+          resolve("too_large");
+          req.pause();
+          req.removeAllListeners("data");
+          return;
+        }
+        chunks.push(c);
+      });
+      req.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+      req.on("error", reject);
+    });
+  }
+
+  const STATUS_FOR: Record<string, number> = { E_CMD: 400, E_ARG: 400, E_SIZE: 413, E_BUSY: 409, E_AUTH: 502 };
+
+  async function handleCommand(req: http.IncomingMessage, res: http.ServerResponse, origin: string) {
+    if (!String(req.headers["content-type"] ?? "").toLowerCase().startsWith("application/json")) return send(res, 415, { ok: false, error: "E_CMD" }, origin);
+    const declared = Number(req.headers["content-length"]);
+    if (Number.isFinite(declared) && declared > MAX_LINE) {
+      res.setHeader("connection", "close");
+      return send(res, 413, { ok: false, error: "E_SIZE" }, origin);
+    }
+    const raw = await readBody(req);
+    if (raw === "too_large") {
+      res.setHeader("connection", "close");
+      return send(res, 413, { ok: false, error: "E_SIZE" }, origin);
+    }
+    let body: any;
+    try {
+      body = JSON.parse(raw);
+    } catch {
+      return send(res, 400, { ok: false, error: "E_ARG" }, origin);
+    }
+    if (typeof body !== "object" || body === null || Array.isArray(body)) return send(res, 400, { ok: false, error: "E_ARG" }, origin);
+    const v = validateCommand(body.cmd, body.args === undefined ? [] : body.args, raw);
+    if (!v.ok) return send(res, STATUS_FOR[v.error] ?? 400, { ok: false, error: v.error }, origin);
+    if (!client.connected) return send(res, 503, { ok: false, error: "statusd not connected" }, origin);
+
+    if (v.cmd === "validate") {
+      // Run by the bridge itself (replay each corpus event, collect results).
+      if (validating) return send(res, 409, { ok: false, error: "E_BUSY" }, origin);
+      const runId = await new Promise<string | Error>((resolve) => {
+        let first = true;
+        const p = runSet({
+          client, store, setId: v.args[0] as string, corpusDir: opts.corpusDir ?? DEFAULT_CORPUS_DIR, timeoutMs: opts.validationTimeoutMs,
+          onProgress: (run) => {
+            broadcast({ kind: "run", run });
+            if (first) {
+              first = false;
+              resolve(run.id);
+            }
+          },
+        });
+        validating = true;
+        p.then(
+          () => {
+            validating = false;
+          },
+          (e: Error) => {
+            validating = false;
+            resolve(e);
+          },
+        );
+      });
+      if (runId instanceof Error) return send(res, 400, { ok: false, error: "E_ARG", detail: runId.message }, origin);
+      return send(res, 202, { ok: true, run_id: runId }, origin);
+    }
+
+    try {
+      const reply = await client.sendCommand(v.cmd, v.args);
+      return send(res, reply.ok ? 200 : STATUS_FOR[reply.error ?? ""] ?? 400, reply, origin);
+    } catch (e) {
+      return send(res, 503, { ok: false, error: (e as Error).message }, origin);
+    }
+  }
+
+  const server = http.createServer(async (req, res) => {
+    try {
+      if (!hostOk(req.headers.host)) return send(res, 403, { error: "bad host" });
+      const origin = req.headers.origin;
+      if (origin !== undefined && !allowedOrigins.has(origin)) return send(res, 403, { error: "origin not allowed" });
+      const url = new URL(req.url ?? "/", "http://x");
+      const path = url.pathname;
+      const method = req.method ?? "GET";
+
+      if (method === "OPTIONS") {
+        if (!origin) return send(res, 403, { error: "origin required" });
+        res.writeHead(204, {
+          "access-control-allow-origin": origin,
+          "access-control-allow-methods": "GET, POST, OPTIONS",
+          "access-control-allow-headers": "content-type",
+          "access-control-max-age": "600",
+          vary: "Origin",
+        });
+        return res.end();
+      }
+
+      if (path === "/api/commands") {
+        if (method !== "POST") return send(res, 405, { error: "method not allowed" }, origin);
+        if (!origin) return send(res, 403, { error: "origin required" });
+        return await handleCommand(req, res, origin);
+      }
+      if (method !== "GET") return send(res, 405, { error: "method not allowed" }, origin);
+
+      const limit = Math.min(500, Math.max(1, Number(url.searchParams.get("limit")) || 200));
+      if (path === "/api/events") return send(res, 200, store.listEvents(limit), origin);
+      if (path === "/api/runs") return send(res, 200, store.listRuns(limit), origin);
+      if (path === "/api/state") return send(res, 200, { conn: lastConn, ...stateMsg(), validating }, origin);
+      const m = /^\/api\/(events|runs)\/([^/]{1,128})$/.exec(path);
+      if (m) {
+        let id: string;
+        try {
+          id = decodeURIComponent(m[2]);
+        } catch {
+          return send(res, 400, { error: "bad id" }, origin);
+        }
+        const found = m[1] === "events" ? store.getEvent(id) : store.getRun(id);
+        return found ? send(res, 200, found, origin) : send(res, 404, { error: "not found" }, origin);
+      }
+      return send(res, 404, { error: "not found" }, origin);
+    } catch (e) {
+      log(`request error: ${(e as Error).message}`);
+      if (!res.headersSent) send(res, 500, { error: "internal error" });
+    }
+  });
+
+  // ---- WebSocket upgrade: same-origin only ----
+  server.on("upgrade", (req, socket, head) => {
+    const deny = (code: number, text: string) => {
+      socket.write(`HTTP/1.1 ${code} ${text}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
+      socket.destroy();
+    };
+    const path = new URL(req.url ?? "/", "http://x").pathname;
+    if (path !== "/ws") return deny(404, "Not Found");
+    if (!hostOk(req.headers.host)) return deny(403, "Forbidden");
+    const origin = req.headers.origin;
+    if (origin === undefined || !allowedOrigins.has(origin)) return deny(403, "Forbidden");
+    if (wss.clients.size >= MAX_WS_CLIENTS) return deny(503, "Service Unavailable");
+    wss.handleUpgrade(req, socket, head, (ws) => {
+      ws.on("error", () => {});
+      ws.on("message", () => {}); // read-only channel; commands go through POST /api/commands
+      ws.send(JSON.stringify({ kind: "conn", ...(client.connected ? { status: "connected", last_seen: client.lastSeen } : lastConn) }));
+      ws.send(JSON.stringify(stateMsg()));
+    });
+  });
+
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(opts.port, HOST, resolve);
+  });
+  boundPort = (server.address() as import("node:net").AddressInfo).port;
+  client.start();
+
+  return {
+    port: boundPort,
+    client,
+    store,
+    get validating() {
+      return validating;
+    },
+    runValidation,
+    async close() {
+      client.stop();
+      for (const ws of wss.clients) ws.terminate();
+      wss.close();
+      server.closeAllConnections();
+      await new Promise<void>((r) => server.close(() => r()));
+      store.close();
+    },
+  };
+}

@@ -1,0 +1,28 @@
+import { readFileSync, existsSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { assertToken, parseEnv } from "./token.ts";
+import { startBridge } from "./server.ts";
+
+const appDir = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
+const envPath = join(appDir, ".env");
+const fileEnv = existsSync(envPath) ? parseEnv(readFileSync(envPath, "utf8")) : {};
+const get = (k: string, d?: string) => process.env[k] ?? fileEnv[k] ?? d;
+
+try {
+  const token = assertToken(get("QS_TOKEN"));
+  const port = Number(get("QS_BRIDGE_PORT", "4311"));
+  const bridge = await startBridge({
+    statusdAddr: get("QS_STATUSD_ADDR", "127.0.0.1:5544")!,
+    token,
+    port,
+    consolePort: Number(get("QS_CONSOLE_PORT", "4310")),
+  });
+  console.error(`[bridge] listening on http://127.0.0.1:${bridge.port} (ws /ws)`);
+  const bye = () => bridge.close().finally(() => process.exit(0));
+  process.on("SIGINT", bye);
+  process.on("SIGTERM", bye);
+} catch (e) {
+  console.error(`[bridge] refusing to start: ${(e as Error).message}`);
+  process.exit(1);
+}

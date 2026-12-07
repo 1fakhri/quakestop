@@ -1,0 +1,168 @@
+import { describe, it, expect, afterEach } from "vitest";
+import { randomBytes } from "node:crypto";
+import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { validateCommand, MAX_LINE } from "../validate.ts";
+import { runValidation } from "../runner.ts";
+import { StatusdClient } from "../statusd-client.ts";
+import { Store } from "../db.ts";
+import { startFake, type FakeStatusd, type Script } from "./fake-statusd.ts";
+
+describe("validateCommand", () => {
+  const ok = (c: string, a: unknown[]) => validateCommand(c, a).ok;
+  it("accepts the allow-list", () => {
+    expect(ok("replay", ["hero-napa-72282711"])).toBe(true);
+    expect(ok("drill", ["cpu_hog"])).toBe(true);
+    expect(ok("drill", ["all"])).toBe(true);
+    expect(ok("validate", ["validation"])).toBe(true);
+    expect(ok("stop", [])).toBe(true);
+    expect(ok("settings", [{ vote_k: 2 }])).toBe(true);
+  });
+  it("rejects unknown commands with E_CMD", () => {
+    expect(validateCommand("rm", [])).toEqual({ ok: false, error: "E_CMD" });
+    expect(validateCommand("REPLAY", ["a"])).toEqual({ ok: false, error: "E_CMD" });
+    expect(validateCommand(5 as any, [])).toEqual({ ok: false, error: "E_CMD" });
+  });
+  it("rejects bad ids exactly (no sanitising)", () => {
+    for (const bad of ["", "A", "a b", "a/b", "../x", "a\n", "x".repeat(65), " a", "é"])
+      expect(validateCommand("replay", [bad])).toEqual({ ok: false, error: "E_ARG" });
+    expect(ok("replay", ["x".repeat(64)])).toBe(true);
+    expect(ok("replay", [])).toBe(false);
+    expect(ok("replay", ["a", "b"])).toBe(false);
+    expect(ok("replay", [5])).toBe(false);
+  });
+  it("drills come from an enum", () => {
+    expect(ok("drill", ["format_c"])).toBe(false);
+    expect(ok("drill", [])).toBe(false);
+  });
+  it("stop takes no args", () => {
+    expect(ok("stop", ["x"])).toBe(false);
+  });
+  it("args must be an array", () => {
+    expect(validateCommand("stop", "x" as any)).toEqual({ ok: false, error: "E_ARG" });
+    expect(validateCommand("stop", undefined as any)).toEqual({ ok: false, error: "E_ARG" });
+  });
+  it("settings: object with numeric ranges, rejects NaN/strings/arrays/huge", () => {
+    expect(ok("settings", [{}])).toBe(false);
+    expect(ok("settings", [[1]])).toBe(false);
+    expect(ok("settings", [{ vote_k: "2" }])).toBe(false);
+    expect(ok("settings", [{ vote_k: Number.NaN }])).toBe(false);
+    expect(ok("settings", [{ vote_k: 1e12 }])).toBe(false);
+    expect(ok("settings", [{ "bad key!": 1 }])).toBe(false);
+    expect(ok("settings", [{ vote_k: 1 }, { vote_k: 2 }])).toBe(false);
+  });
+  it("rejects oversized serialised lines with E_SIZE", () => {
+    expect(validateCommand("settings", [{ k: 1 }], "x".repeat(MAX_LINE + 1))).toEqual({ ok: false, error: "E_SIZE" });
+  });
+});
+
+// ---- runner -------------------------------------------------------------
+const token = randomBytes(32).toString("hex");
+let fake: FakeStatusd | undefined;
+let client: StatusdClient | undefined;
+afterEach(async () => {
+  client?.stop();
+  await fake?.close();
+  fake = client = undefined;
+});
+
+function corpus(events: { id: string; expected: string }[]) {
+  const dir = mkdtempSync(join(tmpdir(), "qs-corpus-"));
+  mkdirSync(join(dir, "sets"));
+  mkdirSync(join(dir, "out"));
+  writeFileSync(join(dir, "sets", "t.json"), JSON.stringify({ set_id: "t", events: events.map((e) => ({ event_id: e.id })) }));
+  writeFileSync(join(dir, "out", "manifest.json"), JSON.stringify({ set_id: "t", events: events.map((e) => ({ event_id: e.id, expected: e.expected })) }));
+  return dir;
+}
+
+async function setup(scripts: Record<string, Script>, settings?: unknown) {
+  fake = await startFake({ token, replays: scripts, settings });
+  client = new StatusdClient({ addr: `127.0.0.1:${fake.port}`, token, backoffMinMs: 20, backoffMaxMs: 80, log: () => {} });
+  client.start();
+  const t0 = Date.now();
+  while (!client.connected) {
+    if (Date.now() - t0 > 3000) throw new Error("not connected");
+    await new Promise((r) => setTimeout(r, 10));
+  }
+}
+
+describe("runValidation", () => {
+  it("counts correct stops, correct no-stops, false stops, misses and timeouts exactly", async () => {
+    const evs = [
+      { id: "s-ok", expected: "stop" },
+      { id: "s-ok2", expected: "stop" },
+      { id: "n-ok", expected: "no_stop" },
+      { id: "n-fs", expected: "no_stop" },
+      { id: "s-miss", expected: "stop" },
+      { id: "n-hang", expected: "no_stop" },
+    ];
+    await setup(
+      {
+        "s-ok": { level: 2, worst_us: 800 },
+        "s-ok2": { level: 2, worst_us: 1500 },
+        "n-ok": { level: 1, worst_us: 0 }, // level 1 only: not a stop
+        "n-fs": { level: 2, worst_us: 300 },
+        "s-miss": { level: 0 },
+        "n-hang": { level: 0, hang: true },
+      },
+      { vote_k: 2, a: 1 },
+    );
+    const store = new Store(":memory:");
+    const progress: any[] = [];
+    const run = await runValidation({
+      client: client!, store, setId: "t", corpusDir: corpus(evs), timeoutMs: 400,
+      onProgress: (r) => progress.push(structuredClone(r)),
+    });
+    expect(run.summary).toMatchObject({
+      total: 6, correct_stops: 2, correct_no_stops: 1, false_stops: 1, misses: 1, timeouts: 1, errors: 0,
+      worst_decide_to_cmd_us: 1500,
+    });
+    expect(run.status).toBe("done");
+    expect(run.results.map((r) => r.got)).toEqual(["stop", "stop", "no_stop", "stop", "no_stop", "timeout"]);
+    expect(run.results[0]).toMatchObject({ event_id: "s-ok", expected: "stop", decide_to_cmd_us: 800 });
+    expect(run.results[0].warning_s).toBeGreaterThan(0);
+    // replays were sequential, one per event, in order
+    expect(fake!.received.filter((m) => m.cmd === "replay").map((m) => m.args[0])).toEqual(evs.map((e) => e.id));
+    // the timed-out replay was followed by a best-effort stop
+    expect(fake!.received.at(-1).cmd).toBe("stop");
+    // stored, and settings hash is sha256 of canonical (key-sorted) settings
+    expect(store.getRun(run.id)).toBeTruthy();
+    expect(run.settings_hash).toMatch(/^[0-9a-f]{64}$/);
+    expect(progress.length).toBeGreaterThanOrEqual(evs.length);
+    expect(progress.at(-1).results).toHaveLength(6);
+  });
+
+  it("uses settings_hash 'default' when statusd reported no settings", async () => {
+    await setup({ a: { level: 2 } });
+    const run = await runValidation({ client: client!, store: new Store(":memory:"), setId: "t", corpusDir: corpus([{ id: "a", expected: "stop" }]), timeoutMs: 500 });
+    expect(run.settings_hash).toBe("default");
+  });
+
+  it("canonicalises settings: key order does not change the hash", async () => {
+    await setup({ a: { level: 2 } }, { b: 1, a: 2 });
+    const r1 = await runValidation({ client: client!, store: new Store(":memory:"), setId: "t", corpusDir: corpus([{ id: "a", expected: "stop" }]), timeoutMs: 500 });
+    client!.stop(); await fake!.close();
+    await setup({ a: { level: 2 } }, { a: 2, b: 1 });
+    const r2 = await runValidation({ client: client!, store: new Store(":memory:"), setId: "t", corpusDir: corpus([{ id: "a", expected: "stop" }]), timeoutMs: 500 });
+    expect(r1.settings_hash).toBe(r2.settings_hash);
+  });
+
+  it("rejects unknown sets and path-traversal set ids", async () => {
+    await setup({});
+    const store = new Store(":memory:");
+    await expect(runValidation({ client: client!, store, setId: "nope", corpusDir: corpus([]) })).rejects.toThrow(/set/i);
+    await expect(runValidation({ client: client!, store, setId: "../x", corpusDir: corpus([]) })).rejects.toThrow(/set/i);
+  });
+
+  it("fails the run (status error, partial results kept) when statusd disconnects mid-run", async () => {
+    await setup({ a: { level: 2 }, b: { level: 0, hang: true } });
+    const store = new Store(":memory:");
+    const p = runValidation({ client: client!, store, setId: "t", corpusDir: corpus([{ id: "a", expected: "stop" }, { id: "b", expected: "no_stop" }]), timeoutMs: 5000 });
+    setTimeout(() => fake!.drop(), 150);
+    const run = await p;
+    expect(run.status).toBe("error");
+    expect(run.results[0].got).toBe("stop");
+    expect(store.getRun(run.id)).toBeTruthy();
+  });
+});

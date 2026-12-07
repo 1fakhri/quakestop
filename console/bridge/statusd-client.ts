@@ -1,0 +1,222 @@
+import net from "node:net";
+import { EventEmitter } from "node:events";
+import { MAX_LINE, validateCommand } from "./validate.ts";
+import type { ConnInfo, Hello, Line, Reply, StateLine, EventLine } from "./types.ts";
+
+export interface StatusdClientOptions {
+  addr: string; // host:port
+  token: string;
+  backoffMinMs?: number; // default 500
+  backoffMaxMs?: number; // default 8000
+  replyTimeoutMs?: number; // default 10000
+  log?: (msg: string) => void;
+}
+
+type Events = {
+  conn: [ConnInfo];
+  line: [Line];
+  hello: [Hello];
+  state: [StateLine];
+  event: [EventLine];
+};
+
+/** Splits a byte stream into lines, dropping (and reporting) any line over `max` bytes. */
+export class LineSplitter {
+  private chunks: Buffer[] = [];
+  private size = 0;
+  private discarding = false;
+  constructor(private max: number, private onLine: (l: string) => void, private onOversize: () => void) {}
+  push(data: Buffer): void {
+    let start = 0;
+    for (;;) {
+      const nl = data.indexOf(0x0a, start);
+      if (nl < 0) {
+        this.append(data.subarray(start));
+        return;
+      }
+      this.append(data.subarray(start, nl));
+      start = nl + 1;
+      if (this.discarding) {
+        this.discarding = false;
+      } else if (this.size > 0) {
+        const text = Buffer.concat(this.chunks).toString("utf8");
+        if (text.trim()) this.onLine(text);
+      }
+      this.chunks = [];
+      this.size = 0;
+    }
+  }
+  private append(part: Buffer): void {
+    if (this.discarding || part.length === 0) return;
+    this.size += part.length;
+    if (this.size > this.max) {
+      this.discarding = true;
+      this.chunks = [];
+      this.size = 0;
+      this.onOversize();
+      return;
+    }
+    this.chunks.push(part);
+  }
+}
+
+export class StatusdClient extends EventEmitter<Events> {
+  lastHello?: Hello;
+  lastState?: StateLine;
+  lastSeen?: number;
+  private _connected = false;
+  private socket?: net.Socket;
+  private timer?: NodeJS.Timeout;
+  private stopped = true;
+  private attempt = 0;
+  private reqN = 0;
+  private authPending = false;
+  private pending = new Map<string, { resolve: (r: Reply) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }>();
+  private host: string;
+  private port: number;
+  private minMs: number;
+  private maxMs: number;
+  private log: (m: string) => void;
+
+  constructor(private opts: StatusdClientOptions) {
+    super();
+    const i = opts.addr.lastIndexOf(":");
+    this.host = opts.addr.slice(0, i);
+    this.port = Number(opts.addr.slice(i + 1));
+    if (!this.host || !Number.isInteger(this.port) || this.port < 1 || this.port > 65535) throw new Error("invalid statusd address");
+    this.minMs = opts.backoffMinMs ?? 500;
+    this.maxMs = opts.backoffMaxMs ?? 8000;
+    this.log = opts.log ?? ((m) => console.error(`[statusd] ${m}`));
+  }
+
+  get connected(): boolean {
+    return this._connected;
+  }
+
+  start(): void {
+    if (!this.stopped) return;
+    this.stopped = false;
+    this.connect();
+  }
+
+  stop(): void {
+    this.stopped = true;
+    clearTimeout(this.timer);
+    this.socket?.destroy();
+    this.socket = undefined;
+    this._connected = false;
+    this.failPending(new Error("client stopped"));
+  }
+
+  /** Send an allow-listed command; resolves with statusd's reply. */
+  sendCommand(cmd: string, args: unknown[]): Promise<Reply> {
+    const line = JSON.stringify({ cmd, args, req: `b${++this.reqN}` });
+    const v = validateCommand(cmd, args, line);
+    if (!v.ok) return Promise.reject(new Error(v.error));
+    if (!this._connected || !this.socket) return Promise.reject(new Error("statusd not connected"));
+    const req = `b${this.reqN}`;
+    return new Promise<Reply>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(req);
+        reject(new Error("statusd reply timeout"));
+      }, this.opts.replyTimeoutMs ?? 10_000);
+      this.pending.set(req, { resolve, reject, timer });
+      this.socket!.write(line + "\n");
+    });
+  }
+
+  private connect(): void {
+    if (this.stopped) return;
+    const sock = net.createConnection({ host: this.host, port: this.port });
+    this.socket = sock;
+    sock.setNoDelay(true);
+    let authFailed = false;
+    const splitter = new LineSplitter(
+      MAX_LINE,
+      (l) => {
+        if (this.handleLine(l, sock)) authFailed = true;
+      },
+      () => this.log("dropped oversize line (> 16 KB) from statusd"),
+    );
+    sock.on("connect", () => {
+      this.authPending = true;
+      sock.write(JSON.stringify({ auth: this.opts.token }) + "\n");
+    });
+    sock.on("data", (d: Buffer) => splitter.push(d));
+    sock.on("error", () => {}); // 'close' follows
+    sock.on("close", () => {
+      if (this.socket !== sock) return;
+      this.socket = undefined;
+      const wasConnected = this._connected;
+      this._connected = false;
+      this.authPending = false;
+      this.failPending(new Error("statusd disconnected"));
+      if (this.stopped) return;
+      const retry = this.nextDelay();
+      const info: ConnInfo = { status: authFailed ? "auth_failed" : "disconnected", retry_in_ms: retry };
+      if (this.lastSeen) info.last_seen = this.lastSeen;
+      void wasConnected;
+      this.emit("conn", info);
+      this.timer = setTimeout(() => this.connect(), retry);
+    });
+  }
+
+  /** returns true when the line was a failed auth reply */
+  private handleLine(text: string, sock: net.Socket): boolean {
+    let msg: Line;
+    try {
+      msg = JSON.parse(text);
+    } catch {
+      this.log("dropped non-JSON line from statusd");
+      return false;
+    }
+    if (!msg || typeof msg !== "object" || typeof msg.type !== "string") return false;
+    this.lastSeen = Date.now();
+    if (msg.type === "reply") {
+      const r = msg as Reply;
+      if (typeof r.req === "string") {
+        const p = this.pending.get(r.req);
+        if (p) {
+          clearTimeout(p.timer);
+          this.pending.delete(r.req);
+          p.resolve(r);
+        }
+      } else if (this.authPending) {
+        this.authPending = false;
+        if (r.ok) {
+          this._connected = true;
+          this.attempt = 0;
+          this.emit("conn", { status: "connected", last_seen: this.lastSeen });
+        } else {
+          this.log("statusd rejected authentication");
+          sock.destroy();
+          return true;
+        }
+      }
+    } else if (msg.type === "hello") {
+      this.lastHello = msg as Hello;
+      this.emit("hello", this.lastHello);
+    } else if (msg.type === "state") {
+      this.lastState = msg as StateLine;
+      this.emit("state", this.lastState);
+    } else if (msg.type === "event") {
+      this.emit("event", msg as EventLine);
+    }
+    this.emit("line", msg);
+    return false;
+  }
+
+  private nextDelay(): number {
+    const base = Math.min(this.maxMs, this.minMs * 2 ** this.attempt);
+    this.attempt++;
+    return Math.max(1, Math.round(base * (0.5 + Math.random() * 0.5)));
+  }
+
+  private failPending(err: Error): void {
+    for (const p of this.pending.values()) {
+      clearTimeout(p.timer);
+      p.reject(err);
+    }
+    this.pending.clear();
+  }
+}

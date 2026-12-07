@@ -19,3 +19,4 @@ __pycache__/
 # local QEMU state
 qemu/
 .superpowers/
+console/.data/
