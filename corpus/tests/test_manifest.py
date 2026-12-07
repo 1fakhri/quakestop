@@ -32,7 +32,7 @@ def test_fault_station_index_out_of_range_is_an_error(monkeypatch, tmp_path):
     from quakestop_corpus import manifest
     sts = [{"acc": _acc(), "net": "BK", "sta": "A", "dist_km": 1.0, "site_dist_km": 1.0, "band": "HN",
             "loc": "", "source_url": "u"}]
-    monkeypatch.setattr(manifest, "process_event", lambda e, f: (__import__("obspy").UTCDateTime(0), 1500, sts))
+    monkeypatch.setattr(manifest, "process_event", lambda e, f, **kw: (__import__("obspy").UTCDateTime(0), 1500, sts))
     entry = {"event_id": "g", "class": "glitch", "site": {}, "data_centre": "NCEDC",
              "fault": {"kind": "gap", "t_start_s": 1, "duration_s": 1, "station_index": 2}}
     with pytest.raises(NoData):
