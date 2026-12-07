@@ -9,8 +9,8 @@ Every line has `"type"`, `"seq"` (u64, increases by 1 per line per statusd proce
 
 | type | when | fields |
 |---|---|---|
-| `hello` | first line on connect | `version:1`, `boot_id` (string, new per statusd start), `mode:"dense"\|"sparse"`, `stations:[{id,net,sta,lat,lon}]`, `assets:[{id,kind:"train"\|"elevator"\|"escalator"\|"doors",station?}]` |
-| `state` | 10 Hz while connected | `level:0\|1\|2`, `detecting:bool`, `event_id?`, `stations:[{id,flags,ratio}]`, `assets:[{id,state,speed_kmh?,floor?}]` |
+| `hello` | first line on connect | `version:1`, `boot_id` (string, new per statusd start), `mode:"dense"\|"sparse"`, `stations:[{id,net,sta,lat,lon}]`, `assets:[{id,kind:"train"\|"elevator"\|"escalator"\|"doors",station?}]`, `settings` (the active settings object, same schema as the `settings` command) |
+| `state` | 10 Hz while connected | `level:0\|1\|2`, `detecting:bool`, `event_id?`, `stations:[{id,flags,ratio}]`, `assets:[{id,state,speed_kmh?,floor?}]`, `settings_rev` (u32, increments on each accepted `settings` command; a client re-reads `settings` from the next `hello`-equivalent `settings` line) |
 | `trigger` | a station's STA/LTA trigger | `event_id`, `station`, `t_trigger` |
 | `decision` | detector decides or changes level | `event_id`, `level`, `mode:"vote"\|"onsite"\|"forecast"`, `est_mmi` |
 | `forecast` | forecaster result | `event_id`, `est_mmi`, `model` (e.g. `"gbm-onnx v1"` or `"tau_c-pd fallback"`), `changed:bool` (true only if it escalated 1→2) |
@@ -21,6 +21,7 @@ Every line has `"type"`, `"seq"` (u64, increases by 1 per line per statusd proce
 | `replay` | replay lifecycle | `phase:"start"\|"end"`, `event_id`, `corpus_id` |
 | `event` | an event closes; also resent for the ring (last 32 closed events) right after `hello` on every new connection | `id`, `event` (full Event object, see spec data model) |
 | `drill` | drill lifecycle | `phase:"start"\|"end"`, `name`, `result?:"pass"\|"fail"`, `detail?` |
+| `settings` | after an accepted `settings` command, and right after `hello` | `settings` (full active object), `settings_rev` |
 | `reply` | answer to a client command | `ok:bool`, `error?:"E_AUTH"\|"E_CMD"\|"E_ARG"\|"E_SIZE"\|"E_BUSY"`, `req?` (echo of the client's `req`) |
 
 Clients must treat `event` lines as upserts keyed by `id` (the ring is resent on every reconnect). Unknown `type`s are ignored.
@@ -34,3 +35,6 @@ Clients must treat `event` lines as upserts keyed by `id` (the ring is resent on
    - `validate` — args `[<set_id>]`, id matches `^[a-z0-9_-]{1,64}$`
    - `stop` — no args
    Anything else → `E_CMD`; bad args → `E_ARG`; line > 16 KB → `E_SIZE` (connection closed); a command while a replay/drill runs → `E_BUSY`.
+
+## Bridge-side commands
+`validate <set_id>` is run by the bridge (it sequences `replay` commands and scores them); statusd also accepts `validate` for `qsctl` use on the target.
