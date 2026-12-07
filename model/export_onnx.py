@@ -48,6 +48,8 @@ def main():
         "validation_rmse_log10_pga": {k: res["validation"][k]["rmse_log10_pga"] for k in res["validation"] if isinstance(res["validation"][k], dict) and "rmse_log10_pga" in res["validation"][k]},
         "validation_n": {k: res["validation"][k]["n"] for k in res["validation"] if isinstance(res["validation"][k], dict) and "n" in res["validation"][k]},
         "held_out_rmse_log10_pga": res["held_out_split"]["rmse_log10_pga"],
+        "held_out_mmi_ge4": res["held_out_split"]["mmi_ge4"],
+        "validation_excluded": res["validation"]["excluded"],
         "validation_mmi_ge4": {k: res["validation"][k]["mmi_ge4"] for k in res["validation"] if isinstance(res["validation"][k], dict) and "mmi_ge4" in res["validation"][k]},
         "onnx_vs_xgboost_max_abs_diff_on_validation": err,
         "versions": {"xgboost": xgb.__version__, "onnx": onnx.__version__, "onnxmltools": onnxmltools.__version__,

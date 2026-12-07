@@ -1035,7 +1035,7 @@ wheels = [
 [[package]]
 name = "quakestop-corpus"
 version = "0.1.0"
-source = { directory = "../corpus" }
+source = { editable = "../corpus" }
 dependencies = [
     { name = "numpy" },
     { name = "obspy" },
@@ -1073,7 +1073,7 @@ requires-dist = [
     { name = "onnxmltools", specifier = ">=1.12" },
     { name = "onnxruntime", specifier = ">=1.18" },
     { name = "pytest", specifier = ">=8.0" },
-    { name = "quakestop-corpus", directory = "../corpus" },
+    { name = "quakestop-corpus", editable = "../corpus" },
     { name = "scikit-learn", specifier = ">=1.4" },
     { name = "scipy", specifier = ">=1.11" },
     { name = "skl2onnx", specifier = ">=1.17" },

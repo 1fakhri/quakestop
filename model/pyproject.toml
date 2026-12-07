@@ -16,7 +16,7 @@ dependencies = [
 ]
 
 [tool.uv.sources]
-quakestop-corpus = { path = "../corpus" }
+quakestop-corpus = { path = "../corpus", editable = true }
 
 [build-system]
 requires = ["hatchling"]

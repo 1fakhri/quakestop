@@ -21,6 +21,8 @@ def main(argv=None):
     t.add_argument("--sets-dir", default="sets")
     t.add_argument("--cache", default="out/cache")
     t.add_argument("--max-events", type=int, default=150)
+    f = sub.add_parser("filter-train", help="drop duplicate / validation-overlapping events from sets/train.json")
+    f.add_argument("--sets-dir", default="sets")
     a = ap.parse_args(argv)
     if a.cmd == "build":
         out = Path(a.out)
@@ -28,6 +30,9 @@ def main(argv=None):
         c = Counter(e["class"] for e in m["events"])
         stops = sum(1 for e in m["events"] if e["class"].startswith("local") and e["expected"] == "stop")
         print(f"events {len(m['events'])} {dict(c)}; local expected stop: {stops}; dropped {len(m['dropped'])}")
+    elif a.cmd == "filter-train":
+        from .select_train import filter_train_set
+        filter_train_set(Path(a.sets_dir))
     elif a.cmd == "select-train":
         from .select_train import run_select_train
         run_select_train(Fetcher(a.cache), Path(a.sets_dir), max_events=a.max_events)

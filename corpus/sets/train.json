@@ -1212,28 +1212,6 @@
    "max_tries": 8
   },
   {
-   "event_id": "train-scedc-37222188",
-   "class": "local",
-   "catalog": "SCEDC",
-   "catalog_id": "37222188",
-   "data_centre": "SCEDC",
-   "networks": "CI",
-   "origin_time": "2019-07-06T03:20:36.080Z",
-   "mag": 4.33,
-   "lat": 36.0068,
-   "lon": -117.8525,
-   "depth_km": 13.9,
-   "site": {
-    "name": "train-37222188",
-    "lat": 36.0068,
-    "lon": -117.8525
-   },
-   "search_radius_deg": 0.5,
-   "site_mode": "epicentral",
-   "stations_per_event": 4,
-   "max_tries": 8
-  },
-  {
    "event_id": "train-scedc-39494008",
    "class": "local",
    "catalog": "SCEDC",
@@ -1498,28 +1476,6 @@
    "max_tries": 8
   },
   {
-   "event_id": "train-scedc-37088484",
-   "class": "local",
-   "catalog": "SCEDC",
-   "catalog_id": "37088484",
-   "data_centre": "SCEDC",
-   "networks": "CI",
-   "origin_time": "2012-08-26T19:31:22.900Z",
-   "mag": 5.3,
-   "lat": 33.0192,
-   "lon": -115.546,
-   "depth_km": 12.3,
-   "site": {
-    "name": "train-37088484",
-    "lat": 33.0287,
-    "lon": -115.8144
-   },
-   "search_radius_deg": 0.5,
-   "site_mode": "offset25km",
-   "stations_per_event": 4,
-   "max_tries": 8
-  },
-  {
    "event_id": "train-scedc-37908735",
    "class": "local",
    "catalog": "SCEDC",
@@ -1608,28 +1564,6 @@
    "max_tries": 8
   },
   {
-   "event_id": "train-scedc-37374687",
-   "class": "local",
-   "catalog": "SCEDC",
-   "catalog_id": "37374687",
-   "data_centre": "SCEDC",
-   "networks": "CI",
-   "origin_time": "2016-06-10T08:04:38.700Z",
-   "mag": 5.19,
-   "lat": 33.4315,
-   "lon": -116.4427,
-   "depth_km": 12.3,
-   "site": {
-    "name": "train-37374687",
-    "lat": 33.4315,
-    "lon": -116.4427
-   },
-   "search_radius_deg": 0.5,
-   "site_mode": "epicentral",
-   "stations_per_event": 4,
-   "max_tries": 8
-  },
-  {
    "event_id": "train-scedc-37183173",
    "class": "local",
    "catalog": "SCEDC",
@@ -1648,28 +1582,6 @@
    },
    "search_radius_deg": 0.5,
    "site_mode": "offset25km",
-   "stations_per_event": 4,
-   "max_tries": 8
-  },
-  {
-   "event_id": "train-scedc-15481673",
-   "class": "local",
-   "catalog": "SCEDC",
-   "catalog_id": "15481673",
-   "data_centre": "SCEDC",
-   "networks": "CI",
-   "origin_time": "2014-03-29T04:09:42.170Z",
-   "mag": 5.09,
-   "lat": 33.9325,
-   "lon": -117.9158,
-   "depth_km": 5.1,
-   "site": {
-    "name": "train-15481673",
-    "lat": 33.9325,
-    "lon": -117.9158
-   },
-   "search_radius_deg": 0.5,
-   "site_mode": "epicentral",
    "stations_per_event": 4,
    "max_tries": 8
   },
@@ -1912,28 +1824,6 @@
    },
    "search_radius_deg": 0.5,
    "site_mode": "offset25km",
-   "stations_per_event": 4,
-   "max_tries": 8
-  },
-  {
-   "event_id": "train-scedc-37524904",
-   "class": "local",
-   "catalog": "SCEDC",
-   "catalog_id": "37524904",
-   "data_centre": "SCEDC",
-   "networks": "CI",
-   "origin_time": "2016-02-16T23:04:26.900Z",
-   "mag": 4.8,
-   "lat": 37.2023,
-   "lon": -118.4035,
-   "depth_km": 13.1,
-   "site": {
-    "name": "train-37524904",
-    "lat": 37.2023,
-    "lon": -118.4035
-   },
-   "search_radius_deg": 0.5,
-   "site_mode": "epicentral",
    "stations_per_event": 4,
    "max_tries": 8
   },
@@ -3058,6 +2948,28 @@
    "site_mode": "epicentral",
    "stations_per_event": 4,
    "max_tries": 8
+  }
+ ],
+ "filtered_out": [
+  {
+   "event_id": "train-scedc-37222188",
+   "reason": "record window overlaps validation/hero event hero-ridgecrest-38457511"
+  },
+  {
+   "event_id": "train-scedc-37088484",
+   "reason": "duplicate of training event train-scedc-15199681"
+  },
+  {
+   "event_id": "train-scedc-37374687",
+   "reason": "duplicate of training event train-scedc-37369485"
+  },
+  {
+   "event_id": "train-scedc-15481673",
+   "reason": "duplicate of training event train-scedc-37183173"
+  },
+  {
+   "event_id": "train-scedc-37524904",
+   "reason": "duplicate of training event train-scedc-37354797"
   }
  ]
 }

@@ -20,6 +20,7 @@ from sklearn.model_selection import GroupKFold, GroupShuffleSplit
 
 import features as F
 from quakestop_corpus.convert import read_qsr
+from quakestop_corpus.select_train import _reference_events, conflict
 
 HERE = Path(__file__).resolve().parent
 CORPUS = HERE.parent / "corpus"
@@ -28,6 +29,10 @@ SEED = 20241
 MODEL_VERSION = "1"
 PARAM_GRID = [dict(max_depth=d, n_estimators=n, learning_rate=lr) for d in (2, 3, 4) for n, lr in ((100, 0.05), (200, 0.05), (200, 0.1))]
 STOP_MMI = 4.0
+# The features must describe the same window as the label (the record's PGA): the trigger has to be the
+# event's own P onset, not a coda / earlier-sequence trigger. Replay records start 30 s before origin.
+PRE_S, VP_KMS = 30.0, 6.0
+P_GATE_S = (-2.0, 10.0)   # accepted trigger time relative to the predicted P arrival (30 s + dist/6 km/s)
 
 
 def worden_mmi(log10_pga):
@@ -35,7 +40,9 @@ def worden_mmi(log10_pga):
 
 
 def load_records(manifest_path, classes=("local_stop", "local_no_stop")):
-    """Features + labels for every station record of the manifest's local events. Returns (records, excluded)."""
+    """Features + labels for every station record of the manifest's local events.
+    Returns (records, excluded); each excluded item has a reason: no_trigger, trigger_outside_p_window,
+    no_distance (cannot gate), missing_file_or_pga (file missing or PGA <= 0)."""
     mp = Path(manifest_path)
     man = json.loads(mp.read_text())
     recs, excluded = [], []
@@ -43,19 +50,37 @@ def load_records(manifest_path, classes=("local_stop", "local_no_stop")):
         if ev["class"] not in classes:
             continue
         for st in ev["stations"]:
-            res = None
+            who = {"event_id": ev["event_id"], "station": f"{st['net']}.{st['sta']}"}
             try:
                 z = read_qsr(mp.parent / st["file"])["zne"][0]
-                res = F.features_at(z)
             except FileNotFoundError:
-                pass
-            if res is None or st["pga_cm_s2"] <= 0:
-                excluded.append({"event_id": ev["event_id"], "station": f"{st['net']}.{st['sta']}"})
+                excluded.append({**who, "reason": "missing_file_or_pga"})
                 continue
-            recs.append({"event_id": ev["event_id"], "station": f"{st['net']}.{st['sta']}", "site_mode": ev["site_mode"],
-                         "mag": ev["mag"], "trigger_idx": res[0], "x": res[1], "pga": st["pga_cm_s2"],
-                         "y": math.log10(st["pga_cm_s2"])})
+            if st["pga_cm_s2"] <= 0:
+                excluded.append({**who, "reason": "missing_file_or_pga"})
+                continue
+            res = F.features_at(z)
+            if res is None:
+                excluded.append({**who, "reason": "no_trigger"})
+                continue
+            if st.get("dist_km") is None:
+                excluded.append({**who, "reason": "no_distance"})
+                continue
+            t_trig = (res[0] + 1) / 100.0
+            dt_p = t_trig - (PRE_S + st["dist_km"] / VP_KMS)
+            if not P_GATE_S[0] <= dt_p <= P_GATE_S[1]:
+                excluded.append({**who, "reason": "trigger_outside_p_window", "trigger_minus_p_s": round(dt_p, 1)})
+                continue
+            recs.append({**who, "site_mode": ev["site_mode"], "mag": ev["mag"], "trigger_idx": res[0],
+                         "x": res[1], "pga": st["pga_cm_s2"], "y": math.log10(st["pga_cm_s2"])})
     return recs, excluded
+
+
+def count_reasons(excluded):
+    out = {}
+    for e in excluded:
+        out[e["reason"]] = out.get(e["reason"], 0) + 1
+    return out
 
 
 def _arr(recs):
@@ -116,11 +141,15 @@ def main():
 
     tr_recs, tr_excl = load_records(a.train_manifest)
     va_recs, va_excl = load_records(a.val_manifest)
-    # disjointness by catalog event ID
-    cid = lambda p: {str(e["catalog_id"]) for e in json.loads(Path(p).read_text())["events"] if e.get("catalog_id")}
+    # disjointness: not the same earthquake (origin +-2 s, +-0.1 deg), no overlapping record windows, no duplicates
     sets = CORPUS / "sets"
-    bad = cid(sets / "train.json") & (cid(sets / "validation.json") | cid(sets / "hero.json"))
-    assert not bad, f"training events overlap validation/hero: {sorted(bad)}"
+    train_events = json.loads((sets / "train.json").read_text())["events"]
+    ref = _reference_events(sets)
+    kept = []
+    for e in train_events:
+        why = conflict(e, kept, ref)
+        assert why is None, f"training event {e['event_id']}: {why}"
+        kept.append(e)
     assert not {r["event_id"] for r in tr_recs} & {r["event_id"] for r in va_recs}
 
     X, y = _arr(tr_recs)
@@ -140,16 +169,16 @@ def main():
     for mode in sorted({r["site_mode"] for r in va_recs}):
         val[mode] = metrics([r for r in va_recs if r["site_mode"] == mode], model)
     m_all = {"rmse_train_fit": rmse(y, model.predict(X))}
-    trig = sum(1 for _ in tr_recs)
+    trig = len(tr_recs)
     result = {
         "model_version": MODEL_VERSION, "seed": SEED, "params": params, "cv_rmse_inside_split": cv,
-        "training_set": {"events": len({r["event_id"] for r in tr_recs}), "records": trig, "excluded_no_trigger": len(tr_excl),
+        "training_set": {"events": len({r["event_id"] for r in tr_recs}), "records": trig, "excluded": count_reasons(tr_excl), "p_gate_s": list(P_GATE_S),
                          "strong_records_pga_ge_27": int(sum(r["pga"] >= 27.0 for r in tr_recs)),
                          "mmi_ge4_records_pga_ge_27cms2": int(sum(worden_mmi(r["y"]) >= STOP_MMI for r in tr_recs)),
                          "by_site_mode": {m: sum(r["site_mode"] == m for r in tr_recs) for m in sorted({r["site_mode"] for r in tr_recs})},
                          "hash_sha256": training_hash(tr_recs)},
         "held_out_split": {**held_out, "events": len({r["event_id"] for r in ho}), "baseline_mean_rmse": base_ho},
-        "validation": {**val, "excluded_no_trigger": len(va_excl), "excluded": va_excl},
+        "validation": {**val, "excluded": count_reasons(va_excl), "excluded_records": va_excl},
         **m_all,
         "feature_names": F.FEATURE_NAMES,
         "feature_importance_gain": {k: float(v) for k, v in zip(F.FEATURE_NAMES, model.feature_importances_)},
