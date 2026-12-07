@@ -5,10 +5,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import WebSocket from "ws";
 import { startBridge, type Bridge } from "../server.ts";
+import { consoleKeyFromToken } from "../token.ts";
 import { startFake, type FakeStatusd } from "./fake-statusd.ts";
 
 const token = randomBytes(32).toString("hex");
 const CONSOLE = 4310;
+const KEY = consoleKeyFromToken(token);
 const GOOD = `http://127.0.0.1:${CONSOLE}`;
 let fake: FakeStatusd;
 let bridge: Bridge;
@@ -42,10 +44,10 @@ afterEach(async () => {
   await fake.close();
 });
 
-const post = (body: unknown, headers: Record<string, string> = { origin: GOOD }, raw?: string) =>
+const post = (body: unknown, headers: Record<string, string> = { origin: GOOD }, raw?: string, key: string | null = KEY) =>
   fetch(`${base}/api/commands`, {
     method: "POST",
-    headers: { "content-type": "application/json", ...headers },
+    headers: { "content-type": "application/json", ...(key ? { "x-qs-key": key } : {}), ...headers },
     body: raw ?? JSON.stringify(body),
   });
 
@@ -89,6 +91,38 @@ describe("startBridge", () => {
     expect(fake.received).toHaveLength(0);
   });
 
+  it("requires the console key on /api/commands (401), even from the right origin", async () => {
+    expect((await post({ cmd: "stop", args: [] }, { origin: GOOD }, undefined, null)).status).toBe(401);
+    expect((await post({ cmd: "stop", args: [] }, { origin: GOOD }, undefined, "f".repeat(64))).status).toBe(401);
+    expect((await post({ cmd: "stop", args: [] }, { origin: GOOD }, undefined, "x")).status).toBe(401);
+    // a key alone does not defeat the origin check
+    expect((await post({ cmd: "stop", args: [] }, { origin: "http://evil.example" })).status).toBe(403);
+    expect(fake.received).toHaveLength(0);
+  });
+
+  it("close() while a validation is running aborts it cleanly (no timers, no closed-DB writes)", async () => {
+    await bridge.close();
+    await fake.close();
+    fake = await startFake({ token, replays: { a: { level: 0, hang: true } } });
+    const dir = mkdtempSync(join(tmpdir(), "qs-srv-"));
+    mkdirSync(join(dir, "sets"));
+    mkdirSync(join(dir, "out"));
+    writeFileSync(join(dir, "sets", "t.json"), JSON.stringify({ set_id: "t", events: [{ event_id: "a" }] }));
+    writeFileSync(join(dir, "out", "manifest.json"), JSON.stringify({ set_id: "t", events: [{ event_id: "a", expected: "stop" }] }));
+    bridge = await startBridge({ statusdAddr: `127.0.0.1:${fake.port}`, token, port: 0, consolePort: CONSOLE, dbPath: ":memory:", corpusDir: dir, log: () => {}, validationTimeoutMs: 60_000 });
+    await until(() => bridge.client.connected);
+    const p = bridge.runValidation("t");
+    const settled = p.then((r) => r, (e) => e);
+    await until(() => fake.received.some((m) => m.cmd === "replay"));
+    const t0 = Date.now();
+    await bridge.close();
+    const run = await settled;
+    expect(Date.now() - t0).toBeLessThan(1000);
+    expect(run.status).toBe("error");
+    expect(bridge.validating).toBe(false);
+    bridge = await startBridge({ statusdAddr: `127.0.0.1:${fake.port}`, token, port: 0, consolePort: CONSOLE, dbPath: ":memory:", log: () => {} }); // afterEach closes this one
+  });
+
   it("rejects a wrong Host header (DNS rebinding)", async () => {
     const r = await new Promise<number>((res) => {
       import("node:http").then(({ request }) => {
@@ -118,7 +152,7 @@ describe("startBridge", () => {
   });
 
   it("requires application/json", async () => {
-    const r = await fetch(`${base}/api/commands`, { method: "POST", headers: { origin: GOOD, "content-type": "text/plain" }, body: '{"cmd":"stop","args":[]}' });
+    const r = await fetch(`${base}/api/commands`, { method: "POST", headers: { origin: GOOD, "x-qs-key": KEY, "content-type": "text/plain" }, body: '{"cmd":"stop","args":[]}' });
     expect(r.status).toBe(415);
   });
 
@@ -159,15 +193,24 @@ describe("startBridge", () => {
 });
 
 describe("WebSocket", () => {
-  const open = (origin?: string) =>
+  const open = (origin?: string, key: string | null = KEY) =>
     new Promise<{ ws: WebSocket; msgs: any[] }>((resolve, reject) => {
-      const ws = new WebSocket(`ws://127.0.0.1:${bridge.port}/ws`, origin ? { origin } : {});
+      const ws = new WebSocket(`ws://127.0.0.1:${bridge.port}/ws`, key === null ? [] : [`qs-key.${key}`], origin ? { origin } : {});
       const msgs: any[] = [];
       ws.on("message", (d) => msgs.push(JSON.parse(d.toString())));
       ws.on("open", () => resolve({ ws, msgs }));
       ws.on("error", reject);
       ws.on("unexpected-response", (_q, res) => reject(new Error(`HTTP ${res.statusCode}`)));
     });
+
+  it("refuses upgrades with a missing or wrong console key", async () => {
+    await expect(open(GOOD, null)).rejects.toThrow(/401/);
+    await expect(open(GOOD, "0".repeat(64))).rejects.toThrow(/401/);
+    await expect(open(GOOD, "short")).rejects.toThrow(/401/);
+    const { ws } = await open(GOOD);
+    expect(ws.protocol).toBe(`qs-key.${KEY}`);
+    ws.close();
+  });
 
   it("rejects connections from other origins or with no Origin", async () => {
     await expect(open("http://evil.example")).rejects.toThrow(/403/);

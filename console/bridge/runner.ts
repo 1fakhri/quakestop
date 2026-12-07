@@ -15,6 +15,7 @@ export interface RunOptions {
   setId: string;
   corpusDir?: string;
   timeoutMs?: number; // per event, default 120 s
+  graceMs?: number; // wait for budget/event after `replay end`, default 2000
   onProgress?: (run: ValidationRun) => void;
 }
 
@@ -76,18 +77,21 @@ export function summarise(results: RunResult[]): RunSummary {
 
 type Outcome = RunResult["got"] | "disconnected" | "end";
 
-async function replayOne(client: StatusdClient, ev: SetEvent, timeoutMs: number): Promise<{ result: RunResult; aborted: boolean }> {
+async function replayOne(client: StatusdClient, ev: SetEvent, timeoutMs: number, graceMs: number): Promise<{ result: RunResult; aborted: boolean }> {
   return new Promise((resolve) => {
     let maxLevel = 0;
     let worstUs: number | null = null;
     let budget: Line | undefined;
     let startEventId: string | undefined;
     let finished = false;
+    let ended = false;
+    let graceTimer: NodeJS.Timeout | undefined;
 
     const finish = (outcome: Outcome) => {
       if (finished) return;
       finished = true;
       clearTimeout(timer);
+      clearTimeout(graceTimer);
       client.off("line", onLine);
       client.off("conn", onConn);
       const got: RunResult["got"] = outcome === "end" ? "no_stop" : outcome === "disconnected" ? "error" : outcome;
@@ -106,11 +110,20 @@ async function replayOne(client: StatusdClient, ev: SetEvent, timeoutMs: number)
       else resolve(out);
     };
 
+    const haveBudget = () => budget !== undefined;
+    const maybeFinish = () => {
+      if (ended && haveBudget()) finish("end");
+    };
     const mine = (l: Line) => startEventId === undefined || l.event_id === startEventId;
     const onLine = (l: Line) => {
       if (l.type === "replay" && l.corpus_id === ev.id) {
         if (l.phase === "start") startEventId = l.event_id as string;
-        else if (l.phase === "end") finish("end");
+        else if (l.phase === "end") {
+          ended = true;
+          // Protocol order is budget -> event -> end; tolerate other orders for up to graceMs.
+          if (haveBudget()) finish("end");
+          else graceTimer = setTimeout(() => finish("end"), graceMs);
+        }
       } else if (l.type === "decision" && mine(l) && typeof l.level === "number") {
         maxLevel = Math.max(maxLevel, l.level);
       } else if (l.type === "budget" && mine(l)) {
@@ -118,10 +131,14 @@ async function replayOne(client: StatusdClient, ev: SetEvent, timeoutMs: number)
         const per = l.decide_to_cmd_us && typeof l.decide_to_cmd_us === "object" ? Object.values(l.decide_to_cmd_us as object).filter((x): x is number => typeof x === "number") : [];
         const w = typeof l.worst_us === "number" ? l.worst_us : per.length ? Math.max(...per) : null;
         if (w !== null) worstUs = w;
+        maybeFinish();
       } else if (l.type === "event") {
         const e = (l as any).event;
-        const w = e?.corpus_id === ev.id ? e?.budget?.decide_to_cmd_us_worst : undefined;
-        if (typeof w === "number" && worstUs === null) worstUs = w;
+        if (e?.corpus_id === ev.id && e.budget && typeof e.budget === "object") {
+          if (typeof e.budget.decide_to_cmd_us_worst === "number" && worstUs === null) worstUs = e.budget.decide_to_cmd_us_worst;
+          if (budget === undefined) budget = { ...e.budget } as unknown as Line;
+          maybeFinish();
+        }
       }
     };
     const onConn = (c: ConnInfo) => {
@@ -146,7 +163,7 @@ export async function runValidation(opts: RunOptions): Promise<ValidationRun> {
   const run: ValidationRun = {
     id: `run-${Date.now().toString(36)}-${randomBytes(3).toString("hex")}`,
     set_id: setId,
-    settings_hash: settingsHash(client.lastHello?.settings ?? client.lastState?.settings),
+    settings_hash: settingsHash(client.lastSettings),
     started_at: Date.now(),
     status: "running",
     planned: events.length,
@@ -160,7 +177,7 @@ export async function runValidation(opts: RunOptions): Promise<ValidationRun> {
   };
   publish();
   for (const ev of events) {
-    const { result, aborted } = await replayOne(client, ev, timeoutMs);
+    const { result, aborted } = await replayOne(client, ev, timeoutMs, opts.graceMs ?? 2000);
     run.results.push(result);
     if (aborted) {
       run.status = "error";

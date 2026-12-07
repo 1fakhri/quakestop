@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
-import { assertToken, parseEnv, EXAMPLE_TOKEN } from "../token.ts";
+import { assertToken, parseEnv, EXAMPLE_TOKEN, consoleKeyFromToken, keyMatches } from "../token.ts";
 
 describe("token", () => {
   it("refuses a missing token", () => {
@@ -26,5 +26,16 @@ describe("token", () => {
   });
   it("parseEnv handles comments, quotes and blank lines", () => {
     expect(parseEnv("# c\n\nA=1\nB=\"two\"\nC = 3 \n")).toEqual({ A: "1", B: "two", C: "3" });
+  });
+  it("derives the console key as HMAC-SHA256(token, 'quakestop-console-v1') hex, and compares in constant time", async () => {
+    const { createHmac } = await import("node:crypto");
+    const t = "k".repeat(40);
+    const k = consoleKeyFromToken(t);
+    expect(k).toBe(createHmac("sha256", t).update("quakestop-console-v1").digest("hex"));
+    expect(k).not.toBe(consoleKeyFromToken("j".repeat(40)));
+    expect(keyMatches(k, k)).toBe(true);
+    expect(keyMatches(k.slice(1), k)).toBe(false);
+    expect(keyMatches(undefined, k)).toBe(false);
+    expect(keyMatches(["x"] as any, k)).toBe(false);
   });
 });

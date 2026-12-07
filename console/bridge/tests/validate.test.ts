@@ -4,7 +4,7 @@ import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { validateCommand, MAX_LINE } from "../validate.ts";
-import { runValidation } from "../runner.ts";
+import { runValidation, settingsHash } from "../runner.ts";
 import { StatusdClient } from "../statusd-client.ts";
 import { Store } from "../db.ts";
 import { startFake, type FakeStatusd, type Script } from "./fake-statusd.ts";
@@ -164,5 +164,46 @@ describe("runValidation", () => {
     expect(run.status).toBe("error");
     expect(run.results[0].got).toBe("stop");
     expect(store.getRun(run.id)).toBeTruthy();
+  });
+
+  it("records the new settings_hash after a settings change (no stale hello value)", async () => {
+    await setup({ a: { level: 2 } }, { vote_k: 2 });
+    const mk = () => runValidation({ client: client!, store: new Store(":memory:"), setId: "t", corpusDir: corpus([{ id: "a", expected: "stop" }]), timeoutMs: 500 });
+    const r1 = await mk();
+    expect(await client!.sendCommand("settings", [{ vote_k: 3 }])).toMatchObject({ ok: true });
+    const t0 = Date.now();
+    while ((client!.lastSettings as any)?.vote_k !== 3 && Date.now() - t0 < 2000) await new Promise((r) => setTimeout(r, 10));
+    const r2 = await mk();
+    expect(r2.settings_hash).not.toBe(r1.settings_hash);
+    expect(r2.settings_hash).toBe(settingsHash({ vote_k: 3 }));
+  });
+
+  it("tolerates `replay end` arriving before `budget` (keeps latency and warning)", async () => {
+    await setup({ a: { level: 2, worst_us: 700, order: "reversed" } });
+    const run = await runValidation({ client: client!, store: new Store(":memory:"), setId: "t", corpusDir: corpus([{ id: "a", expected: "stop" }]), timeoutMs: 2000 });
+    expect(run.results[0]).toMatchObject({ got: "stop", decide_to_cmd_us: 700 });
+    expect(run.results[0].warning_s).toBeGreaterThan(0);
+    expect(run.summary.worst_decide_to_cmd_us).toBe(700);
+  });
+
+  it("gives up waiting for a missing budget after graceMs, leaving latency null", async () => {
+    await setup({ a: { level: 2, order: "nobudget" } });
+    const t0 = Date.now();
+    const run = await runValidation({ client: client!, store: new Store(":memory:"), setId: "t", corpusDir: corpus([{ id: "a", expected: "stop" }]), timeoutMs: 5000, graceMs: 150 });
+    expect(Date.now() - t0).toBeLessThan(1500);
+    expect(run.results[0]).toMatchObject({ got: "stop", decide_to_cmd_us: null, warning_s: null });
+  });
+
+  it("client.stop() aborts a running validation immediately", async () => {
+    await setup({ a: { level: 0, hang: true } });
+    const store = new Store(":memory:");
+    const p = runValidation({ client: client!, store, setId: "t", corpusDir: corpus([{ id: "a", expected: "no_stop" }]), timeoutMs: 60_000 });
+    await new Promise((r) => setTimeout(r, 100));
+    const t0 = Date.now();
+    client!.stop();
+    const run = await p;
+    expect(Date.now() - t0).toBeLessThan(500);
+    expect(run.status).toBe("error");
+    expect(store.getRun(run.id)?.status).toBe("error");
   });
 });

@@ -2,7 +2,7 @@ import http from "node:http";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { WebSocketServer, WebSocket } from "ws";
-import { assertToken } from "./token.ts";
+import { assertToken, consoleKeyFromToken, keyMatches } from "./token.ts";
 import { Store } from "./db.ts";
 import { StatusdClient } from "./statusd-client.ts";
 import { MAX_LINE, validateCommand } from "./validate.ts";
@@ -19,6 +19,8 @@ export interface BridgeOptions {
   validationTimeoutMs?: number;
   backoffMinMs?: number;
   backoffMaxMs?: number;
+  connectTimeoutMs?: number;
+  graceMs?: number;
   log?: (msg: string) => void;
 }
 
@@ -42,8 +44,14 @@ export async function startBridge(opts: BridgeOptions): Promise<Bridge> {
   const allowedOrigins = new Set([`http://127.0.0.1:${consolePort}`, `http://localhost:${consolePort}`]);
 
   const store = new Store(opts.dbPath ?? DEFAULT_DB);
-  const client = new StatusdClient({ addr: opts.statusdAddr, token, backoffMinMs: opts.backoffMinMs, backoffMaxMs: opts.backoffMaxMs, log });
-  const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_LINE });
+  const client = new StatusdClient({ addr: opts.statusdAddr, token, backoffMinMs: opts.backoffMinMs, backoffMaxMs: opts.backoffMaxMs, connectTimeoutMs: opts.connectTimeoutMs, log });
+  const consoleKey = consoleKeyFromToken(token);
+  const wss = new WebSocketServer({
+    noServer: true,
+    maxPayload: MAX_LINE,
+    // browsers require the server to echo one offered subprotocol
+    handleProtocols: (protocols) => [...protocols].find((p) => p.startsWith("qs-key.")) ?? false,
+  });
 
   let lastConn: ConnInfo = { status: "disconnected" };
   let validating = false;
@@ -71,17 +79,33 @@ export async function startBridge(opts: BridgeOptions): Promise<Bridge> {
     if (!["hello", "state", "event", "reply"].includes(l.type)) broadcast({ kind: "line", line: l });
   });
 
-  async function runValidation(setId: string): Promise<ValidationRun> {
+  let current: Promise<unknown> = Promise.resolve();
+  /** Starts a validation run; resolves once the run has an id. `done` settles when it finishes. */
+  async function launch(setId: string): Promise<{ runId: string; done: Promise<ValidationRun> }> {
     if (validating) throw new Error("validation already running");
     validating = true;
-    try {
-      return await runSet({
-        client, store, setId, corpusDir: opts.corpusDir ?? DEFAULT_CORPUS_DIR, timeoutMs: opts.validationTimeoutMs,
-        onProgress: (run) => broadcast({ kind: "run", run }),
-      });
-    } finally {
+    let onFirst!: (id: string) => void;
+    const first = new Promise<string>((r) => (onFirst = r));
+    let seen = false;
+    const done = runSet({
+      client, store, setId, corpusDir: opts.corpusDir ?? DEFAULT_CORPUS_DIR, timeoutMs: opts.validationTimeoutMs, graceMs: opts.graceMs,
+      onProgress: (run) => {
+        broadcast({ kind: "run", run });
+        if (!seen) {
+          seen = true;
+          onFirst(run.id);
+        }
+      },
+    });
+    const settle = () => {
       validating = false;
-    }
+    };
+    current = done.then(settle, settle);
+    const runId = await Promise.race([first, done.then(() => first)]);
+    return { runId, done };
+  }
+  async function runValidation(setId: string): Promise<ValidationRun> {
+    return (await launch(setId)).done;
   }
 
   // ---- HTTP ----
@@ -146,31 +170,13 @@ export async function startBridge(opts: BridgeOptions): Promise<Bridge> {
     if (v.cmd === "validate") {
       // Run by the bridge itself (replay each corpus event, collect results).
       if (validating) return send(res, 409, { ok: false, error: "E_BUSY" }, origin);
-      const runId = await new Promise<string | Error>((resolve) => {
-        let first = true;
-        const p = runSet({
-          client, store, setId: v.args[0] as string, corpusDir: opts.corpusDir ?? DEFAULT_CORPUS_DIR, timeoutMs: opts.validationTimeoutMs,
-          onProgress: (run) => {
-            broadcast({ kind: "run", run });
-            if (first) {
-              first = false;
-              resolve(run.id);
-            }
-          },
-        });
-        validating = true;
-        p.then(
-          () => {
-            validating = false;
-          },
-          (e: Error) => {
-            validating = false;
-            resolve(e);
-          },
-        );
-      });
-      if (runId instanceof Error) return send(res, 400, { ok: false, error: "E_ARG", detail: runId.message }, origin);
-      return send(res, 202, { ok: true, run_id: runId }, origin);
+      try {
+        const { runId, done } = await launch(v.args[0] as string);
+        done.catch(() => {});
+        return send(res, 202, { ok: true, run_id: runId }, origin);
+      } catch (e) {
+        return send(res, 400, { ok: false, error: "E_ARG", detail: (e as Error).message }, origin);
+      }
     }
 
     try {
@@ -195,7 +201,7 @@ export async function startBridge(opts: BridgeOptions): Promise<Bridge> {
         res.writeHead(204, {
           "access-control-allow-origin": origin,
           "access-control-allow-methods": "GET, POST, OPTIONS",
-          "access-control-allow-headers": "content-type",
+          "access-control-allow-headers": "content-type, x-qs-key",
           "access-control-max-age": "600",
           vary: "Origin",
         });
@@ -205,6 +211,7 @@ export async function startBridge(opts: BridgeOptions): Promise<Bridge> {
       if (path === "/api/commands") {
         if (method !== "POST") return send(res, 405, { error: "method not allowed" }, origin);
         if (!origin) return send(res, 403, { error: "origin required" });
+        if (!keyMatches(req.headers["x-qs-key"], consoleKey)) return send(res, 401, { ok: false, error: "console key required" }, origin);
         return await handleCommand(req, res, origin);
       }
       if (method !== "GET") return send(res, 405, { error: "method not allowed" }, origin);
@@ -242,6 +249,9 @@ export async function startBridge(opts: BridgeOptions): Promise<Bridge> {
     if (!hostOk(req.headers.host)) return deny(403, "Forbidden");
     const origin = req.headers.origin;
     if (origin === undefined || !allowedOrigins.has(origin)) return deny(403, "Forbidden");
+    const offered = String(req.headers["sec-websocket-protocol"] ?? "").split(",").map((x) => x.trim());
+    const keyProto = offered.find((x) => x.startsWith("qs-key."));
+    if (!keyProto || !keyMatches(keyProto.slice("qs-key.".length), consoleKey)) return deny(401, "Unauthorized");
     if (wss.clients.size >= MAX_WS_CLIENTS) return deny(503, "Service Unavailable");
     wss.handleUpgrade(req, socket, head, (ws) => {
       ws.on("error", () => {});
@@ -267,7 +277,8 @@ export async function startBridge(opts: BridgeOptions): Promise<Bridge> {
     },
     runValidation,
     async close() {
-      client.stop();
+      client.stop(); // emits disconnect: a running validation aborts and saves its error state
+      await current; // ...and must finish before the DB closes
       for (const ws of wss.clients) ws.terminate();
       wss.close();
       server.closeAllConnections();

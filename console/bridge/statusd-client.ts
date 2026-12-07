@@ -9,6 +9,7 @@ export interface StatusdClientOptions {
   backoffMinMs?: number; // default 500
   backoffMaxMs?: number; // default 8000
   replyTimeoutMs?: number; // default 10000
+  connectTimeoutMs?: number; // connect + auth reply deadline, default 5000
   log?: (msg: string) => void;
 }
 
@@ -18,6 +19,7 @@ type Events = {
   hello: [Hello];
   state: [StateLine];
   event: [EventLine];
+  settings: [Line];
 };
 
 /** Splits a byte stream into lines, dropping (and reporting) any line over `max` bytes. */
@@ -63,6 +65,8 @@ export class LineSplitter {
 export class StatusdClient extends EventEmitter<Events> {
   lastHello?: Hello;
   lastState?: StateLine;
+  /** Active statusd settings: from hello.settings, refreshed by `settings` lines. */
+  lastSettings?: unknown;
   lastSeen?: number;
   private _connected = false;
   private socket?: net.Socket;
@@ -71,6 +75,7 @@ export class StatusdClient extends EventEmitter<Events> {
   private attempt = 0;
   private reqN = 0;
   private authPending = false;
+  private deadline?: NodeJS.Timeout;
   private pending = new Map<string, { resolve: (r: Reply) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }>();
   private host: string;
   private port: number;
@@ -100,12 +105,16 @@ export class StatusdClient extends EventEmitter<Events> {
   }
 
   stop(): void {
+    const wasUp = !this.stopped;
     this.stopped = true;
     clearTimeout(this.timer);
+    clearTimeout(this.deadline);
     this.socket?.destroy();
     this.socket = undefined;
     this._connected = false;
     this.failPending(new Error("client stopped"));
+    // Tell listeners (e.g. a running validation) so nothing waits on a dead client.
+    if (wasUp) this.emit("conn", { status: "disconnected" });
   }
 
   /** Send an allow-listed command; resolves with statusd's reply. */
@@ -138,6 +147,12 @@ export class StatusdClient extends EventEmitter<Events> {
       },
       () => this.log("dropped oversize line (> 16 KB) from statusd"),
     );
+    const deadline = setTimeout(() => {
+      this.log("statusd connect/auth timed out");
+      sock.destroy();
+    }, this.opts.connectTimeoutMs ?? 5000);
+    sock.on("close", () => clearTimeout(deadline));
+    this.deadline = deadline;
     sock.on("connect", () => {
       this.authPending = true;
       sock.write(JSON.stringify({ auth: this.opts.token }) + "\n");
@@ -183,6 +198,7 @@ export class StatusdClient extends EventEmitter<Events> {
         }
       } else if (this.authPending) {
         this.authPending = false;
+        clearTimeout(this.deadline);
         if (r.ok) {
           this._connected = true;
           this.attempt = 0;
@@ -195,7 +211,11 @@ export class StatusdClient extends EventEmitter<Events> {
       }
     } else if (msg.type === "hello") {
       this.lastHello = msg as Hello;
+      this.lastSettings = this.lastHello.settings;
       this.emit("hello", this.lastHello);
+    } else if (msg.type === "settings") {
+      this.lastSettings = (msg as any).settings;
+      this.emit("settings", msg);
     } else if (msg.type === "state") {
       this.lastState = msg as StateLine;
       this.emit("state", this.lastState);

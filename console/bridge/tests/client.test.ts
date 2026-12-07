@@ -155,4 +155,35 @@ describe("StatusdClient", () => {
     await expect(client.sendCommand("rm", [])).rejects.toThrow(/E_CMD/);
     expect(fake.received).toHaveLength(0);
   });
+
+  it("tracks settings: hello.settings, then settings lines", async () => {
+    fake = await startFake({ token, settings: { vote_k: 2 } });
+    client = mk(fake.port);
+    client.start();
+    await until(() => client!.connected);
+    expect(client.lastSettings).toEqual({ vote_k: 2 });
+    fake.send({ type: "settings", settings: { vote_k: 3 }, settings_rev: 1 });
+    await until(() => (client!.lastSettings as any)?.vote_k === 3);
+  });
+
+  it("times out a connection that accepts TCP but never answers, then retries", async () => {
+    let accepted = 0;
+    const socks: net.Socket[] = [];
+    const srv = net.createServer((s) => {
+      accepted++;
+      socks.push(s);
+      s.on("error", () => {});
+    });
+    await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
+    const port = (srv.address() as net.AddressInfo).port;
+    client = new StatusdClient({ addr: `127.0.0.1:${port}`, token, backoffMinMs: 20, backoffMaxMs: 40, connectTimeoutMs: 100, log: () => {} });
+    const conns: string[] = [];
+    client.on("conn", (c) => conns.push(c.status));
+    client.start();
+    await until(() => accepted >= 2, 2000);
+    expect(conns).toContain("disconnected");
+    expect(client.connected).toBe(false);
+    srv.close();
+    socks.forEach((x) => x.destroy());
+  });
 });

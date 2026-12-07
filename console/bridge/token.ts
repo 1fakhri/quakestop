@@ -1,3 +1,5 @@
+import { createHash, createHmac, timingSafeEqual } from "node:crypto";
+
 export const EXAMPLE_TOKEN = "replace-with-at-least-32-random-characters";
 export const MIN_TOKEN_LEN = 32;
 
@@ -22,4 +24,17 @@ export function parseEnv(text: string): Record<string, string> {
     out[line.slice(0, i).trim()] = v;
   }
   return out;
+}
+
+/** Credential the console presents to the bridge (header X-QS-Key / WS subprotocol qs-key.<hex>). Derived, never stored or logged. */
+export function consoleKeyFromToken(token: string): string {
+  return createHmac("sha256", token).update("quakestop-console-v1").digest("hex");
+}
+
+/** Constant-time comparison of a presented key against the expected key. */
+export function keyMatches(presented: unknown, expected: string): boolean {
+  if (typeof presented !== "string") return false;
+  const a = createHash("sha256").update(presented).digest();
+  const b = createHash("sha256").update(expected).digest();
+  return timingSafeEqual(a, b);
 }

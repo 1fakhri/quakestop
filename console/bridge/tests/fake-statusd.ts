@@ -7,6 +7,8 @@ export interface Script {
   /** never emit replay end (to exercise timeouts) */
   hang?: boolean;
   delayMs?: number;
+  /** reversed: `replay end` before `budget`; nobudget: budget never sent */
+  order?: "reversed" | "nobudget";
   wave_s?: number;
   vote_s?: number;
   link_ms?: number;
@@ -40,6 +42,7 @@ export async function startFake(opts: FakeOptions): Promise<FakeStatusd> {
   let nConn = 0;
   let nAuthFail = 0;
   let evCounter = 0;
+  let rev = 0;
 
   const line = (type: string, body: Record<string, unknown>) =>
     JSON.stringify({ type, seq: seq++, t: String(Date.now() * 1_000_000), ...body }) + "\n";
@@ -84,6 +87,7 @@ export async function startFake(opts: FakeOptions): Promise<FakeStatusd> {
           if (msg.auth === opts.token) {
             authed.add(sock);
             sock.write(line("reply", { ok: true }));
+            if (opts.settings !== undefined) sock.write(line("settings", { settings: opts.settings, settings_rev: rev }));
             for (const e of ring) sock.write(line("event", { id: (e as any).id, event: e }));
           } else {
             nAuthFail++;
@@ -108,7 +112,7 @@ export async function startFake(opts: FakeOptions): Promise<FakeStatusd> {
             if (sc.level >= 1) broadcast("decision", { event_id: eid, level: 1, mode: "vote", est_mmi: 3.5 });
             if (sc.level === 2) broadcast("decision", { event_id: eid, level: 2, mode: "vote", est_mmi: 5 });
             if (sc.hang) return;
-            broadcast("budget", {
+            const sendBudget = () => broadcast("budget", {
               event_id: eid,
               wave_s: sc.wave_s ?? 10,
               link_ms: sc.link_ms ?? 100,
@@ -116,8 +120,18 @@ export async function startFake(opts: FakeOptions): Promise<FakeStatusd> {
               decide_to_cmd_us: { "train-1": sc.worst_us ?? 0 },
               worst_us: sc.worst_us ?? 0,
             });
-            broadcast("replay", { phase: "end", event_id: eid, corpus_id: cid });
+            if (sc.order === "reversed") {
+              broadcast("replay", { phase: "end", event_id: eid, corpus_id: cid });
+              setTimeout(sendBudget, 100);
+            } else {
+              if (sc.order !== "nobudget") sendBudget();
+              broadcast("replay", { phase: "end", event_id: eid, corpus_id: cid });
+            }
           }, sc.delayMs ?? 5);
+        } else if (msg.cmd === "settings") {
+          sock.write(line("reply", ok));
+          opts.settings = msg.args[0];
+          broadcast("settings", { settings: msg.args[0], settings_rev: ++rev });
         } else {
           sock.write(line("reply", ok));
         }
