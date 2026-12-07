@@ -21,6 +21,7 @@ Every line has `"type"`, `"seq"` (u64, increases by 1 per line per statusd proce
 | `replay` | replay lifecycle | `phase:"start"\|"end"`, `event_id`, `corpus_id` |
 | `event` | an event closes; also resent for the ring (last 32 closed events) right after `hello` on every new connection | `id`, `event` (full Event object, see spec data model) |
 | `drill` | drill lifecycle | `phase:"start"\|"end"`, `name`, `result?:"pass"\|"fail"`, `detail?` |
+| `wave` | 10 Hz while a replay/live stream runs | `station`, `t0` (wall ns string of the first sample), `rate_hz:50`, `z:[...]` (Z acceleration in m/s², decimated 100→50 Hz, 5 samples per line), `ratio` (STA/LTA at the last sample) |
 | `settings` | after an accepted `settings` command, and right after `hello` | `settings` (full active object), `settings_rev` |
 | `reply` | answer to a client command | `ok:bool`, `error?:"E_AUTH"\|"E_CMD"\|"E_ARG"\|"E_SIZE"\|"E_BUSY"`, `req?` (echo of the client's `req`) |
 
