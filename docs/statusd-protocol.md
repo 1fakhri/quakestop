@@ -38,3 +38,8 @@ Clients must treat `event` lines as upserts keyed by `id` (the ring is resent on
 
 ## Bridge-side commands
 `validate <set_id>` is run by the bridge (it sequences `replay` commands and scores them); statusd also accepts `validate` for `qsctl` use on the target.
+
+## Ordering and identity guarantees
+- At the end of a replay statusd emits, in this order: `budget` → `event` (the closed event) → `replay {phase:"end"}`.
+- Event ids are unique across statusd restarts: `ev-<unix_ms of first trigger>-<boot_id first 6 chars>`.
+- `state` carries `settings_rev`; the full settings object comes only in `hello` and `settings` lines.
