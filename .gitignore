@@ -11,7 +11,7 @@ console/node_modules/
 console/data/
 corpus/out/
 corpus/.venv/
-model/out/*.ubj
+model/out/
 model/.venv/
 __pycache__/
 *.pyc

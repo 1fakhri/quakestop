@@ -15,12 +15,13 @@ OUT   := $(HERE)build/qnx
 LIBM  := -lm
 endif
 
-DSP_SRC := stalta vote onsite intensity health
+DSP_SRC := stalta vote onsite intensity health features
 DSP_OBJ := $(addprefix $(OUT)/dsp/,$(addsuffix .o,$(DSP_SRC)))
 HDRS    := $(wildcard $(HERE)include/*.h $(HERE)dsp/*.h $(HERE)tests/*.h)
 
-.PHONY: all test clean
-all: $(OUT)/libqsdsp.a $(OUT)/test_dsp
+.PHONY: all test clean features_helper
+all: $(OUT)/libqsdsp.a $(OUT)/test_dsp $(OUT)/features_helper
+features_helper: $(OUT)/features_helper
 
 $(OUT)/dsp/%.o: $(HERE)dsp/%.c $(HDRS)
 	@mkdir -p $(dir $@)
@@ -30,6 +31,9 @@ $(OUT)/libqsdsp.a: $(DSP_OBJ)
 	$(AR) rcs $@ $^
 
 $(OUT)/test_dsp: $(HERE)dsp/tests/test_dsp.c $(OUT)/libqsdsp.a $(HDRS)
+	$(CC) $(FLAGS) $< $(OUT)/libqsdsp.a $(LIBM) -o $@
+
+$(OUT)/features_helper: $(HERE)tools/features_helper.c $(OUT)/libqsdsp.a $(HDRS)
 	$(CC) $(FLAGS) $< $(OUT)/libqsdsp.a $(LIBM) -o $@
 
 ifdef HOST

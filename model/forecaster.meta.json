@@ -1,0 +1,101 @@
+{
+ "model": "escalation-only GBM (xgboost) predicting log10(site PGA cm/s^2)",
+ "version": "1",
+ "input": {
+  "name": "features",
+  "dtype": "float32",
+  "shape": [
+   null,
+   15
+  ]
+ },
+ "output": "log10 PGA in cm/s^2 (float32 [N,1]); MMI via Worden 2012 (qs_mmi_from_pga)",
+ "feature_order": [
+  "log10_pd_t1",
+  "log10_pv_t1",
+  "log10_pa_t1",
+  "tau_c_t1",
+  "log10_cav_t1",
+  "log10_pd_t2",
+  "log10_pv_t2",
+  "log10_pa_t2",
+  "tau_c_t2",
+  "log10_cav_t2",
+  "log10_pd_t3",
+  "log10_pv_t3",
+  "log10_pa_t3",
+  "tau_c_t3",
+  "log10_cav_t3"
+ ],
+ "feature_units": "Pd cm, Pv cm/s, Pa cm/s^2, tau_c s, CAV cm/s; log10 with floor 1e-9; see target/include/qs_features.h",
+ "n_trees": 100,
+ "params": {
+  "max_depth": 4,
+  "n_estimators": 100,
+  "learning_rate": 0.05
+ },
+ "seed": 20241,
+ "training_set": {
+  "events": 136,
+  "records": 491,
+  "excluded_no_trigger": 27,
+  "strong_records_pga_ge_27": 114,
+  "mmi_ge4_records_pga_ge_27cms2": 114,
+  "by_site_mode": {
+   "epicentral": 257,
+   "offset25km": 234
+  },
+  "hash_sha256": "6dcf6f63f2e696bb64c64dabd43c9dc46ba881f2da443f4398fffa78083b32e8"
+ },
+ "validation_rmse_log10_pga": {
+  "all": 0.47112393987592366,
+  "epicentral": 0.5260211542996167,
+  "fixed": 0.44652476929241053
+ },
+ "validation_n": {
+  "all": 137,
+  "epicentral": 40,
+  "fixed": 97
+ },
+ "held_out_rmse_log10_pga": 0.5066302150577501,
+ "validation_mmi_ge4": {
+  "all": {
+   "n": 137,
+   "label_stop": 52,
+   "pred_stop": 52,
+   "agree": 0.8832116788321168,
+   "tp": 44,
+   "fn": 8,
+   "fp": 8,
+   "tn": 77
+  },
+  "epicentral": {
+   "n": 40,
+   "label_stop": 34,
+   "pred_stop": 31,
+   "agree": 0.775,
+   "tp": 28,
+   "fn": 6,
+   "fp": 3,
+   "tn": 3
+  },
+  "fixed": {
+   "n": 97,
+   "label_stop": 18,
+   "pred_stop": 21,
+   "agree": 0.9278350515463918,
+   "tp": 16,
+   "fn": 2,
+   "fp": 5,
+   "tn": 74
+  }
+ },
+ "onnx_vs_xgboost_max_abs_diff_on_validation": 7.748603820800781e-07,
+ "versions": {
+  "xgboost": "3.4.1",
+  "onnx": "1.23.2",
+  "onnxmltools": "1.16.0",
+  "onnxruntime": "1.32.0"
+ },
+ "onnx_opset": 15
+}

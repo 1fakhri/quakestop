@@ -96,6 +96,8 @@ def _process(fetcher, catalog, cand, band, loc, t0, n):
     except Exception as e:
         raise NoData(f"response/rotation failed: {e}")
     by = {tr.stats.channel[2]: tr for tr in st}
+    if not all(c in by for c in "ZNE"):
+        raise NoData(f"missing component after rotation: {sorted(by)}")
     rows = []
     for c in "ZNE":
         tr = by[c]
@@ -155,7 +157,8 @@ def _inject_fault(acc, fault):
 
 
 def build_event(entry, fetcher, out_dir, retrieved):
-    t0, n, sts = process_event(entry, fetcher)
+    t0, n, sts = process_event(entry, fetcher, want=entry.get("stations_per_event", 3),
+                               max_tries=entry.get("max_tries", 30))
     site_rec = label.label_record(sts[0]["acc"], convert.RATE_HZ)
     fault = entry.get("fault")
     if fault and fault.get("station_index", 0) >= len(sts):
