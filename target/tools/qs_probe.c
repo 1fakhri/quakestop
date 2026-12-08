@@ -1,0 +1,269 @@
+/* qs_probe: test client for the station devices (used by tests/target_smoke.sh). QNX only.
+ *
+ *   qs_probe count <dev> <max_s> [--expect N] [--tol 1] [--delay-ms D] [--delay-tol-ms 5] [--idle-s 2]
+ *       read packets with select() + read() until max_s or idle_s without data after the first;
+ *       prints count, seq gaps, arrival-origin latency p50/p99 and, with --delay-ms, the p99 of
+ *       |latency - D|. Exit 0 if every given expectation holds, else 1.
+ *   qs_probe health <dev>                         print DCMD_QS_HEALTH
+ *   qs_probe write <dev> [--as-uid N] [--origin-ms OFF] <seq> [<seq> ...]
+ *       write one crafted packet per seq (origin = now + OFF ms), print the flags after each.
+ *       Exit 4 if the open is refused (prints the errno), 2 on a write error.
+ *   qs_probe inject <dev> spike|gap|flatline|clear
+ *   qs_probe wait-flag <dev> <GAP|STALE|FLAT|SPIKE|CLIP|SKEW> <timeout_ms> [--inject MODE]
+ *       optionally inject, then poll DCMD_QS_HEALTH every 10 ms; prints the elapsed time.
+ *   qs_probe qsr <file.qsr>                       print the header (id, n, link_delay_ms) */
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/select.h>
+#include <time.h>
+#include <unistd.h>
+#include <devctl.h>
+
+#include "qs_proto.h"
+#include "qs_time.h"
+#include "qs_devctl.h"
+#include "qsr.h"
+
+static const char *FLAG_NAMES[] = { "GAP", "STALE", "FLAT", "SPIKE", "CLIP", "SKEW" };
+
+static void print_flags(uint16_t f)
+{
+    printf("0x%02x", f);
+    for (int b = 0; b < 6; b++) if (f & (1u << b)) printf(" %s", FLAG_NAMES[b]);
+}
+
+static int flag_of(const char *name)
+{
+    for (int b = 0; b < 6; b++) if (strcmp(name, FLAG_NAMES[b]) == 0) return 1 << b;
+    return 0;
+}
+
+static int get_health(int fd, qs_health_info_t *hi)
+{
+    int rc = devctl(fd, DCMD_QS_HEALTH, hi, sizeof *hi, NULL);
+    if (rc != EOK) { fprintf(stderr, "qs_probe: DCMD_QS_HEALTH: %s\n", strerror(rc)); return -1; }
+    return 0;
+}
+
+static int inject_mode(const char *s)
+{
+    if (!strcmp(s, "clear")) return QS_INJ_CLEAR;
+    if (!strcmp(s, "spike")) return QS_INJ_SPIKE;
+    if (!strcmp(s, "gap")) return QS_INJ_GAP;
+    if (!strcmp(s, "flatline")) return QS_INJ_FLATLINE;
+    return -1;
+}
+
+static int do_inject(int fd, const char *mode)
+{
+    int m = inject_mode(mode);
+    if (m < 0) { fprintf(stderr, "qs_probe: unknown inject mode %s\n", mode); return -1; }
+    qs_inject_cmd_t cmd = { (uint32_t)m, 0 };
+    int rc = devctl(fd, DCMD_QS_INJECT, &cmd, sizeof cmd, NULL);
+    if (rc != EOK) { fprintf(stderr, "qs_probe: DCMD_QS_INJECT: %s\n", strerror(rc)); return -1; }
+    return 0;
+}
+
+static int open_dev(const char *dev, int flags)
+{
+    int fd = open(dev, flags);
+    if (fd == -1) {
+        printf("open %s failed: %s (errno %d)\n", dev, strerror(errno), errno);
+        exit(4);
+    }
+    return fd;
+}
+
+static int cmp_i64(const void *a, const void *b)
+{
+    int64_t x = *(const int64_t *)a, y = *(const int64_t *)b;
+    return x < y ? -1 : x > y;
+}
+
+static double pct_ms(int64_t *v, size_t n, double p)
+{
+    if (n == 0) return 0.0;
+    size_t i = (size_t)(p * (double)n + 0.999999);
+    if (i == 0) i = 1;
+    if (i > n) i = n;
+    return (double)v[i - 1] / 1e6;
+}
+
+static int cmd_count(int argc, char **argv)
+{
+    if (argc < 4) return 2;
+    const char *dev = argv[2];
+    double max_s = atof(argv[3]), idle_s = 2.0, delay_ms = -1.0, delay_tol = 5.0;
+    long expect = -1, tol = 1;
+    for (int i = 4; i + 1 < argc; i += 2) {
+        if (!strcmp(argv[i], "--expect")) expect = atol(argv[i + 1]);
+        else if (!strcmp(argv[i], "--tol")) tol = atol(argv[i + 1]);
+        else if (!strcmp(argv[i], "--delay-ms")) delay_ms = atof(argv[i + 1]);
+        else if (!strcmp(argv[i], "--delay-tol-ms")) delay_tol = atof(argv[i + 1]);
+        else if (!strcmp(argv[i], "--idle-s")) idle_s = atof(argv[i + 1]);
+        else { fprintf(stderr, "qs_probe: unknown option %s\n", argv[i]); return 2; }
+    }
+    int fd = open_dev(dev, O_RDONLY);
+    size_t cap = 200000, n = 0;
+    int64_t *lat = malloc(cap * sizeof *lat), *err = malloc(cap * sizeof *err);
+    if (!lat || !err) return 2;
+    uint32_t last_seq = 0, seq_gaps = 0, gap_flags = 0;
+    uint64_t t_start = qs_now_ns(), t_last = 0;
+    for (;;) {
+        uint64_t now = qs_now_ns();
+        double el = (double)(now - t_start) / 1e9;
+        if (el >= max_s) break;
+        if (n > 0 && (double)(now - t_last) / 1e9 >= idle_s) break;
+        double wait = max_s - el;
+        if (n > 0 && wait > idle_s) wait = idle_s;
+        struct timeval tv = { (time_t)wait, (suseconds_t)((wait - (double)(time_t)wait) * 1e6) };
+        fd_set rf;
+        FD_ZERO(&rf);
+        FD_SET(fd, &rf);
+        int r = select(fd + 1, &rf, NULL, NULL, &tv);
+        if (r == -1) { if (errno == EINTR) continue; perror("qs_probe: select"); return 2; }
+        if (r == 0) continue;
+        qs_pkt_t p;
+        ssize_t got = read(fd, &p, sizeof p);
+        if (got != (ssize_t)sizeof p) { perror("qs_probe: read"); return 2; }
+        t_last = qs_now_ns();
+        if (n > 0 && p.seq != last_seq + 1) seq_gaps++;
+        if (p.flags & QS_H_GAP) gap_flags++;
+        last_seq = p.seq;
+        if (n < cap) {
+            lat[n] = (int64_t)(p.t_arrival_ns - p.t_origin_ns);
+            int64_t e = lat[n] - (int64_t)(delay_ms * 1e6);
+            err[n] = e < 0 ? -e : e;
+            n++;
+        }
+    }
+    close(fd);
+    qsort(lat, n, sizeof *lat, cmp_i64);
+    qsort(err, n, sizeof *err, cmp_i64);
+    double p99err = pct_ms(err, n, 0.99);
+    printf("count=%zu seq_gaps=%u gap_flags=%u lat_p50_ms=%.3f lat_p99_ms=%.3f lat_max_ms=%.3f",
+           n, seq_gaps, gap_flags, pct_ms(lat, n, 0.50), pct_ms(lat, n, 0.99), n ? (double)lat[n - 1] / 1e6 : 0.0);
+    if (delay_ms >= 0) printf(" err_p99_ms=%.3f", p99err);
+    printf("\n");
+    int ok = 1;
+    if (expect >= 0 && labs((long)n - expect) > tol) { printf("FAIL count %zu not %ld +/- %ld\n", n, expect, tol); ok = 0; }
+    if (delay_ms >= 0 && p99err > delay_tol) { printf("FAIL p99 |latency - %.1f ms| = %.3f ms > %.1f ms\n", delay_ms, p99err, delay_tol); ok = 0; }
+    free(lat); free(err);
+    return ok ? 0 : 1;
+}
+
+static int cmd_health(int argc, char **argv)
+{
+    if (argc < 3) return 2;
+    int fd = open_dev(argv[2], O_RDONLY);
+    qs_health_info_t hi;
+    if (get_health(fd, &hi)) return 2;
+    printf("flags=");
+    print_flags(hi.flags);
+    printf(" inject=%u last_seq=%u pkts_in=%u pkts_gap=%u dropped=%u rejected=%u readers=%u reader_lost=%u\n",
+           hi.inject, hi.last_seq, hi.pkts_in, hi.pkts_gap, hi.pkts_dropped, hi.pkts_rejected, hi.readers, hi.reader_lost);
+    close(fd);
+    return 0;
+}
+
+static int cmd_write(int argc, char **argv)
+{
+    if (argc < 4) return 2;
+    const char *dev = argv[2];
+    long as_uid = -1;
+    double origin_ms = 0.0;
+    int i = 3;
+    for (; i + 1 < argc && argv[i][0] == '-' && argv[i][1] == '-'; i += 2) {
+        if (!strcmp(argv[i], "--as-uid")) as_uid = atol(argv[i + 1]);
+        else if (!strcmp(argv[i], "--origin-ms")) origin_ms = atof(argv[i + 1]);
+        else { fprintf(stderr, "qs_probe: unknown option %s\n", argv[i]); return 2; }
+    }
+    if (i >= argc) return 2;
+    if (as_uid >= 0 && setuid((uid_t)as_uid) == -1) { perror("qs_probe: setuid"); return 2; }
+    int fd = open_dev(dev, O_WRONLY);
+    for (; i < argc; i++) {
+        qs_pkt_t p;
+        memset(&p, 0, sizeof p);
+        p.seq = (uint32_t)strtoul(argv[i], NULL, 10);
+        p.n = QS_PKT_MAX;
+        uint64_t now = qs_wall_ns();
+        p.t_origin_ns = (uint64_t)((int64_t)now + (int64_t)(origin_ms * 1e6));
+        p.t_arrival_ns = now;
+        for (int k = 0; k < QS_PKT_MAX; k++) {
+            float v = 1e-4f * (float)((p.seq * 10u + (uint32_t)k) % 7u);
+            p.z[k] = v; p.n_[k] = -v; p.e[k] = 0.5f * v;
+        }
+        if (write(fd, &p, sizeof p) != (ssize_t)sizeof p) {
+            printf("write seq %u failed: %s (errno %d)\n", p.seq, strerror(errno), errno);
+            return 2;
+        }
+        qs_health_info_t hi;
+        if (get_health(fd, &hi)) return 2;
+        printf("seq=%u flags=", p.seq);
+        print_flags(hi.flags);
+        printf("\n");
+    }
+    close(fd);
+    return 0;
+}
+
+static int cmd_inject(int argc, char **argv)
+{
+    if (argc < 4) return 2;
+    int fd = open_dev(argv[2], O_RDONLY);
+    int r = do_inject(fd, argv[3]);
+    close(fd);
+    if (r == 0) printf("inject %s ok\n", argv[3]);
+    return r == 0 ? 0 : 1;
+}
+
+static int cmd_wait_flag(int argc, char **argv)
+{
+    if (argc < 5) return 2;
+    int flag = flag_of(argv[3]);
+    long timeout_ms = atol(argv[4]);
+    if (!flag) { fprintf(stderr, "qs_probe: unknown flag %s\n", argv[3]); return 2; }
+    int fd = open_dev(argv[2], O_RDONLY);
+    if (argc >= 7 && !strcmp(argv[5], "--inject") && do_inject(fd, argv[6]) != 0) return 2;
+    uint64_t t0 = qs_now_ns();
+    for (;;) {
+        qs_health_info_t hi;
+        if (get_health(fd, &hi)) return 2;
+        double el = (double)(qs_now_ns() - t0) / 1e6;
+        if (hi.flags & flag) { printf("%s set after %.1f ms\n", argv[3], el); close(fd); return 0; }
+        if (el > (double)timeout_ms) { printf("FAIL %s not set within %ld ms\n", argv[3], timeout_ms); close(fd); return 1; }
+        struct timespec ts = { 0, 10000000 };
+        nanosleep(&ts, NULL);
+    }
+}
+
+static int cmd_qsr(int argc, char **argv)
+{
+    if (argc < 3) return 2;
+    qs_qsr_t q;
+    const char *err = "?";
+    if (qs_qsr_load(argv[2], &q, &err) != 0) { fprintf(stderr, "qs_probe: %s: %s\n", argv[2], err); return 1; }
+    printf("id=%s.%s n=%u rate_hz=%u link_delay_ms=%u t0_ns=%llu\n", q.net, q.sta, q.n, q.rate_hz,
+           q.link_delay_ms, (unsigned long long)q.t0_ns);
+    qs_qsr_free(&q);
+    return 0;
+}
+
+int main(int argc, char **argv)
+{
+    setvbuf(stdout, NULL, _IOLBF, 0);
+    int rc = 2;
+    if (argc >= 2) {
+        if (!strcmp(argv[1], "count")) rc = cmd_count(argc, argv);
+        else if (!strcmp(argv[1], "health")) rc = cmd_health(argc, argv);
+        else if (!strcmp(argv[1], "write")) rc = cmd_write(argc, argv);
+        else if (!strcmp(argv[1], "inject")) rc = cmd_inject(argc, argv);
+        else if (!strcmp(argv[1], "wait-flag")) rc = cmd_wait_flag(argc, argv);
+        else if (!strcmp(argv[1], "qsr")) rc = cmd_qsr(argc, argv);
+    }
+    if (rc == 2 && argc < 3) fprintf(stderr, "usage: see the header of tools/qs_probe.c\n");
+    return rc;
+}

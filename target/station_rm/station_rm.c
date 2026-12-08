@@ -1,0 +1,474 @@
+/* station_rm: QNX 8.0 resource manager serving one device per seismic station,
+ * /dev/qs/station/<NET>.<STA>, from a single process (one resmgr_attach per station path,
+ * one dispatch thread pool at SCHED_FIFO priority 50).
+ *
+ * Device semantics (each station):
+ *   write()  one or more whole qs_pkt_t (nbytes a multiple of sizeof(qs_pkt_t), at most
+ *            QS_WRITE_MAX packets). Only one write-open descriptor at a time (EBUSY), and only
+ *            a client whose effective uid is the configured writer uid (-u, default 0) may open
+ *            for writing (EACCES otherwise; checked explicitly because iofunc's mode check lets
+ *            root through). On the QSTI everything runs as root, so production runs pass
+ *            -u <replayer uid> and start the replayer with --uid <same>. The writer's flags are
+ *            ignored; station_rm recomputes them with qs_health_update(qs_wall_ns()).
+ *   read()   blocking; returns exactly one qs_pkt_t (nbytes >= sizeof(qs_pkt_t), else EINVAL).
+ *            Every reader sees every packet written after its open (per-descriptor cursor into
+ *            a 64-packet ring, see station_core.h); O_NONBLOCK gives EAGAIN when empty.
+ *            select()/poll() work through iofunc_notify (input ready = this descriptor has an
+ *            unread packet). One outstanding read per descriptor (EBUSY otherwise).
+ *   devctl() DCMD_QS_HEALTH -> qs_health_info_t (any opener); DCMD_QS_INJECT <- qs_inject_cmd_t
+ *            (writer uid or root; EPERM otherwise). See qs_devctl.h.
+ * A 100 ms timer pulse re-evaluates each station's live flags (STALE when no packet for > 1 s)
+ * and sends a QS_ST_HEALTH qs_status_t to qs/statusd whenever a station's flags change
+ * (non-fatal when statusd is absent; sent from the pulse handler, never from the write path).
+ *
+ * Usage: station_rm [-u writer_uid] [-p prio] [-v] NET.STA [NET.STA ...]
+ * The station index reported to statusd is the argument order (0-based). */
+#include <errno.h>
+#include <pthread.h>
+#include <sched.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+
+struct station;
+struct station_ocb;
+#define IOFUNC_ATTR_T       struct station
+#define IOFUNC_OCB_T        struct station_ocb
+#define THREAD_POOL_PARAM_T dispatch_context_t
+#include <sys/iofunc.h>
+#include <sys/dispatch.h>
+#include <sys/neutrino.h>
+#include <sys/stat.h>
+
+#include "qs_proto.h"
+#include "qs_time.h"
+#include "qs_devctl.h"
+#include "station_core.h"
+
+#define QS_MAX_STATIONS 32
+#define QS_WRITE_MAX    8
+#define QS_RM_PRIO      50
+
+typedef struct station_ocb {
+    iofunc_ocb_t hdr;                 /* must be first */
+    struct station *st;
+    struct station_ocb *next, *prev;  /* all open descriptors of this station */
+    int linked;
+    uint64_t cursor;                  /* next ring index this descriptor will read */
+    uint32_t lost;                    /* ring overruns seen by this descriptor */
+    rcvid_t blocked;                  /* reader parked in read(), 0 = none */
+} station_ocb_t;
+
+typedef struct station {
+    iofunc_attr_t hdr;                /* must be first */
+    iofunc_notify_t notify[3];        /* select()/poll() arming (input, output, obband) */
+    pthread_mutex_t mu;               /* core, OCB list (taken after the iofunc attr lock) */
+    pthread_mutex_t open_mu;          /* serialises the single-writer check with the open */
+    qs_station_t core;
+    station_ocb_t *ocbs;
+    uint32_t lost_closed;             /* overruns of descriptors already closed */
+    uint16_t reported;                /* flags last reported to statusd */
+    int index;
+    char id[18];                      /* NET.STA */
+} station_t;
+
+static station_t *g_st[QS_MAX_STATIONS];
+static int g_nst;
+static uid_t g_writer_uid = 0;
+static int g_verbose;
+static iofunc_mount_t g_mount;
+static iofunc_funcs_t g_ocb_funcs;
+static resmgr_connect_funcs_t g_connect;
+static resmgr_io_funcs_t g_io;
+
+/* ---------- OCB lifetime: every descriptor gets a cursor at the current ring head ---------- */
+
+static station_ocb_t *ocb_calloc(resmgr_context_t *ctp, station_t *st)
+{
+    (void)ctp;
+    station_ocb_t *o = calloc(1, sizeof *o);
+    if (!o) return NULL;
+    o->st = st;
+    pthread_mutex_lock(&st->mu);
+    o->cursor = st->core.ring.head;
+    o->next = st->ocbs; o->prev = NULL;
+    if (st->ocbs) st->ocbs->prev = o;
+    st->ocbs = o;
+    o->linked = 1;
+    pthread_mutex_unlock(&st->mu);
+    return o;
+}
+
+static void ocb_free(station_ocb_t *o)
+{
+    station_t *st = o->st;
+    pthread_mutex_lock(&st->mu);
+    if (o->linked) {
+        if (o->prev) o->prev->next = o->next; else st->ocbs = o->next;
+        if (o->next) o->next->prev = o->prev;
+        o->linked = 0;
+    }
+    if (o->blocked) { MsgError(o->blocked, EBADF); o->blocked = 0; }
+    st->lost_closed += o->lost;
+    pthread_mutex_unlock(&st->mu);
+    free(o);
+}
+
+static int client_euid(resmgr_context_t *ctp, uid_t *euid)
+{
+    struct _client_info *ci = NULL;
+    int rc = iofunc_client_info_ext(ctp, 0, &ci, 0);
+    if (rc != EOK) return rc == -1 ? errno : rc;
+    *euid = ci->cred.euid;
+    iofunc_client_info_ext_free(&ci);
+    return EOK;
+}
+
+/* ---------- connect: open ---------- */
+
+static int st_open(resmgr_context_t *ctp, io_open_t *msg, station_t *st, void *extra)
+{
+    if (!(msg->connect.ioflag & _IO_FLAG_WR))
+        return iofunc_open_default(ctp, msg, &st->hdr, extra);
+
+    uid_t euid;
+    int rc = client_euid(ctp, &euid);
+    if (rc != EOK) return rc;
+    if (euid != g_writer_uid) {
+        if (g_verbose) printf("station_rm: %s: write open refused for uid %d\n", st->id, (int)euid);
+        return EACCES;
+    }
+    pthread_mutex_lock(&st->open_mu);
+    if (st->hdr.wcount > 0) rc = EBUSY;          /* single writer */
+    else rc = iofunc_open_default(ctp, msg, &st->hdr, extra);
+    pthread_mutex_unlock(&st->open_mu);
+    return rc;
+}
+
+/* ---------- io: write ---------- */
+
+/* Hand the next packet to every reader parked in read(). Caller holds st->mu. */
+static void wake_readers(station_t *st)
+{
+    for (station_ocb_t *o = st->ocbs; o; o = o->next) {
+        if (!o->blocked) continue;
+        qs_pkt_t out;
+        if (qs_ring_next(&st->core.ring, &o->cursor, &out, &o->lost)) {
+            MsgReply(o->blocked, sizeof out, &out, sizeof out);
+            o->blocked = 0;
+        }
+    }
+}
+
+static int st_write(resmgr_context_t *ctp, io_write_t *msg, station_ocb_t *ocb)
+{
+    int nonblock = 0;
+    int rc = iofunc_write_verify(ctp, msg, &ocb->hdr, &nonblock);
+    if (rc != EOK) return rc;
+    if ((msg->i.xtype & _IO_XTYPE_MASK) != _IO_XTYPE_NONE) return ENOSYS;
+
+    size_t nbytes = _IO_WRITE_GET_NBYTES(msg);
+    if (nbytes == 0 || nbytes % sizeof(qs_pkt_t) != 0 || nbytes > QS_WRITE_MAX * sizeof(qs_pkt_t))
+        return EINVAL;
+    qs_pkt_t pk[QS_WRITE_MAX];
+    if (resmgr_msgget(ctp, pk, nbytes, sizeof(msg->i)) != (ssize_t)nbytes) return EFAULT;
+
+    station_t *st = ocb->st;
+    uint64_t now = qs_wall_ns();
+    int accepted = 0;
+    pthread_mutex_lock(&st->mu);
+    for (size_t i = 0; i < nbytes / sizeof(qs_pkt_t); i++)
+        if (qs_station_ingest(&st->core, &pk[i], now) == 1) accepted++;
+    if (accepted) wake_readers(st);
+    pthread_mutex_unlock(&st->mu);
+    if (accepted) iofunc_notify_trigger(st->notify, 1, IOFUNC_NOTIFY_INPUT);
+
+    _IO_SET_WRITE_NBYTES(ctp, nbytes);
+    return EOK;
+}
+
+/* ---------- io: read (blocking, one packet) ---------- */
+
+static int st_read(resmgr_context_t *ctp, io_read_t *msg, station_ocb_t *ocb)
+{
+    int nonblock = 0;
+    int rc = iofunc_read_verify(ctp, msg, &ocb->hdr, &nonblock);
+    if (rc != EOK) return rc;
+    if ((msg->i.xtype & _IO_XTYPE_MASK) != _IO_XTYPE_NONE) return ENOSYS;
+    if (_IO_READ_GET_NBYTES(msg) < sizeof(qs_pkt_t)) return EINVAL;
+
+    station_t *st = ocb->st;
+    qs_pkt_t out;
+    pthread_mutex_lock(&st->mu);
+    if (ocb->blocked) { pthread_mutex_unlock(&st->mu); return EBUSY; }
+    if (qs_ring_next(&st->core.ring, &ocb->cursor, &out, &ocb->lost)) {
+        pthread_mutex_unlock(&st->mu);
+        MsgReply(ctp->rcvid, sizeof out, &out, sizeof out);
+        return _RESMGR_NOREPLY;
+    }
+    if (nonblock) { pthread_mutex_unlock(&st->mu); return EAGAIN; }
+    ocb->blocked = ctp->rcvid;                 /* parked; the next write replies */
+    pthread_mutex_unlock(&st->mu);
+    return _RESMGR_NOREPLY;
+}
+
+/* A parked reader got a signal or timeout: release it with EINTR. */
+static int st_unblock(resmgr_context_t *ctp, io_pulse_t *msg, station_ocb_t *ocb)
+{
+    station_t *st = ocb->st;
+    struct _msg_info info;
+    pthread_mutex_lock(&st->mu);
+    if (ocb->blocked && MsgInfo(ocb->blocked, &info) != -1 && (info.flags & _NTO_MI_UNBLOCK_REQ)) {
+        MsgError(ocb->blocked, EINTR);
+        ocb->blocked = 0;
+        pthread_mutex_unlock(&st->mu);
+        return _RESMGR_NOREPLY;
+    }
+    pthread_mutex_unlock(&st->mu);
+    return iofunc_unblock_default(ctp, msg, &ocb->hdr);
+}
+
+/* ---------- io: select()/poll() ---------- */
+
+static int st_notify(resmgr_context_t *ctp, io_notify_t *msg, station_ocb_t *ocb)
+{
+    station_t *st = ocb->st;
+    int trig = 0;
+    pthread_mutex_lock(&st->mu);
+    if ((ocb->hdr.ioflag & _IO_FLAG_RD) && qs_ring_ready(&st->core.ring, ocb->cursor))
+        trig |= _NOTIFY_COND_INPUT;
+    pthread_mutex_unlock(&st->mu);
+    if (ocb->hdr.ioflag & _IO_FLAG_WR) trig |= _NOTIFY_COND_OUTPUT;   /* writes never block */
+    return iofunc_notify(ctp, msg, st->notify, trig, NULL, NULL);
+}
+
+static int st_close_ocb(resmgr_context_t *ctp, void *reserved, station_ocb_t *ocb)
+{
+    iofunc_notify_remove(ctp, ocb->st->notify);
+    return iofunc_close_ocb_default(ctp, reserved, &ocb->hdr);
+}
+
+/* ---------- io: devctl ---------- */
+
+static int st_devctl(resmgr_context_t *ctp, io_devctl_t *msg, station_ocb_t *ocb)
+{
+    int rc = iofunc_devctl_default(ctp, msg, &ocb->hdr);
+    if (rc != _RESMGR_DEFAULT) return rc;
+
+    station_t *st = ocb->st;
+    void *data = _DEVCTL_DATA(msg->i);
+    size_t nbytes = 0;
+
+    switch (msg->i.dcmd) {
+    case DCMD_QS_HEALTH: {
+        qs_health_info_t hi;
+        if (msg->i.nbytes < sizeof hi) return EINVAL;
+        pthread_mutex_lock(&st->mu);
+        qs_station_info(&st->core, qs_wall_ns(), &hi);
+        hi.reader_lost = st->lost_closed;
+        for (station_ocb_t *o = st->ocbs; o; o = o->next) {
+            hi.reader_lost += o->lost;
+            if (o->hdr.ioflag & _IO_FLAG_RD) hi.readers++;
+        }
+        pthread_mutex_unlock(&st->mu);
+        memcpy(data, &hi, sizeof hi);
+        nbytes = sizeof hi;
+        break;
+    }
+    case DCMD_QS_INJECT: {
+        qs_inject_cmd_t cmd;
+        uid_t euid;
+        if (msg->i.nbytes < sizeof cmd) return EINVAL;
+        if ((rc = client_euid(ctp, &euid)) != EOK) return rc;
+        if (euid != g_writer_uid && euid != 0) return EPERM;
+        memcpy(&cmd, data, sizeof cmd);
+        pthread_mutex_lock(&st->mu);
+        rc = qs_station_set_inject(&st->core, cmd.mode);
+        pthread_mutex_unlock(&st->mu);
+        if (rc != 0) return EINVAL;
+        printf("station_rm: %s: inject mode %u (uid %d)\n", st->id, cmd.mode, (int)euid);
+        break;
+    }
+    default:
+        return ENOSYS;
+    }
+    memset(&msg->o, 0, sizeof msg->o);
+    msg->o.nbytes = nbytes;
+    return _RESMGR_PTR(ctp, &msg->o, sizeof msg->o + nbytes);
+}
+
+/* ---------- 100 ms health tick -> statusd ---------- */
+
+static pthread_mutex_t g_status_mu = PTHREAD_MUTEX_INITIALIZER;
+static int g_statusd = -1;
+static uint64_t g_statusd_retry_ns;
+
+static void send_health(const station_t *st, uint16_t flags, uint64_t now)
+{
+    pthread_mutex_lock(&g_status_mu);
+    if (g_statusd < 0 && qs_now_ns() >= g_statusd_retry_ns) {
+        g_statusd = name_open(QS_CH_STATUSD, 0);
+        if (g_statusd < 0) g_statusd_retry_ns = qs_now_ns() + QS_NS_PER_S;
+    }
+    if (g_statusd >= 0) {
+        qs_status_t m;
+        memset(&m, 0, sizeof m);
+        m.type = QS_ST_HEALTH;
+        m.source = (uint16_t)st->index;
+        m.t_ns = now;
+        m.u.health.station = (uint16_t)st->index;
+        m.u.health.flags = flags;
+        m.u.health.lta = 0.0f;          /* STA/LTA state lives in the detector */
+        if (MsgSend(g_statusd, &m, sizeof m, NULL, 0) == -1) {
+            name_close(g_statusd);
+            g_statusd = -1;
+            g_statusd_retry_ns = qs_now_ns() + QS_NS_PER_S;
+        }
+    }
+    pthread_mutex_unlock(&g_status_mu);
+}
+
+static int health_tick(message_context_t *ctp, int code, unsigned flags, void *handle)
+{
+    (void)ctp; (void)code; (void)flags; (void)handle;
+    uint64_t now = qs_wall_ns();
+    for (int i = 0; i < g_nst; i++) {
+        station_t *st = g_st[i];
+        pthread_mutex_lock(&st->mu);
+        uint16_t f = qs_station_flags_now(&st->core, now);
+        int changed = f != st->reported;
+        st->reported = f;
+        pthread_mutex_unlock(&st->mu);
+        if (changed) {
+            if (g_verbose) printf("station_rm: %s: flags 0x%02x\n", st->id, f);
+            send_health(st, f, now);
+        }
+    }
+    return 0;
+}
+
+/* ---------- setup ---------- */
+
+static int valid_id(const char *s)
+{
+    int part = 0, n = 0;
+    for (; *s; s++) {
+        if (*s == '.') { if (part || n == 0) return 0; part = 1; n = 0; continue; }
+        if (!((*s >= 'A' && *s <= 'Z') || (*s >= '0' && *s <= '9'))) return 0;
+        if (++n > 8) return 0;
+    }
+    return part && n > 0;
+}
+
+static void usage(void)
+{
+    fprintf(stderr, "usage: station_rm [-u writer_uid] [-p prio] [-v] NET.STA [NET.STA ...]\n");
+    exit(2);
+}
+
+int main(int argc, char **argv)
+{
+    int prio = QS_RM_PRIO, opt;
+    while ((opt = getopt(argc, argv, "u:p:v")) != -1) {
+        switch (opt) {
+        case 'u': g_writer_uid = (uid_t)strtoul(optarg, NULL, 10); break;
+        case 'p': prio = atoi(optarg); break;
+        case 'v': g_verbose = 1; break;
+        default: usage();
+        }
+    }
+    if (optind >= argc || argc - optind > QS_MAX_STATIONS) usage();
+    setvbuf(stdout, NULL, _IOLBF, 0);
+
+    /* Main thread and every pool thread run SCHED_FIFO at prio (station_rm = 50). */
+    struct sched_param sp = { .sched_priority = prio };
+    if ((errno = pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp)) != EOK)
+        perror("station_rm: SCHED_FIFO");
+
+    dispatch_t *dpp = dispatch_create();
+    if (!dpp) { perror("station_rm: dispatch_create"); return 1; }
+
+    iofunc_func_init(_RESMGR_CONNECT_NFUNCS, &g_connect, _RESMGR_IO_NFUNCS, &g_io);
+    g_connect.open = st_open;
+    g_io.read = st_read;
+    g_io.write = st_write;
+    g_io.close_ocb = st_close_ocb;
+    g_io.notify = st_notify;
+    g_io.devctl = st_devctl;
+    g_io.unblock = st_unblock;
+
+    g_ocb_funcs.nfuncs = _IOFUNC_NFUNCS;
+    g_ocb_funcs.ocb_calloc = ocb_calloc;
+    g_ocb_funcs.ocb_free = ocb_free;
+    g_mount.funcs = &g_ocb_funcs;
+
+    resmgr_attr_t rattr;
+    memset(&rattr, 0, sizeof rattr);
+    rattr.nparts_max = 1;
+    rattr.msg_max_size = 2048;   /* a full QS_WRITE_MAX write fits in the receive buffer */
+
+    for (int i = optind; i < argc; i++) {
+        if (!valid_id(argv[i])) { fprintf(stderr, "station_rm: bad station id '%s'\n", argv[i]); return 2; }
+        station_t *st = calloc(1, sizeof *st);
+        if (!st) { perror("station_rm: calloc"); return 1; }
+        iofunc_attr_init(&st->hdr, S_IFCHR | 0644, NULL, NULL);
+        st->hdr.uid = g_writer_uid;           /* owner = the writer; others read only */
+        st->hdr.mount = &g_mount;
+        IOFUNC_NOTIFY_INIT(st->notify);
+        pthread_mutex_init(&st->mu, NULL);
+        pthread_mutex_init(&st->open_mu, NULL);
+        qs_station_init(&st->core);
+        st->index = g_nst;
+        snprintf(st->id, sizeof st->id, "%s", argv[i]);
+
+        char path[64];
+        snprintf(path, sizeof path, "%s%s", QS_DEV_STATION_PREFIX, argv[i]);
+        if (resmgr_attach(dpp, &rattr, path, _FTYPE_ANY, 0, &g_connect, &g_io, st) == -1) {
+            fprintf(stderr, "station_rm: resmgr_attach %s: %s\n", path, strerror(errno));
+            return 1;
+        }
+        g_st[g_nst++] = st;
+        printf("station_rm: %s ready (index %d)\n", path, st->index);
+    }
+
+    /* 100 ms health tick: a timer delivering a pulse into our own dispatch channel. */
+    int code = pulse_attach(dpp, MSG_FLAG_ALLOC_PULSE, 0, health_tick, NULL);
+    int coid = message_connect(dpp, MSG_FLAG_SIDE_CHANNEL);
+    if (code == -1 || coid == -1) { perror("station_rm: pulse_attach/message_connect"); return 1; }
+    struct sigevent ev;
+    SIGEV_PULSE_INIT(&ev, coid, prio, code, 0);
+    timer_t tid;
+    if (timer_create(CLOCK_MONOTONIC, &ev, &tid) == -1) { perror("station_rm: timer_create"); return 1; }
+    struct itimerspec its = { .it_value = { 0, 100000000 }, .it_interval = { 0, 100000000 } };
+    timer_settime(tid, 0, &its, NULL);
+
+    /* Thread pool: SCHED_FIFO prio, 2..4 idle threads, at most 8. */
+    pthread_attr_t pattr;
+    pthread_attr_init(&pattr);
+    pthread_attr_setinheritsched(&pattr, PTHREAD_EXPLICIT_SCHED);
+    pthread_attr_setschedpolicy(&pattr, SCHED_FIFO);
+    pthread_attr_setschedparam(&pattr, &sp);
+
+    thread_pool_attr_t pool;
+    memset(&pool, 0, sizeof pool);
+    pool.handle = dpp;
+    pool.context_alloc = dispatch_context_alloc;
+    pool.block_func = dispatch_block;
+    pool.unblock_func = dispatch_unblock;
+    pool.handler_func = dispatch_handler;
+    pool.context_free = dispatch_context_free;
+    pool.attr = &pattr;
+    pool.lo_water = 2;
+    pool.increment = 1;
+    pool.hi_water = 4;
+    pool.maximum = 8;
+    pool.tid_name = "station_rm";
+    thread_pool_t *tp = thread_pool_create(&pool, POOL_FLAG_EXIT_SELF);
+    if (!tp) { perror("station_rm: thread_pool_create"); return 1; }
+    printf("station_rm: %d station(s), writer uid %d, SCHED_FIFO %d\n", g_nst, (int)g_writer_uid, prio);
+    thread_pool_start(tp);   /* does not return (POOL_FLAG_EXIT_SELF) */
+    return 0;
+}

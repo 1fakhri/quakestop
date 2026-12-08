@@ -42,6 +42,7 @@ typedef struct {
 #define QS_ST_HEALTH    3
 #define QS_ST_PROCESS   4
 #define QS_ST_BUDGET    5
+#define QS_ST_REPLAY    6   /* sent as qs_replay_status_t (below), not qs_status_t */
 
 typedef struct {
     uint16_t type;                /* QS_ST_* */
@@ -56,6 +57,26 @@ typedef struct {
         struct { uint32_t budget_us, used_us, deadline_misses; } budget;
     } u;
 } qs_status_t;
+
+/* Replay lifecycle (replayer -> statusd via MsgSend; statusd emits the `replay` line).
+ * Same leading header as qs_status_t (type, source, pad_, t_ns), so statusd can dispatch on
+ * `type` after receiving into a buffer of at least sizeof(qs_replay_status_t). */
+#define QS_REPLAY_START  0
+#define QS_REPLAY_END    1   /* all packets delivered */
+#define QS_REPLAY_ABORT  2   /* stopped early (signal or write error) */
+typedef struct {
+    uint16_t type;                /* QS_ST_REPLAY */
+    uint16_t source;              /* 0 */
+    uint32_t pad_;
+    uint64_t t_ns;                /* wall ns when sent */
+    uint32_t phase;               /* QS_REPLAY_* */
+    uint32_t n_stations;
+    uint64_t t0_ns;               /* wall ns of sample 0 (replay origin) */
+    uint32_t pkts_sent, pkts_gap; /* at END/ABORT: packets written / skipped as NaN gaps */
+    float speed;
+    uint32_t pad2_;
+    char corpus_id[72];           /* event directory name, NUL-terminated ([a-z0-9_-]{1,64}) */
+} qs_replay_status_t;
 
 /* Names */
 #define QS_DEV_STATION_PREFIX  "/dev/qs/station/"   /* + "<NET>.<STA>" */
