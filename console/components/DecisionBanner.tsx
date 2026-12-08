@@ -17,6 +17,10 @@ export interface DecisionBannerProps {
   commanded: { total: number; safe: number };
   /** total station-side + train assets on the line */
   assetsTotal: number;
+  /** assets currently holding a safe state (also after a reload, when no event is in this session) */
+  assetsSafe: number;
+  /** the latest closed event the bridge stored, if no event ran in this session */
+  lastClosed?: string;
   dismissed: boolean;
   onDismiss: () => void;
   stale?: boolean;
@@ -29,7 +33,7 @@ export function relS(live: LiveEvent, t: string | undefined): number | undefined
   return nsDiffS(live.triggers[0]?.t_trigger ?? live.started_wall_ns, t);
 }
 
-export function DecisionBanner({ live, stations, detecting, commanded, assetsTotal, dismissed, onDismiss, stale = false }: DecisionBannerProps) {
+export function DecisionBanner({ live, stations, detecting, commanded, assetsTotal, assetsSafe, lastClosed, dismissed, onDismiss, stale = false }: DecisionBannerProps) {
   const decision = live?.decision && live.decision.level >= 1 ? live.decision : undefined;
   const show = !!decision && !dismissed;
   const allSafe = commanded.total > 0 && commanded.safe === commanded.total;
@@ -57,7 +61,7 @@ export function DecisionBanner({ live, stations, detecting, commanded, assetsTot
 
   return (
     <section aria-label="Line status" className={`relative min-h-[80px] overflow-hidden rounded-panel ${stale ? "opacity-60 grayscale" : ""}`}>
-      <Summary live={live} stations={stations} detecting={detecting} commanded={commanded} assetsTotal={assetsTotal} hidden={show} />
+      <Summary live={live} stations={stations} detecting={detecting} commanded={commanded} assetsTotal={assetsTotal} assetsSafe={assetsSafe} lastClosed={lastClosed} hidden={show} />
       {show && decision && live && (
         <div
           role="alert"
@@ -107,8 +111,8 @@ export function DecisionBanner({ live, stations, detecting, commanded, assetsTot
   );
 }
 
-function Summary({ live, stations, detecting, commanded, assetsTotal, hidden }: {
-  live: LiveEvent | null; stations: number; detecting: boolean; commanded: { total: number; safe: number }; assetsTotal: number; hidden: boolean;
+function Summary({ live, stations, detecting, commanded, assetsTotal, assetsSafe, lastClosed, hidden }: {
+  live: LiveEvent | null; stations: number; detecting: boolean; commanded: { total: number; safe: number }; assetsTotal: number; assetsSafe: number; lastClosed?: string; hidden: boolean;
 }) {
   const trig = live && live.phase === "running" && !live.decision ? live.triggers.length : 0;
   const isDetecting = !hidden && (trig > 0 || detecting) && !(live?.decision && live.decision.level >= 1);
@@ -129,15 +133,19 @@ function Summary({ live, stations, detecting, commanded, assetsTotal, hidden }: 
           )}
         </p>
         <p className="mt-0.5 truncate text-body text-ink-3">
-          {lastEventLine(live, commanded, assetsTotal)}
+          {lastEventLine(live, commanded, assetsTotal, assetsSafe, lastClosed)}
         </p>
       </div>
     </div>
   );
 }
 
-function lastEventLine(live: LiveEvent | null, commanded: { total: number; safe: number }, assetsTotal: number): React.ReactNode {
-  if (!live) return <>All <span className="font-mono">{assetsTotal}</span> assets in normal service. No event this session.</>;
+function lastEventLine(live: LiveEvent | null, commanded: { total: number; safe: number }, assetsTotal: number, assetsSafe: number, lastClosed?: string): React.ReactNode {
+  if (!live) {
+    const last = lastClosed ? <>Last closed event <span className="font-mono">{lastClosed}</span>. </> : null;
+    if (assetsSafe > 0) return <>{last}<span className="font-mono">{assetsSafe}</span> of <span className="font-mono">{assetsTotal}</span> assets holding a safe state.</>;
+    return <>{last ?? "No event yet. "}All <span className="font-mono">{assetsTotal}</span> assets in normal service.</>;
+  }
   const level = live.decision?.level ?? 0;
   const id = live.corpus_id ?? live.event_id ?? "event";
   if (level === 0) return <>Last event <span className="font-mono">{id}</span> · no action taken</>;

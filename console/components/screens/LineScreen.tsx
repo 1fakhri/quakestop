@@ -3,7 +3,8 @@
 import { useCallback } from "react";
 import { StopIcon } from "@phosphor-icons/react";
 import { useConsole, useConsoleStore } from "../ConsoleProvider";
-import { assetList, commandedCounts, lineOf, phaseOf } from "@/lib/derive";
+import { assetList, commandedCounts, isDevFixture, lineOf, phaseOf } from "@/lib/derive";
+import { assetStatus } from "@/lib/status";
 import { budgetValues } from "@/lib/budget";
 import { fmtClock } from "@/lib/format";
 import { useMedia } from "@/lib/useMedia";
@@ -29,6 +30,9 @@ export function LineScreen() {
   const live = s.live;
   const corpusMeta = live?.corpus_id ? s.corpus.find((c) => c.id === live.corpus_id) : undefined;
   const replaying = live?.phase === "running" && !!live.corpus_id;
+  // no event in this session (e.g. after a reload): the budget of the last closed event the bridge stored
+  const lastClosed = s.events.find((x) => !!x.dev_fixture === isDevFixture(s) && x.budget);
+  const budget = budgetValues(live?.budget) ?? (live ? null : budgetValues(lastClosed?.budget));
   const onReplay = useCallback((id: string) => store.command("replay", [id]), [store]);
   const onDismiss = useCallback(() => store.dispatch({ type: "dismissBanner" }), [store]);
 
@@ -42,7 +46,7 @@ export function LineScreen() {
     ) : replaying ? (
       <>Replaying <span className="font-mono text-ink">{live!.corpus_id}</span>{corpusMeta?.mag !== undefined && <> · M{corpusMeta.mag.toFixed(1)} {corpusMeta.site} {corpusMeta.origin_time?.slice(0, 4)} · recorded, real timing</>}</>
     ) : phase === "live" ? (
-      "Live · fed by the QNX target through statusd"
+      isDevFixture(s) ? "Dev fixture player · not the QNX target" : "Live · fed by the QNX target through statusd"
     ) : (
       "Waiting for the QNX target"
     );
@@ -101,25 +105,31 @@ export function LineScreen() {
         detecting={!!s.state?.detecting}
         commanded={commandedCounts(s)}
         assetsTotal={assets.length}
+        assetsSafe={assets.filter((a) => assetStatus(a.state) === "safe").length}
+        lastClosed={(() => {
+          const e = s.events.find((x) => !!x.dev_fixture === isDevFixture(s));
+          return e ? e.corpus_id ?? e.id : undefined;
+        })()}
         dismissed={s.bannerDismissed}
         onDismiss={onDismiss}
         stale={stale}
       />
       <div className="grid min-h-0 flex-1 grid-cols-1 gap-4 md:grid-cols-[2fr_1fr]">
-        <div className="flex min-h-0 min-w-0 flex-col gap-4">
+        <div className="contents md:flex md:min-h-0 md:min-w-0 md:flex-col md:gap-4">
           <Panel
+            className="order-1 md:order-none"
             aria-label="Line twin"
             title={<>{first.name} <span className="text-ink-3">→</span> {last.name}</>}
-            meta={<span className="font-mono">{line.stations.length} stations · {trains} trains · {last.km.toFixed(1)} km</span>}
+            meta={<span className="font-mono text-micro sm:text-body">{line.stations.length} stations · {trains} trains · {last.km.toFixed(1)} km</span>}
           >
             <LineTwin line={line} assets={assets} orientation={phone ? "vertical" : "horizontal"} stale={stale} />
           </Panel>
-          <Panel title="Command log" meta="decision → command is our software on QNX" className="min-h-0 md:flex-1" bodyClassName="md:overflow-y-auto pt-0">
+          <Panel title="Command log" meta={<span className="hidden sm:inline">decision → command is our software on QNX</span>} className="order-4 min-h-0 md:order-none md:flex-1" bodyClassName="md:overflow-y-auto pt-0">
             <AssetTable assets={assets} live={live} stationNames={stationNames} stale={stale} />
           </Panel>
         </div>
-        <div className="flex min-h-0 min-w-0 flex-col gap-4 md:overflow-y-auto">
-          <Panel title="Station waveforms" meta={<span>Z accel · 50 Hz</span>}>
+        <div className="contents md:flex md:min-h-0 md:min-w-0 md:flex-col md:gap-4 md:overflow-y-auto">
+          <Panel className="order-2 md:order-none" title="Station waveforms" meta={<span>Z accel · 50 Hz</span>}>
             <Waveforms
               stations={s.hello?.stations ?? []}
               waves={store.waves}
@@ -129,11 +139,14 @@ export function LineScreen() {
               stale={stale}
             />
           </Panel>
-          <Panel title="Decision">
+          <Panel className="order-3 md:order-none" title="Decision">
             <DecisionPanel live={live} mode={s.hello?.mode} stations={s.hello?.stations ?? []} voteK={voteK} />
-            <div className="mt-4 border-t border-divider pt-4">
-              <p className="mb-2 text-body font-medium text-ink">Timing budget</p>
-              <BudgetBar budget={budgetValues(live?.budget)} animate stale={stale} />
+            <div className="mt-3 border-t border-divider pt-3">
+              <p className="mb-1 text-body font-medium text-ink">
+                Timing budget
+                {!live && lastClosed && budget && <span className="font-normal text-ink-3"> · last event <span className="font-mono">{lastClosed.corpus_id ?? lastClosed.id}</span></span>}
+              </p>
+              <BudgetBar budget={budget} animate stale={stale} />
             </div>
           </Panel>
         </div>

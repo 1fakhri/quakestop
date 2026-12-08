@@ -161,5 +161,5 @@ export interface LiveEvent {
   forecast?: { est_mmi?: number; model?: string; changed: boolean; t: string };
   budget?: Budget;
   /** asset id -> command / safe-state wall times (ns strings) */
-  commands: Record<string, { t_cmd?: string; t_safe?: string }>;
+  commands: Record<string, { t_cmd?: string; t_safe?: string; d2c_us?: number }>;
 }

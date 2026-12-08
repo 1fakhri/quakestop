@@ -82,11 +82,12 @@ export function StatusStrip({ system, systemLabel, mode, target, eventClock, eve
 
       {devFixture && (
         <span
-          className="hidden h-6 shrink-0 items-center gap-1.5 rounded-full border border-dashed border-ink-3 px-2.5 text-body text-ink sm:inline-flex"
+          className="inline-flex h-6 shrink-0 items-center gap-1.5 rounded-full border border-dashed border-ink-3 px-2.5 text-body text-ink"
           title="The connected target is the dev fixture player (console/dev/fake-target.ts), replaying a recorded file. Decisions shown are not made by QNX."
         >
           <FlaskIcon size={14} weight={iconWeight(14)} className="text-ink-2" aria-hidden />
-          Dev fixture · not from QNX
+          <span className="sm:hidden">Dev fixture</span>
+          <span className="hidden sm:inline">Dev fixture · not from QNX</span>
         </span>
       )}
 
@@ -124,12 +125,12 @@ function TargetBadge({ target, now, lost }: { target: TargetInfo; now: number; l
           {target.connectedAt !== undefined && (
             <span className="hidden items-baseline gap-1.5 xl:flex">
               <span className="text-ink-3">up</span>
-              <span className="font-mono text-ink">{fmtUptime(now - target.connectedAt)}</span>
+              <span className="font-mono text-ink">{fmtUptime(Math.max(0, now - target.connectedAt))}</span>
             </span>
           )}
         </>
       )}
-      {target.status === "connecting" && <span className="text-ink-3">connecting…</span>}
+      {target.status === "connecting" && <span className="text-ink-3">waiting for target</span>}
     </div>
   );
 }

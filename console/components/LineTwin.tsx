@@ -17,12 +17,12 @@ export interface LineTwinProps {
 
 const STATION_KINDS: AssetKind[] = ["elevator", "escalator", "doors"];
 const KIND_ICON: Record<Exclude<AssetKind, "train">, Icon> = { elevator: ElevatorIcon, escalator: EscalatorUpIcon, doors: DoorIcon };
-const ROW_LABEL: Record<Exclude<AssetKind, "train">, string> = { elevator: "Elevators", escalator: "Escalators", doors: "Platform doors" };
+const ROW_LABEL: Record<Exclude<AssetKind, "train">, string> = { elevator: "Elevators", escalator: "Escalators", doors: "Doors" };
 
 // horizontal geometry (px)
 const H = { gutter: 88, inset: 72, names: 0, laneFwd: 62, track: 98, laneBack: 134, assets: 168, row: 30 };
 // vertical geometry (px)
-const V = { inset: 36, laneW: 76, trackW: 16, minGap: 112 };
+const V = { inset: 36, laneW: 76, trackW: 16, minGap: 112, infoBelow: 84 };
 
 export function LineTwin({ line, assets, orientation = "horizontal", stale = false }: LineTwinProps) {
   const stations = [...line.stations].sort((a, b) => a.km - b.km);
@@ -91,7 +91,7 @@ function Horizontal({ stations, lengthKm, trains, byStation, stale }: ViewProps)
               <div className="absolute h-[38px] w-px -translate-x-1/2 bg-divider" style={{ left: x, top: H.laneBack + 26 }} aria-hidden />
               {STATION_KINDS.map((k, i) => (
                 <div key={k} className="absolute -translate-x-1/2" style={{ left: x, top: H.assets + i * H.row, width: cell }}>
-                  <AssetGlyph asset={group[k]} kind={k as Exclude<AssetKind, "train">} />
+                  <AssetGlyph asset={group[k]} kind={k as Exclude<AssetKind, "train">} showKind={false} />
                 </div>
               ))}
             </div>
@@ -114,17 +114,18 @@ function RowHead({ y, text }: { y: number; text: string }) {
 
 function Vertical({ stations, lengthKm, trains, byStation, stale }: ViewProps) {
   const minGapFrac = stations.slice(1).reduce((m, s, i) => Math.min(m, (s.km - stations[i].km) / lengthKm), 1);
-  const height = Math.round(2 * V.inset + V.minGap / Math.max(0.05, minGapFrac));
+  const span = Math.round(V.minGap / Math.max(0.05, minGapFrac));
+  const height = 2 * V.inset + span + V.infoBelow;
   const trackX = V.laneW + V.trackW / 2;
   const geometry: TrainGeometry = { orientation: "vertical", lengthKm, inset: V.inset, laneFwd: V.laneW / 2, laneBack: V.laneW + V.trackW + V.laneW / 2 };
   const infoLeft = 2 * V.laneW + V.trackW + 12;
   return (
     <div className={`relative ${stale ? "opacity-60 grayscale" : ""}`} style={{ height }} data-orientation="vertical">
-      <div className="absolute w-[2px] bg-ink-off" style={{ left: trackX - 1, top: V.inset, bottom: V.inset }} aria-hidden />
+      <div className="absolute w-[2px] bg-ink-off" style={{ left: trackX - 1, top: V.inset, bottom: V.inset + V.infoBelow }} aria-hidden />
       <span className="label-micro absolute top-0" style={{ left: 0 }} aria-hidden>Southbound</span>
       <span className="label-micro absolute top-0" style={{ left: V.laneW + V.trackW }} aria-hidden>Northbound</span>
       {stations.map((s) => {
-        const y = along(s.km, lengthKm, V.inset);
+        const y = `calc(${V.inset}px + ${span}px * ${(s.km / lengthKm).toFixed(5)})`;
         const group = byStation.get(s.id) ?? {};
         return (
           <div key={s.id} data-testid={`station-${s.id}`} role="group" aria-label={`${s.name} station`}>
@@ -144,12 +145,14 @@ function Vertical({ stations, lengthKm, trains, byStation, stale }: ViewProps) {
           </div>
         );
       })}
-      <TrainLayer trains={trains} geometry={geometry} stale={stale} compact />
+      <div className="absolute inset-x-0 top-0" style={{ height: height - V.infoBelow }}>
+        <TrainLayer trains={trains} geometry={geometry} stale={stale} compact />
+      </div>
     </div>
   );
 }
 
-function AssetGlyph({ asset, kind }: { asset?: AssetView; kind: Exclude<AssetKind, "train"> }) {
+function AssetGlyph({ asset, kind, showKind = true }: { asset?: AssetView; kind: Exclude<AssetKind, "train">; showKind?: boolean }) {
   const KindIcon = KIND_ICON[kind];
   if (!asset) {
     return (
@@ -168,7 +171,7 @@ function AssetGlyph({ asset, kind }: { asset?: AssetView; kind: Exclude<AssetKin
       title={`${KIND_LABEL[kind]} ${asset.id} · ${label}`}
       className={`flex h-6 min-w-0 items-center gap-1.5 rounded-control px-1.5 text-body transition-colors duration-150 ${STATUS_TINT[status]} ${status === "normal" ? "text-ink-2" : "text-ink"}`}
     >
-      <KindIcon size={14} weight={iconWeight(14)} className="shrink-0 text-ink-3" aria-label={KIND_LABEL[kind]} />
+      {showKind ? <KindIcon size={14} weight={iconWeight(14)} className="shrink-0 text-ink-3" aria-label={KIND_LABEL[kind]} /> : <span className="sr-only">{KIND_LABEL[kind]}</span>}
       <StatusIcon kind={status} size={14} />
       <span className="min-w-0 truncate">{label}</span>
       {kind === "elevator" && asset.floor !== undefined && <span className="ml-auto shrink-0 font-mono text-ink-2">F{asset.floor}</span>}

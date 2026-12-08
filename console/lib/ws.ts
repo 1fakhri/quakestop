@@ -112,7 +112,7 @@ function applyLine(s: ConsoleState, l: WireLine, now: number): ConsoleState {
     case "decision": {
       const live = s.live && sameEvent(s.live) ? s.live : newLive(eid, undefined, l.t);
       const level = (num(l.level) ?? 0) as 0 | 1 | 2;
-      return { ...s, live: { ...live, event_id: live.event_id ?? eid, decision: { level, mode: str(l.mode) ?? "vote", est_mmi: num(l.est_mmi), t: l.t } } };
+      return { ...s, live: { ...live, event_id: live.event_id ?? eid, decision: { level, mode: str(l.mode) ?? "vote", est_mmi: num(l.est_mmi), t: str(l.t_decision) ?? l.t } } };
     }
     case "forecast": {
       if (!s.live || !sameEvent(s.live)) return s;
@@ -137,7 +137,10 @@ function applyLine(s: ConsoleState, l: WireLine, now: number): ConsoleState {
       const assets = { ...s.assets, [id]: next };
       const assetOrder = s.assetOrder.includes(id) ? s.assetOrder : [...s.assetOrder, id];
       let live = s.live;
-      if (live && sameEvent(live) && (t_cmd || t_safe)) live = { ...live, commands: { ...live.commands, [id]: { t_cmd, t_safe } } };
+      if (live && sameEvent(live) && (t_cmd || t_safe)) {
+        const d2c_us = num(l.decide_to_cmd_us) ?? live.commands[id]?.d2c_us;
+        live = { ...live, commands: { ...live.commands, [id]: { t_cmd, t_safe, d2c_us } } };
+      }
       return { ...s, assets, assetOrder, live };
     }
     case "budget": {
@@ -230,7 +233,7 @@ export function reduce(s: ConsoleState, a: Action): ConsoleState {
 
 // ---------------------------------------------------------------- waveforms
 
-export const WAVE_WINDOW_S = 30;
+export const WAVE_WINDOW_S = 20;
 const WAVE_CAP = 50 * 48; // 48 s at 50 Hz
 const RATIO_CAP = 10 * 48;
 

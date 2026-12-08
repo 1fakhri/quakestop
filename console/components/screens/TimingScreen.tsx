@@ -109,7 +109,7 @@ export function TimingScreen() {
           </Panel>
 
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-[3fr_2fr]">
-            <Panel title="Decision → command across runs" meta={<span><span className="font-mono">{stats.n}</span> samples · <span className="font-mono">{stats.events}</span> events</span>}>
+            <Panel title="Decision → command across runs" meta={<span><span className="font-mono">{stats.n}</span> samples · <span className="font-mono">{stats.events}</span> {stats.events === 1 ? "event" : "events"}</span>}>
               <dl className="mb-4 grid grid-cols-3 gap-4">
                 {([["Median", stats.median], ["p99", stats.p99], ["Worst", stats.worst]] as const).map(([k, v]) => (
                   <div key={k}>

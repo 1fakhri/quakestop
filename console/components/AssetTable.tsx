@@ -2,7 +2,7 @@
 // Command log: every asset, in the order QNX commanded it, with its state, command time,
 // decision -> command latency (our software) and safe-state confirmation time.
 import type { AssetView, LiveEvent } from "@/lib/types";
-import { fmtRel, fmtUs, nsDiffUs } from "@/lib/format";
+import { fmtRel, fmtUs } from "@/lib/format";
 import { KIND_LABEL, assetLabel, assetStatus } from "@/lib/status";
 import { StatusIcon, STATUS_TINT } from "./Status";
 import { relS } from "./DecisionBanner";
@@ -25,8 +25,9 @@ function rowsOf(assets: AssetView[], live: LiveEvent | null): Row[] {
   const rows: Row[] = assets.map((a) => {
     const c = live?.commands[a.id];
     const tCmd = c?.t_cmd;
+    // measured on the target (asset line, then the event budget); never derived from line emission times
     const fromBudget = live?.budget?.decide_to_cmd_us?.[a.id];
-    const d2cUs = typeof fromBudget === "number" ? fromBudget : nsDiffUs(live?.decision?.t, tCmd);
+    const d2cUs = c?.d2c_us ?? (typeof fromBudget === "number" ? fromBudget : undefined);
     return { a, tCmd, tSafe: c?.t_safe, d2cUs };
   });
   const kindRank = { train: 0, doors: 1, elevator: 2, escalator: 3 } as const;

@@ -18,8 +18,8 @@ export interface WaveformsProps {
   stale?: boolean;
 }
 
-const WAVE_H = 52;
-const RATIO_H = 22;
+const WAVE_H = 46;
+const RATIO_H = 18;
 const GAP = 4;
 
 export function Waveforms({ stations, waves, triggers, decisionT, threshold, stale = false }: WaveformsProps) {
@@ -75,8 +75,9 @@ export function Waveforms({ stations, waves, triggers, decisionT, threshold, sta
       </ol>
       <div className="mt-1.5 flex justify-between font-mono text-micro text-ink-3" aria-hidden>
         <span>−{WAVE_WINDOW_S} s</span>
-        <span>−20 s</span>
+        <span>−15 s</span>
         <span>−10 s</span>
+        <span>−5 s</span>
         <span>now</span>
       </div>
       {!hasData && (
@@ -120,8 +121,8 @@ function Strip(props: { waves: WaveBuffers; stationKey: string; altKey: string; 
       ctx.moveTo(0, WAVE_H / 2 + 0.5);
       ctx.lineTo(w, WAVE_H / 2 + 0.5);
       ctx.stroke();
-      for (let k = 1; k < 3; k++) {
-        const x = Math.round((w * k) / 3) + 0.5;
+      for (let k = 1; k < 4; k++) {
+        const x = Math.round((w * k) / 4) + 0.5;
         ctx.beginPath();
         ctx.moveTo(x, 0);
         ctx.lineTo(x, h);
@@ -175,7 +176,14 @@ function Strip(props: { waves: WaveBuffers; stationKey: string; altKey: string; 
       ctx.fillStyle = T.ink3;
       ctx.font = "11px var(--font-geist-mono), ui-monospace, monospace";
       ctx.textBaseline = "top";
-      ctx.fillText(`±${scale.toFixed(scale < 1 ? 3 : 2)} m/s²`, 4, 3);
+      const ampText = `±${scale.toFixed(scale < 1 ? 3 : 2)} m/s²`;
+      const ampW = ctx.measureText(ampText).width;
+      ctx.fillStyle = "rgba(21,23,26,0.85)";
+      ctx.fillRect(w - ampW - 7, 1, ampW + 6, 15);
+      ctx.fillStyle = T.ink3;
+      ctx.textAlign = "right";
+      ctx.fillText(ampText, w - 4, 3);
+      ctx.textAlign = "left";
       // STA/LTA ratio, log-ish scale 0..max(2·threshold)
       const top = WAVE_H + GAP;
       const rMax = Math.max(threshold * 2, 4);
@@ -200,7 +208,7 @@ function Strip(props: { waves: WaveBuffers; stationKey: string; altKey: string; 
       }
       ctx.stroke();
       // markers: trigger (warning), decision (critical)
-      const marker = (ms: number | undefined, c: string, label: string) => {
+      const marker = (ms: number | undefined, c: string, label: string, top: boolean) => {
         if (ms === undefined || ms < startMs || ms > endMs) return;
         const x = Math.round(xOf(ms)) + 0.5;
         ctx.strokeStyle = c;
@@ -210,13 +218,18 @@ function Strip(props: { waves: WaveBuffers; stationKey: string; altKey: string; 
         ctx.lineTo(x, h);
         ctx.stroke();
         ctx.lineWidth = 1;
-        ctx.fillStyle = c;
-        ctx.textBaseline = "bottom";
+        ctx.textBaseline = top ? "top" : "bottom";
         const tw = ctx.measureText(label).width;
-        ctx.fillText(label, x + 4 + tw > w ? x - 4 - tw : x + 4, WAVE_H - 2);
+        const lx = x + 4 + tw > w ? x - 4 - tw : x + 4;
+        // a top label that would run into the amplitude scale (top right) drops one line
+        const ly = top ? (lx + tw > w - ampW - 10 ? 17 : 3) : WAVE_H - 2;
+        ctx.fillStyle = "rgba(21,23,26,0.85)";
+        ctx.fillRect(lx - 2, top ? ly - 1 : ly - 14, tw + 4, 15);
+        ctx.fillStyle = T.ink2;
+        ctx.fillText(label, lx, ly);
       };
-      marker(trigMs, T.warning, "trigger");
-      marker(decisionMs, T.critical, "decision");
+      marker(trigMs, T.warning, "trigger", true);
+      marker(decisionMs, T.critical, "decision", false);
     };
     const schedule = () => {
       if (!raf) raf = requestAnimationFrame(draw);

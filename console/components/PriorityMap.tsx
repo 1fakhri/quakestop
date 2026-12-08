@@ -18,7 +18,26 @@ export function PriorityMap({ processes, stale = false }: { processes: ProcessLi
   // bar scale: the usual application range 1-63, widened if a process runs higher
   const scale = Math.max(63, ...rows.map((r) => r.prio));
   return (
-    <table className={`w-full border-collapse text-body ${stale ? "opacity-60 grayscale" : ""}`}>
+    <div className={stale ? "opacity-60 grayscale" : ""}>
+    <ul className="flex flex-col divide-y divide-divider text-body sm:hidden">
+      {rows.map((p) => {
+        const st = STATE[p.state] ?? { kind: "fault" as const, label: p.state };
+        return (
+          <li key={p.name} className="flex items-center gap-3 py-2">
+            <StatusIcon kind={st.kind} size={14} />
+            <div className="min-w-0 flex-1">
+              <p className="truncate font-mono text-ink">{p.name}</p>
+              <p className="text-ink-3">{st.label} · pid <span className="font-mono">{p.pid}</span> · restarts <span className="font-mono">{p.restarts}</span></p>
+            </div>
+            <div className="text-right">
+              <p className="font-mono text-em text-ink">{p.prio}</p>
+              <p className="font-mono text-micro text-ink-2">{p.policy}</p>
+            </div>
+          </li>
+        );
+      })}
+    </ul>
+    <table className="hidden w-full border-collapse text-body sm:table">
       <caption className="sr-only">QNX processes by scheduling priority</caption>
       <thead>
         <tr className="text-left">
@@ -57,5 +76,6 @@ export function PriorityMap({ processes, stale = false }: { processes: ProcessLi
         })}
       </tbody>
     </table>
+    </div>
   );
 }

@@ -132,7 +132,7 @@ export function BudgetBar({ budget, size = "md", animate = false, stale = false 
           <Legend segs={segs} className="mt-3 md:hidden" testIds={false} />
         </>
       ) : (
-        <Legend segs={segs} className="mt-3" testIds />
+        <Legend segs={segs} className="mt-3" testIds cols2 />
       )}
     </figure>
   );
@@ -146,9 +146,9 @@ function Value({ seg }: { seg: Seg }) {
   return <span className={`font-mono ${seg.tone === "primary" ? "text-ink" : "text-ink-2"}`}>{seg.value}</span>;
 }
 
-function Legend({ segs, className = "", testIds }: { segs: Seg[]; className?: string; testIds: boolean }) {
+function Legend({ segs, className = "", testIds, cols2 = false }: { segs: Seg[]; className?: string; testIds: boolean; cols2?: boolean }) {
   return (
-    <dl className={`grid grid-cols-2 gap-x-4 gap-y-2 sm:grid-cols-4 ${className}`}>
+    <dl className={`grid grid-cols-2 gap-x-4 gap-y-2 ${cols2 ? "" : "sm:grid-cols-4"} ${className}`}>
       {segs.map((s) => (
         <div key={s.key} data-testid={testIds ? `budget-label-${s.key}` : undefined} className="min-w-0">
           <dt className="flex items-center gap-1.5 text-body text-ink-2">

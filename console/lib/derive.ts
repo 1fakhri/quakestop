@@ -28,6 +28,7 @@ export function targetInfo(s: ConsoleState, addr: string): TargetInfo {
     const lag = tMs !== undefined && s.stateAt !== undefined ? Math.max(0, s.stateAt - tMs) : undefined;
     return { addr, status: "connected", lagMs: lag, connectedAt: s.connSince };
   }
+  if (c.status === "disconnected" && !s.everConnected) return { addr, status: "connecting" };
   return {
     addr,
     status: c.status,
@@ -49,6 +50,7 @@ export function commandedCounts(s: ConsoleState): { total: number; safe: number 
 }
 
 export function systemOf(s: ConsoleState): { kind: StatusKind; label: string } {
+  if (!s.everConnected) return { kind: "normal", label: "No target" };
   const assets = assetList(s);
   if (assets.some((a) => assetStatus(a.state) === "fault" && a.state !== "unknown")) return { kind: "fault", label: "Fault" };
   const level = Math.max(s.state?.level ?? 0, s.live?.phase === "running" ? s.live.decision?.level ?? 0 : 0);
@@ -58,6 +60,8 @@ export function systemOf(s: ConsoleState): { kind: StatusKind; label: string } {
     if (level >= 1) return { kind: "decision", label: level === 2 ? "Decision · stop" : "Decision · slow" };
   }
   if (s.state?.detecting || (s.live?.phase === "running" && s.live.triggers.length > 0)) return { kind: "detecting", label: "Detecting" };
+  // after a reload no event is in this session, but the line may still hold its safe state
+  if (assets.some((a) => assetStatus(a.state) === "safe")) return { kind: "safe", label: "Safe state" };
   return { kind: "normal", label: "Normal" };
 }
 

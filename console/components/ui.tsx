@@ -7,9 +7,9 @@ export function Panel({ title, meta, children, className = "", bodyClassName = "
   return (
     <Tag className={`flex min-w-0 flex-col rounded-panel border border-hairline bg-panel ${className}`} {...rest}>
       {(title || meta) && (
-        <div className="flex min-h-10 items-center gap-3 border-b border-divider px-4 py-2">
+        <div className="flex min-h-10 flex-wrap items-center gap-x-3 gap-y-0.5 border-b border-divider px-4 py-2">
           {title && <h2 className="text-body font-medium text-ink">{title}</h2>}
-          {meta && <div className="ml-auto flex min-w-0 items-center gap-3 text-body text-ink-3">{meta}</div>}
+          {meta && <div className="flex min-w-0 items-center gap-3 text-body text-ink-3 sm:ml-auto">{meta}</div>}
         </div>
       )}
       <div className={`min-h-0 flex-1 p-4 ${bodyClassName}`}>{children}</div>

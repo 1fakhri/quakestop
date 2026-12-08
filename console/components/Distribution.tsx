@@ -1,6 +1,7 @@
 "use client";
 // Decision -> command across runs (our path only): every sample as a dot on a µs axis,
 // median / p99 / worst direct-labeled. The selected event's samples in primary ink.
+import { useEffect, useRef, useState } from "react";
 import type { D2cSample } from "@/lib/timing";
 import { fmtUs } from "@/lib/format";
 import { T } from "@/lib/tokens";
@@ -13,13 +14,12 @@ export interface DistributionProps {
   worst?: number;
 }
 
-const W = 600;
 const H = 150;
-const PAD = { l: 8, r: 8, top: 34, axis: 22 };
+const PAD = { l: 8, r: 8, top: 46, axis: 22 };
 
 function niceMax(v: number): number {
   const p = 10 ** Math.floor(Math.log10(v));
-  for (const m of [1, 2, 2.5, 5, 10]) if (m * p >= v) return m * p;
+  for (const m of [1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10]) if (m * p >= v) return m * p;
   return 10 * p;
 }
 
@@ -30,7 +30,24 @@ function jitter(s: D2cSample): number {
   return ((h >>> 0) % 1000) / 1000;
 }
 
-export function Distribution({ samples, selected, median, p99, worst }: DistributionProps) {
+export function Distribution(props: DistributionProps) {
+  const host = useRef<HTMLDivElement>(null);
+  const [W, setW] = useState(600);
+  useEffect(() => {
+    const el = host.current;
+    if (!el) return;
+    const ro = new ResizeObserver(() => setW(Math.max(240, Math.round(el.clientWidth))));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+  return (
+    <div ref={host}>
+      <Chart {...props} W={W} />
+    </div>
+  );
+}
+
+function Chart({ samples, selected, median, p99, worst, W }: DistributionProps & { W: number }) {
   if (samples.length === 0) {
     return <p className="text-body text-ink-3">No decision → command samples yet. Each closed event adds one per commanded asset.</p>;
   }
@@ -38,10 +55,14 @@ export function Distribution({ samples, selected, median, p99, worst }: Distribu
   const x = (us: number) => PAD.l + (us / max) * (W - PAD.l - PAD.r);
   const bandTop = PAD.top;
   const bandH = H - PAD.top - PAD.axis - 6;
-  const ticks = [0, max / 4, max / 2, (3 * max) / 4, max];
-  const markers: [string, number | undefined, boolean][] = [["median", median, false], ["p99", p99, false], ["worst", worst, true]];
+  const ticks = W < 420 ? [0, max / 2, max] : [0, max / 4, max / 2, (3 * max) / 4, max];
+  // one label row each; p99 equal to worst shares its label
+  const markers: [string, number | undefined, boolean, number][] =
+    p99 !== undefined && p99 === worst
+      ? [["p99 = worst", worst, true, 12], ["median", median, false, 26]]
+      : [["worst", worst, true, 12], ["p99", p99, false, 26], ["median", median, false, 40]];
   return (
-    <svg viewBox={`0 0 ${W} ${H}`} className="block h-auto w-full" role="img" aria-label={`Decision to command, ${samples.length} samples: median ${fmtUs(median)}, p99 ${fmtUs(p99)}, worst ${fmtUs(worst)}`}>
+    <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} className="block" role="img" aria-label={`Decision to command, ${samples.length} samples: median ${fmtUs(median)}, p99 ${fmtUs(p99)}, worst ${fmtUs(worst)}`}>
       {ticks.map((t) => (
         <g key={t}>
           <line x1={x(t)} x2={x(t)} y1={bandTop - 4} y2={H - PAD.axis} stroke={T.divider} />
@@ -57,13 +78,13 @@ export function Distribution({ samples, selected, median, p99, worst }: Distribu
             fill={sel ? T.ink : T.ink2} fillOpacity={sel ? 1 : 0.45} />
         );
       })}
-      {markers.map(([label, v, strong], i) =>
+      {markers.map(([label, v, strong, ty]) =>
         v === undefined ? null : (
           <g key={label}>
             <line x1={x(v)} x2={x(v)} y1={bandTop - 6} y2={bandTop + bandH} stroke={strong ? T.ink : T.ink2} strokeWidth={strong ? 1.5 : 1} strokeDasharray={strong ? undefined : "3 3"} />
             <text
               x={x(v)}
-              y={i === 1 ? 12 : 26}
+              y={ty}
               fill={strong ? T.ink : T.ink2}
               fontSize={11}
               fontFamily="var(--font-geist-mono)"
