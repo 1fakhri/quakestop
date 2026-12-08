@@ -1,0 +1,66 @@
+"use client";
+// Console shell: status strip on top, rail at left (bottom bar on phones), keyboard shortcuts.
+import { useEffect, type ReactNode } from "react";
+import { usePathname, useRouter } from "next/navigation";
+import { NAV } from "@/lib/nav";
+import { eventClock, isDevFixture, systemOf, targetInfo } from "@/lib/derive";
+import { useConsole, useConsoleStore } from "./ConsoleProvider";
+import { Rail } from "./Rail";
+import { StatusStrip } from "./StatusStrip";
+
+function typing(e: KeyboardEvent): boolean {
+  const t = e.target as HTMLElement | null;
+  return !!t && (t.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName));
+}
+
+export function Shell({ children }: { children: ReactNode }) {
+  const s = useConsole();
+  const { config } = useConsoleStore();
+  const router = useRouter();
+  const path = usePathname();
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || typing(e)) return;
+      if (document.querySelector("[data-radix-popper-content-wrapper]")) return; // a popover owns the keyboard
+      const nav = NAV.find((n) => n.ready && n.shortcut === e.key);
+      if (nav) {
+        e.preventDefault();
+        router.push(nav.href);
+        return;
+      }
+      if (e.key === "r" || e.key === "R") {
+        e.preventDefault();
+        if (path?.startsWith("/line")) window.dispatchEvent(new Event("qs:open-replay"));
+        else router.push("/line#replay");
+      }
+      // V (validate) and D (drills) arrive with their screens (Tasks 11+).
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [router, path]);
+
+  const sys = systemOf(s);
+  const ev = eventClock(s);
+  return (
+    <div className="flex min-h-[100dvh]">
+      <Rail />
+      <div className="flex min-w-0 flex-1 flex-col">
+        <div className="sticky top-0 z-10">
+          <StatusStrip
+            system={sys.kind}
+            systemLabel={sys.label}
+            mode={s.hello?.mode}
+            target={targetInfo(s, config.statusdAddr)}
+            eventClock={ev}
+            eventId={ev ? s.live?.corpus_id ?? s.live?.event_id : undefined}
+            devFixture={isDevFixture(s) && s.conn?.status === "connected"}
+          />
+        </div>
+        <main id="main" className="mx-auto w-full max-w-[1440px] flex-1 px-4 pb-20 pt-4 md:px-6 md:pb-4">
+          {children}
+        </main>
+      </div>
+    </div>
+  );
+}

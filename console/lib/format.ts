@@ -1,0 +1,90 @@
+// Number and time formatting. All numerals render in Geist Mono at the call site.
+
+/** Wall-clock ns (decimal string or number) -> epoch ms with µs precision. */
+export function nsToMs(ns: string | number | bigint | undefined | null): number | undefined {
+  if (ns === undefined || ns === null || ns === "") return undefined;
+  try {
+    const b = typeof ns === "bigint" ? ns : BigInt(typeof ns === "number" ? Math.round(ns) : ns);
+    return Number(b / 1000n) / 1000;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Seconds between two ns timestamps (b - a). */
+export function nsDiffS(a: string | undefined, b: string | undefined): number | undefined {
+  if (!a || !b) return undefined;
+  try {
+    return Number(BigInt(b) - BigInt(a)) / 1e9;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Microseconds between two ns timestamps (b - a). */
+export function nsDiffUs(a: string | undefined, b: string | undefined): number | undefined {
+  if (!a || !b) return undefined;
+  try {
+    return Number(BigInt(b) - BigInt(a)) / 1e3;
+  } catch {
+    return undefined;
+  }
+}
+
+const finite = (x: unknown): x is number => typeof x === "number" && Number.isFinite(x);
+
+/** A duration given in microseconds, in the unit that keeps 3 significant digits. */
+export function fmtUs(us: number | undefined | null): string {
+  if (!finite(us)) return "–";
+  const a = Math.abs(us);
+  if (a < 1000) return `${Math.round(us)} µs`;
+  if (a < 1_000_000) return `${(us / 1000).toFixed(a < 10_000 ? 2 : 1)} ms`;
+  return `${(us / 1e6).toFixed(2)} s`;
+}
+
+export function fmtS(s: number | undefined | null, digits = 2): string {
+  return finite(s) ? `${s.toFixed(digits)} s` : "–";
+}
+
+export function fmtMs(ms: number | undefined | null): string {
+  return finite(ms) ? `${Math.round(ms)} ms` : "–";
+}
+
+/** Event-relative time, e.g. "t+3.80 s". */
+export function fmtRel(s: number | undefined | null, digits = 2): string {
+  if (!finite(s)) return "t+–";
+  return `t${s < 0 ? "−" : "+"}${Math.abs(s).toFixed(digits)} s`;
+}
+
+export function fmtKmh(v: number | undefined | null): string {
+  return finite(v) ? `${Math.round(v)} km/h` : "– km/h";
+}
+
+/** Local wall-clock time HH:MM:SS (24 h). */
+export function fmtClock(ms: number | undefined | null): string {
+  if (!finite(ms)) return "–";
+  const d = new Date(ms);
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+
+export function fmtUptime(ms: number | undefined | null): string {
+  if (!finite(ms) || ms < 0) return "–";
+  const s = Math.floor(ms / 1000);
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const sec = s % 60;
+  const p = (n: number) => String(n).padStart(2, "0");
+  return h > 0 ? `${h} h ${p(m)} m` : `${m} m ${p(sec)} s`;
+}
+
+/** Nearest-rank percentile (p in 0..100) of a non-empty list. */
+export function percentile(xs: number[], p: number): number | undefined {
+  if (xs.length === 0) return undefined;
+  const s = [...xs].sort((a, b) => a - b);
+  const rank = Math.max(1, Math.ceil((p / 100) * s.length));
+  return s[Math.min(s.length, rank) - 1];
+}
+
+/** "CI.SRT" -> "SRT" (display short code); full code stays available for labels. */
+export const staCode = (id: string) => id.split(".").pop() ?? id;

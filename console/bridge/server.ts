@@ -7,6 +7,7 @@ import { Store } from "./db.ts";
 import { StatusdClient } from "./statusd-client.ts";
 import { MAX_LINE, validateCommand } from "./validate.ts";
 import { runValidation as runSet, DEFAULT_CORPUS_DIR } from "./runner.ts";
+import { CORPUS_ID_RE, STATION_RE, QsrError, findQsr, listCorpus, readQsrZ50, roundTrace } from "./corpus.ts";
 import type { ConnInfo, Hello, Line, StateLine, ValidationRun } from "./types.ts";
 
 export interface BridgeOptions {
@@ -36,6 +37,28 @@ export interface Bridge {
 const HOST = "127.0.0.1";
 const DEFAULT_DB = join(dirname(fileURLToPath(import.meta.url)), "..", ".data", "bridge.sqlite");
 const MAX_WS_CLIENTS = 32;
+/** wave lines are batched into one WS message per WAVE_FLUSH_MS; at most WAVE_MAX_PENDING are buffered (oldest dropped). */
+const WAVE_FLUSH_MS = 100;
+const WAVE_MAX_PENDING = 600;
+const MAX_PROCESSES = 64;
+
+interface WaveLine {
+  station: string;
+  t0: string;
+  rate_hz: number;
+  z: (number | null)[];
+  ratio: number | null;
+}
+
+/** Shape check for a `wave` line (docs/statusd-protocol.md); returns the forwarded subset or undefined. */
+export function waveOf(l: Line): WaveLine | undefined {
+  const { station, t0, rate_hz, z, ratio } = l as Record<string, unknown>;
+  if (typeof station !== "string" || !STATION_RE.test(station)) return undefined;
+  if (typeof t0 !== "string" || !/^\d{1,20}$/.test(t0)) return undefined;
+  if (typeof rate_hz !== "number" || !(rate_hz > 0 && rate_hz <= 1000)) return undefined;
+  if (!Array.isArray(z) || z.length === 0 || z.length > 200 || !z.every((x) => x === null || typeof x === "number")) return undefined;
+  return { station, t0, rate_hz, z: z as (number | null)[], ratio: typeof ratio === "number" ? ratio : null };
+}
 
 export async function startBridge(opts: BridgeOptions): Promise<Bridge> {
   const token = assertToken(opts.token);
@@ -75,7 +98,29 @@ export async function startBridge(opts: BridgeOptions): Promise<Bridge> {
       log(`dropped invalid event line: ${(e as Error).message}`);
     }
   });
+  // wave lines: batched and throttled; never passed through as kind:"line"
+  let wavePending: WaveLine[] = [];
+  let waveTimer: NodeJS.Timeout | undefined;
+  const flushWaves = () => {
+    waveTimer = undefined;
+    if (wavePending.length === 0) return;
+    const waves = wavePending;
+    wavePending = [];
+    broadcast({ kind: "wave", waves });
+  };
+  // latest process line per name, replayed to every new console connection (the priority map)
+  const processes = new Map<string, Line>();
+  client.on("hello", () => processes.clear());
   client.on("line", (l: Line) => {
+    if (l.type === "wave") {
+      const w = waveOf(l);
+      if (!w) return;
+      wavePending.push(w);
+      if (wavePending.length > WAVE_MAX_PENDING) wavePending.splice(0, wavePending.length - WAVE_MAX_PENDING);
+      waveTimer ??= setTimeout(flushWaves, WAVE_FLUSH_MS);
+      return;
+    }
+    if (l.type === "process" && typeof l.name === "string" && (processes.has(l.name) || processes.size < MAX_PROCESSES)) processes.set(l.name, l);
     if (!["hello", "state", "event", "reply"].includes(l.type)) broadcast({ kind: "line", line: l });
   });
 
@@ -220,6 +265,22 @@ export async function startBridge(opts: BridgeOptions): Promise<Bridge> {
       if (path === "/api/events") return send(res, 200, store.listEvents(limit), origin);
       if (path === "/api/runs") return send(res, 200, store.listRuns(limit), origin);
       if (path === "/api/state") return send(res, 200, { conn: lastConn, ...stateMsg(), validating }, origin);
+      if (path === "/api/corpus") return send(res, 200, listCorpus(opts.corpusDir ?? DEFAULT_CORPUS_DIR), origin);
+      const cm = /^\/api\/corpus\/([^/]*)\/waves$/.exec(path);
+      if (cm) {
+        const corpusId = cm[1];
+        const station = url.searchParams.get("station") ?? "";
+        if (!CORPUS_ID_RE.test(corpusId) || !STATION_RE.test(station)) return send(res, 400, { error: "bad corpus id or station" }, origin);
+        const file = findQsr(opts.corpusDir ?? DEFAULT_CORPUS_DIR, corpusId, station);
+        if (!file) return send(res, 404, { error: "not found" }, origin);
+        try {
+          const t = readQsrZ50(file);
+          return send(res, 200, { corpus_id: corpusId, station, net: t.net, sta: t.sta, rate_hz: t.rate_hz, t0_ns: t.t0_ns, link_delay_ms: t.link_delay_ms, n: t.z.length, z: roundTrace(t.z) }, origin);
+        } catch (e) {
+          if (e instanceof QsrError) return send(res, 422, { error: e.message }, origin);
+          throw e;
+        }
+      }
       const m = /^\/api\/(events|runs)\/([^/]{1,128})$/.exec(path);
       if (m) {
         let id: string;
@@ -258,6 +319,7 @@ export async function startBridge(opts: BridgeOptions): Promise<Bridge> {
       ws.on("message", () => {}); // read-only channel; commands go through POST /api/commands
       ws.send(JSON.stringify({ kind: "conn", ...(client.connected ? { status: "connected", last_seen: client.lastSeen } : lastConn) }));
       ws.send(JSON.stringify(stateMsg()));
+      for (const p of processes.values()) ws.send(JSON.stringify({ kind: "line", line: p }));
     });
   });
 
@@ -277,6 +339,7 @@ export async function startBridge(opts: BridgeOptions): Promise<Bridge> {
     },
     runValidation,
     async close() {
+      clearTimeout(waveTimer);
       client.stop(); // emits disconnect: a running validation aborts and saves its error state
       await current; // ...and must finish before the DB closes
       for (const ws of wss.clients) ws.terminate();

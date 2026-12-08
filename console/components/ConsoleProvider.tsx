@@ -1,0 +1,34 @@
+"use client";
+// Owns the one bridge connection for the whole console. The console key arrives as a prop from a
+// server component (derived from QS_TOKEN on the server); it is used only for the WS subprotocol and X-QS-Key.
+import { createContext, useContext, useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
+import { ConsoleStore, initialState, type ConsoleState } from "@/lib/ws";
+
+export interface ConsoleConfig {
+  bridgePort: number;
+  consoleKey: string;
+  /** host:port the bridge dials for statusd (display only) */
+  statusdAddr: string;
+}
+
+const Ctx = createContext<{ store: ConsoleStore; config: ConsoleConfig } | null>(null);
+
+export function ConsoleProvider({ config, children }: { config: ConsoleConfig; children: ReactNode }) {
+  const [store] = useState(() => new ConsoleStore({ bridgePort: config.bridgePort, consoleKey: config.consoleKey }));
+  useEffect(() => {
+    store.start();
+    return () => store.dispose();
+  }, [store]);
+  return <Ctx.Provider value={{ store, config }}>{children}</Ctx.Provider>;
+}
+
+export function useConsoleStore() {
+  const c = useContext(Ctx);
+  if (!c) throw new Error("useConsoleStore outside ConsoleProvider");
+  return c;
+}
+
+export function useConsole(): ConsoleState {
+  const { store } = useConsoleStore();
+  return useSyncExternalStore(store.subscribe, store.getSnapshot, () => initialState);
+}

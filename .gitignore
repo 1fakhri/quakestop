@@ -20,3 +20,7 @@ __pycache__/
 qemu/
 .superpowers/
 console/.data/
+console/tsconfig.tsbuildinfo
+console/*.tsbuildinfo
+console/test-results/
+console/playwright-report/

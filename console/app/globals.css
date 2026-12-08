@@ -1,0 +1,96 @@
+@import "tailwindcss";
+
+/* Tokens: build/design-direction.md. Dark only. Color means state. */
+@theme {
+  --color-*: initial;
+  --color-transparent: transparent;
+  --color-page: #0c0d0f;
+  --color-panel: #15171a;
+  --color-raised: #1c1f23;
+  --color-hairline: rgba(255, 255, 255, 0.08);
+  --color-divider: rgba(255, 255, 255, 0.06);
+  --color-ink: #ededee;
+  --color-ink-2: #9a9ca3;
+  --color-ink-3: #82858e;
+  --color-ink-off: #5a5e67;
+  --color-warning: #fbb315;
+  --color-critical: #dc3c3d;
+  --color-good: #0aac23;
+  --color-serious: #f18a59;
+  --color-sta-1: #338ced;
+  --color-sta-2: #e76624;
+  --color-sta-3: #00a888;
+  --color-seg-wave: #6b6f78;
+  --color-seg-link: #8a8d96;
+  --color-seg-vote: #a9abb2;
+
+  --font-sans: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-geist-mono), ui-monospace, "SFMono-Regular", monospace;
+
+  --text-micro: 11px;
+  --text-micro--line-height: 14px;
+  --text-micro--letter-spacing: 0.06em;
+  --text-body: 13px;
+  --text-body--line-height: 18px;
+  --text-em: 15px;
+  --text-em--line-height: 22px;
+  --text-title: 20px;
+  --text-title--line-height: 26px;
+  --text-hero: 28px;
+  --text-hero--line-height: 32px;
+  --text-banner: 40px;
+  --text-banner--line-height: 44px;
+
+  --radius-control: 6px;
+  --radius-panel: 10px;
+
+  /* spring, stiffness 200 / damping 30 / mass 1 (overdamped, settles in 760 ms): use with duration 760ms */
+  --ease-spring: linear(0, 0.143, 0.377, 0.578, 0.724, 0.823, 0.888, 0.93, 0.956, 0.973, 0.983, 0.989, 0.993, 0.996, 0.997, 0.998, 1);
+}
+
+@layer base {
+  html {
+    color-scheme: dark;
+    background: var(--color-page);
+    color: var(--color-ink);
+    font-family: var(--font-sans);
+    font-size: 13px;
+    line-height: 18px;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+  body {
+    min-height: 100dvh;
+  }
+  :focus-visible {
+    outline: 2px solid var(--color-ink);
+    outline-offset: 2px;
+  }
+  ::selection {
+    background: rgba(237, 237, 238, 0.24);
+  }
+  .font-mono {
+    font-variant-numeric: tabular-nums;
+    font-feature-settings: "zero" 0;
+  }
+}
+
+/* micro labels: uppercase, tracked */
+@utility label-micro {
+  font-size: 11px;
+  line-height: 14px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--color-ink-3);
+  font-weight: 500;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0s !important;
+    transition-delay: 0s !important;
+    animation-duration: 0s !important;
+  }
+}

@@ -1,0 +1,165 @@
+// Console-side view of docs/statusd-protocol.md and the bridge WS/HTTP API (bridge/server.ts).
+export type Level = 0 | 1 | 2;
+export type AssetKind = "train" | "elevator" | "escalator" | "doors";
+/** ISA-101 status classes: color means state. */
+export type StatusKind = "normal" | "detecting" | "decision" | "safe" | "fault";
+
+export interface WireLine {
+  type: string;
+  seq: number;
+  t: string; // wall ns as decimal string
+  [k: string]: unknown;
+}
+
+export interface HelloStation {
+  id: string;
+  net: string;
+  sta: string;
+  lat?: number;
+  lon?: number;
+}
+export interface HelloAsset {
+  id: string;
+  kind: AssetKind;
+  station?: string;
+  name?: string;
+}
+/** Optional `hello.line` (console extension, see protocol doc): metro stations along the line. */
+export interface LineStation {
+  id: string;
+  name: string;
+  km: number;
+}
+export interface Hello extends WireLine {
+  type: "hello";
+  version: number;
+  boot_id: string;
+  mode: "dense" | "sparse";
+  stations: HelloStation[];
+  assets: HelloAsset[];
+  settings?: Record<string, unknown>;
+  /** "dev-fixture" when the dev fake target speaks; absent for the real statusd. */
+  source?: string;
+  line?: { id?: string; name: string; stations: LineStation[] };
+}
+
+export interface StateAsset {
+  id: string;
+  state: string;
+  speed_kmh?: number;
+  floor?: number;
+  pos_km?: number;
+  dir?: 1 | -1;
+}
+export interface StateLine extends WireLine {
+  type: "state";
+  level: Level;
+  detecting: boolean;
+  event_id?: string;
+  stations: { id: string; flags: number; ratio: number }[];
+  assets: StateAsset[];
+  settings_rev?: number;
+}
+
+export interface ConnInfo {
+  status: "connected" | "disconnected" | "auth_failed";
+  retry_in_ms?: number;
+  last_seen?: number;
+}
+
+export interface WaveChunk {
+  station: string;
+  t0: string;
+  rate_hz: number;
+  z: (number | null)[];
+  ratio: number | null;
+}
+
+export interface Budget {
+  wave_s: number;
+  link_ms: number;
+  vote_s: number;
+  decide_to_cmd_us?: Record<string, number>;
+  worst_us?: number;
+  decide_to_cmd_us_worst?: number;
+}
+
+export interface EventCommand {
+  asset_id: string;
+  t_cmd?: string | number;
+  t_safe?: string | number;
+}
+/** Event as statusd closes it (spec data model); only `id` is guaranteed. */
+export interface StoredEvent {
+  id: string;
+  source?: "replay" | "live";
+  corpus_id?: string;
+  started_at?: number | string;
+  picks?: { station: string; t: string | number }[];
+  decision?: { t?: string | number; mode?: string; level?: Level; intensity?: number };
+  forecast?: { est_mmi?: number; model?: string; changed?: boolean }[];
+  commands?: EventCommand[];
+  budget?: Budget;
+  dev_fixture?: boolean;
+  [k: string]: unknown;
+}
+
+export interface ProcessLine extends WireLine {
+  type: "process";
+  name: string;
+  pid: number;
+  prio: number;
+  policy: string;
+  state: "running" | "dead" | "restarting" | "backoff";
+  restarts: number;
+}
+
+export type BridgeMsg =
+  | ({ kind: "conn" } & ConnInfo)
+  | { kind: "state"; state: StateLine | null; hello: Hello | null }
+  | { kind: "event"; event: StoredEvent }
+  | { kind: "run"; run: unknown }
+  | { kind: "line"; line: WireLine }
+  | { kind: "wave"; waves: WaveChunk[] };
+
+export interface CorpusEvent {
+  id: string;
+  mag?: number;
+  origin_time?: string;
+  site?: string;
+  class?: string;
+  expected?: "stop" | "no_stop";
+  stations: string[];
+  data_centre?: string;
+}
+
+/** What the console shows for one asset (merged from `state` and `asset` lines). */
+export interface AssetView {
+  id: string;
+  kind: AssetKind;
+  station?: string;
+  name?: string;
+  state: string;
+  speed_kmh?: number;
+  floor?: number;
+  pos_km?: number;
+  dir?: 1 | -1;
+  t_cmd?: string;
+  t_safe?: string;
+  /** client clock (ms) of the last update: anchors train dead-reckoning */
+  at: number;
+}
+
+/** The current or last event, as it unfolds on the Line screen. */
+export interface LiveEvent {
+  event_id?: string;
+  corpus_id?: string;
+  phase: "running" | "ended";
+  started_wall_ns?: string;
+  triggers: { station: string; t_trigger: string }[];
+  decision?: { level: Level; mode: string; est_mmi?: number; t: string };
+  forecast?: { est_mmi?: number; model?: string; changed: boolean; t: string };
+  budget?: Budget;
+  /** asset id -> command / safe-state wall times (ns strings) */
+  commands: Record<string, { t_cmd?: string; t_safe?: string }>;
+}
