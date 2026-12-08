@@ -67,3 +67,7 @@ Any asset may report `fault`. Unknown strings show as a fault with their raw tex
 - WS kind `wave`: `{kind:"wave", waves:[{station, t0, rate_hz, z, ratio}]}`, wave lines batched per 100 ms (malformed lines dropped, at most 600 buffered). Wave lines are never passed through as kind `line`.
 - `GET /api/corpus`: replayable corpus events from `corpus/out/hero/manifest.json` and `corpus/out/manifest.json`.
 - `GET /api/corpus/:corpusId/waves?station=NET.STA`: Z trace of `corpus/out/<corpusId>/<NET.STA>.qsr` (or under `out/hero/`), decimated to 50 Hz by averaging sample pairs: `{corpus_id, station, net, sta, rate_hz:50, t0_ns, link_delay_ms, n, z}` (NaN gaps as `null`). `corpusId` must match `^[a-z0-9_-]{1,64}$` and `station` `^[A-Z0-9]{1,8}\.[A-Z0-9]{1,8}$` (else 400); 404 when absent; 422 for a file that is not valid QSR1.
+
+### Budget timing (ruling 2026-12-08)
+- statusd emits a provisional `budget` line (`final:false`) as soon as the decision is made (wave_s, link_ms, vote_s known), updates it as each asset's command lands, and emits the final one (`final:true`) at replay end, in the order stated above. Clients upsert by `event_id` and treat `final:true` as authoritative.
+- `wave_s` = first P arrival at the nearest station − origin (physics we don't control). Warning time is a separate metric: `warning_s = t_strong_at_site − t_decision`, computed host-side from the corpus manifest's `t_strong_ns`; it is null for events that never reach strong shaking.
