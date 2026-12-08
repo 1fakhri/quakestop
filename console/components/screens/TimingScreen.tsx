@@ -72,7 +72,7 @@ export function TimingScreen() {
           <h1 className="text-title font-medium text-ink">Timing</h1>
           <p className="text-body text-ink-2">{LICENCE_COPY}</p>
         </div>
-        <div className="ml-auto flex items-center gap-2">
+        <div className="flex w-full min-w-0 items-center gap-2 sm:ml-auto sm:w-auto">
           {events.length > 0 && <EventSelect events={events} selected={sel} onSelect={setSelId} />}
           <Button variant="primary" onClick={exportCsv} disabled={events.length === 0}>
             <DownloadSimpleIcon size={14} weight={iconWeight(14)} aria-hidden />
@@ -138,8 +138,8 @@ function EventSelect({ events, selected, onSelect }: { events: StoredEvent[]; se
   return (
     <Popover.Root open={open} onOpenChange={setOpen}>
       <Popover.Trigger asChild>
-        <Button aria-label="Select event">
-          <span className="max-w-56 truncate font-mono">{selected ? eventTitle(selected) : "Select event"}</span>
+        <Button aria-label="Select event" className="min-w-0 flex-1 shrink! justify-between sm:flex-none">
+          <span className="min-w-0 max-w-56 truncate font-mono">{selected ? eventTitle(selected) : "Select event"}</span>
           <CaretDownIcon size={12} weight={iconWeight(12)} aria-hidden />
         </Button>
       </Popover.Trigger>

@@ -44,3 +44,26 @@ Clients must treat `event` lines as upserts keyed by `id` (the ring is resent on
 - At the end of a replay statusd emits, in this order: `budget` → `event` (the closed event) → `replay {phase:"end"}`.
 - Event ids are unique across statusd restarts: `ev-<unix_ms of first trigger>-<boot_id first 6 chars>`.
 - `state` carries `settings_rev`; the full settings object comes only in `hello` and `settings` lines.
+
+## Console extensions (optional fields, v1-compatible)
+Added for the operator console (Task 10). All optional: a client that ignores them loses nothing, and the console degrades gracefully without them.
+- `hello.source`: `"dev-fixture"` only from the dev fake target (`console/dev/fake-target.ts`); the real statusd omits it. The console shows "Dev fixture · not from QNX" while it is set, and never mixes dev-fixture events (`event.dev_fixture: true`) with real ones.
+- `hello.line`: `{id?, name, stations:[{id, name, km}]}`, the metro line for the twin. Without it the console derives stations from the assets' `station` ids, evenly spaced.
+- `state.assets[]` and `asset` for trains: `pos_km` (position along the line) and `dir` (`1` toward the last station, `-1` back). The console dead-reckons trains between 10 Hz state lines from these and `speed_kmh`.
+- `decision.t_decision`: wall ns at which the detector decided (the line's own `t` is when statusd emitted it, which can be after the commands).
+- `asset.decide_to_cmd_us` (on the command line): decision → command for that asset, measured on the target. The console shows it as it lands; the `budget` line remains authoritative. The console never derives this from line emission times.
+- statusd resends the current process table (`process` lines) right after `hello`, like the event ring; the bridge also caches the latest line per process for consoles that connect later.
+
+### Asset states (strings in `state` / `asset` lines)
+| asset | normal | commanded (in transition) | safe state |
+|---|---|---|---|
+| train | `running` | `slowing` (level 1), `braking` | `stopped` |
+| elevator | `in_service` | `parking` (to nearest floor) | `parked` (doors open) |
+| escalator | `running` | `stopping` | `stopped` |
+| doors | `normal` | `holding` | `held` |
+Any asset may report `fault`. Unknown strings show as a fault with their raw text.
+
+### Bridge additions
+- WS kind `wave`: `{kind:"wave", waves:[{station, t0, rate_hz, z, ratio}]}`, wave lines batched per 100 ms (malformed lines dropped, at most 600 buffered). Wave lines are never passed through as kind `line`.
+- `GET /api/corpus`: replayable corpus events from `corpus/out/hero/manifest.json` and `corpus/out/manifest.json`.
+- `GET /api/corpus/:corpusId/waves?station=NET.STA`: Z trace of `corpus/out/<corpusId>/<NET.STA>.qsr` (or under `out/hero/`), decimated to 50 Hz by averaging sample pairs: `{corpus_id, station, net, sta, rate_hz:50, t0_ns, link_delay_ms, n, z}` (NaN gaps as `null`). `corpusId` must match `^[a-z0-9_-]{1,64}$` and `station` `^[A-Z0-9]{1,8}\.[A-Z0-9]{1,8}$` (else 400); 404 when absent; 422 for a file that is not valid QSR1.

@@ -69,7 +69,10 @@ export function StatusStrip({ system, systemLabel, mode, target, eventClock, eve
       {lost ? (
         <div role="status" className="flex min-w-0 items-center gap-2 text-body text-ink">
           <WarningOctagonIcon size={16} weight={iconWeight(16)} className="shrink-0 text-serious" aria-hidden />
-          <span className="truncate font-medium">{lostText}</span>
+          <span className="hidden truncate font-medium sm:inline">{lostText}</span>
+          <span className="truncate font-medium sm:hidden" aria-hidden>
+            {target.status === "auth_failed" ? "Token rejected" : `${who} lost · ${retryS === undefined ? "retrying" : `retry ${retryS} s`}`}
+          </span>
           {target.lastDataAt !== undefined && (
             <span className="hidden whitespace-nowrap text-ink-2 sm:inline">
               · Last data <span className="font-mono text-ink">{fmtClock(target.lastDataAt)}</span>
