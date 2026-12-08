@@ -5,7 +5,7 @@
 import { useEffect, useState } from "react";
 import { XIcon } from "@phosphor-icons/react";
 import type { LiveEvent } from "@/lib/types";
-import { fmtRel, nsDiffS } from "@/lib/format";
+import { fmtRel, nsCmp, nsDiffS } from "@/lib/format";
 import { StatusIcon, iconWeight } from "./Status";
 
 export interface DecisionBannerProps {
@@ -149,7 +149,7 @@ function lastEventLine(live: LiveEvent | null, commanded: { total: number; safe:
   const level = live.decision?.level ?? 0;
   const id = live.corpus_id ?? live.event_id ?? "event";
   if (level === 0) return <>Last event <span className="font-mono">{id}</span> · no action taken</>;
-  const lastSafe = Object.values(live.commands).reduce<string | undefined>((m, c) => (c.t_safe && (!m || BigInt(c.t_safe) > BigInt(m)) ? c.t_safe : m), undefined);
+  const lastSafe = Object.values(live.commands).reduce<string | undefined>((m, c) => (c.t_safe && /^\d+$/.test(c.t_safe) && (!m || nsCmp(c.t_safe, m) > 0) ? c.t_safe : m), undefined);
   return (
     <>
       Last event <span className="font-mono">{id}</span> · {level === 2 ? "stop" : "slow"} ·{" "}

@@ -40,7 +40,10 @@ describe("StatusStrip", () => {
   it("shows the dev fixture chip only for a dev-fixture source", () => {
     const { rerender } = render(<StatusStrip system="normal" now={NOW} devFixture target={{ addr: "127.0.0.1:5544", status: "connected" }} />);
     expect(screen.getByText("Dev fixture · not from QNX")).toBeInTheDocument();
+    // phones keep the honesty part too, not just "Dev fixture"
+    expect(screen.getByText("Fixture · not QNX")).toBeInTheDocument();
     rerender(<StatusStrip system="normal" now={NOW} target={{ addr: "127.0.0.1:5544", status: "connected" }} />);
     expect(screen.queryByText("Dev fixture · not from QNX")).toBeNull();
+    expect(screen.queryByText("Fixture · not QNX")).toBeNull();
   });
 });

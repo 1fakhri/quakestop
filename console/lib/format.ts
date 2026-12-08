@@ -88,3 +88,10 @@ export function percentile(xs: number[], p: number): number | undefined {
 
 /** "CI.SRT" -> "SRT" (display short code); full code stays available for labels. */
 export const staCode = (id: string) => id.split(".").pop() ?? id;
+
+/** Compare two wall-ns strings without throwing (non-decimal input sorts as equal). */
+export function nsCmp(a: string | undefined, b: string | undefined): number {
+  if (!a || !b || !/^\d+$/.test(a) || !/^\d+$/.test(b)) return 0;
+  const x = BigInt(a), y = BigInt(b);
+  return x < y ? -1 : x > y ? 1 : 0;
+}

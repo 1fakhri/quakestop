@@ -3,9 +3,9 @@
 // Licence rule: our own software's timings only; never a comparison with another OS.
 import { useMemo, useState } from "react";
 import * as Popover from "@radix-ui/react-popover";
-import { CaretDownIcon, DownloadSimpleIcon } from "@phosphor-icons/react";
+import { CaretDownIcon, CheckIcon, DownloadSimpleIcon, WarningIcon } from "@phosphor-icons/react";
 import Link from "next/link";
-import { useConsole } from "../ConsoleProvider";
+import { useConsole, useConsoleStore } from "../ConsoleProvider";
 import { isDevFixture, phaseOf } from "@/lib/derive";
 import { budgetValues } from "@/lib/budget";
 import { d2cSamples, d2cStats, timingCsv } from "@/lib/timing";
@@ -18,6 +18,8 @@ import { Button, Panel, Skel } from "../ui";
 import { iconWeight } from "../Status";
 
 export const LICENCE_COPY = "Measured on our software in QEMU. No comparison with other operating systems.";
+/** Dev-fixture data is synthetic: never label it as measured. */
+export const FIXTURE_COPY = "Dev fixture · synthetic timings from a recorded file, not measured on QNX.";
 
 function startedMs(e: StoredEvent): number | undefined {
   const v = e.started_at;
@@ -40,6 +42,7 @@ function fmtWhen(e: StoredEvent): string {
 
 export function TimingScreen() {
   const s = useConsole();
+  const { store } = useConsoleStore();
   const phase = phaseOf(s);
   const dev = isDevFixture(s);
   // dev-fixture events never mix with real ones: show the set that matches the connected source
@@ -64,13 +67,25 @@ export function TimingScreen() {
 
   const loading = phase === "loading" || (s.bridge === "open" && !s.eventsLoaded);
   const bridgeDown = s.bridge !== "open" && !s.eventsLoaded;
+  const loadError = s.eventsError && (
+    <div role="alert" className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-panel border border-serious/50 bg-serious/16 px-4 py-3">
+      <WarningIcon size={16} weight={iconWeight(16)} className="shrink-0 text-serious" aria-hidden />
+      <p className="min-w-0 flex-1 text-body text-ink">
+        Couldn’t load timings from the bridge <span className="font-mono text-ink-2">({s.eventsError})</span>.
+        {s.events.length > 0 && <span className="text-ink-2"> Showing what was loaded before.</span>}
+      </p>
+      <Button size="sm" onClick={() => store.retryHistory()}>
+        Try again
+      </Button>
+    </div>
+  );
 
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
         <div className="min-w-0">
           <h1 className="text-title font-medium text-ink">Timing</h1>
-          <p className="text-body text-ink-2">{LICENCE_COPY}</p>
+          <p data-testid="timing-subtitle" className="text-body text-ink-2">{dev ? FIXTURE_COPY : LICENCE_COPY}</p>
         </div>
         <div className="flex w-full min-w-0 items-center gap-2 sm:ml-auto sm:w-auto">
           {events.length > 0 && <EventSelect events={events} selected={sel} onSelect={setSelId} />}
@@ -90,8 +105,11 @@ export function TimingScreen() {
             Timings are stored by the bridge on this machine. Start it with <code className="font-mono text-ink">pnpm bridge</code>; the console reconnects on its own.
           </p>
         </Panel>
+      ) : loadError && s.events.length === 0 ? (
+        loadError
       ) : (
         <>
+          {loadError}
           <Panel
             title={sel ? <>Budget · <span className="font-mono">{eventTitle(sel)}</span></> : "Budget"}
             meta={sel ? <span className="font-mono">{fmtWhen(sel)}</span> : undefined}
@@ -156,8 +174,11 @@ function EventSelect({ events, selected, onSelect }: { events: StoredEvent[]; se
                       onSelect(e.id);
                       setOpen(false);
                     }}
-                    className={`flex w-full items-center gap-3 px-4 py-2 text-left hover:bg-white/5 ${e.id === selected?.id ? "bg-white/5" : ""}`}
+                    className={`flex w-full items-center gap-3 px-4 py-2 text-left hover:bg-white/5 focus-visible:bg-white/5 ${e.id === selected?.id ? "bg-white/5" : ""}`}
                   >
+                    <span className="grid w-3.5 shrink-0 place-items-center text-ink" aria-hidden>
+                      {e.id === selected?.id && <CheckIcon size={14} weight={iconWeight(14)} />}
+                    </span>
                     <div className="min-w-0 flex-1">
                       <p className="truncate font-mono text-body text-ink">{eventTitle(e)}</p>
                       <p className="truncate font-mono text-micro text-ink-3">{fmtWhen(e)} · {e.id}</p>

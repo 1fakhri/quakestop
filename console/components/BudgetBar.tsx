@@ -7,8 +7,10 @@ export interface BudgetValues {
   wave_s: number;
   link_ms: number;
   vote_s: number;
-  /** worst case across assets, µs */
-  decide_to_cmd_us: number;
+  /** worst case across assets, µs; null while provisional and no command has landed yet */
+  decide_to_cmd_us: number | null;
+  /** false: provisional budget (from the decision on, protocol "Budget timing"); absent/true: final */
+  final?: boolean;
 }
 
 export interface BudgetBarProps {
@@ -29,6 +31,7 @@ interface Seg {
   value: string;
   tone: "physics" | "primary";
   cls: string;
+  pending?: boolean;
 }
 
 export function segmentsOf(b: BudgetValues): Seg[] {
@@ -36,19 +39,23 @@ export function segmentsOf(b: BudgetValues): Seg[] {
     { key: "wave", label: "Wave travel", seconds: b.wave_s, value: fmtS(b.wave_s), tone: "physics", cls: "bg-seg-wave" },
     { key: "link", label: "Link delay", seconds: b.link_ms / 1000, value: fmtMs(b.link_ms), tone: "physics", cls: "bg-seg-link" },
     { key: "vote", label: "Vote window", seconds: b.vote_s, value: fmtS(b.vote_s), tone: "physics", cls: "bg-seg-vote" },
-    { key: "command", label: "Decision → command", seconds: b.decide_to_cmd_us / 1e6, value: fmtUs(b.decide_to_cmd_us), tone: "primary", cls: "bg-ink" },
+    b.decide_to_cmd_us === null
+      ? { key: "command", label: "Decision → command", seconds: 0, value: "pending", tone: "primary", cls: "bg-ink/40", pending: true }
+      : { key: "command", label: "Decision → command", seconds: b.decide_to_cmd_us / 1e6, value: fmtUs(b.decide_to_cmd_us), tone: "primary", cls: "bg-ink" },
   ];
 }
 
 export function budgetTotal(b: BudgetValues): number {
-  return b.wave_s + b.link_ms / 1000 + b.vote_s + b.decide_to_cmd_us / 1e6;
+  return b.wave_s + b.link_ms / 1000 + b.vote_s + (b.decide_to_cmd_us ?? 0) / 1e6;
 }
 
 const STEP_MS = 180;
 
 export function BudgetBar({ budget, size = "md", animate = false, stale = false }: BudgetBarProps) {
-  // fill: 0 = empty, 4 = all segments shown
-  const key = budget ? `${budget.wave_s}|${budget.link_ms}|${budget.vote_s}|${budget.decide_to_cmd_us}` : "";
+  // fill: 0 = empty, 4 = all segments shown. Keyed on the physics only: the bar fills once at the decision
+  // (provisional), and later command / final updates change values in place without replaying the fill.
+  const key = budget ? `${budget.wave_s}|${budget.link_ms}|${budget.vote_s}` : "";
+  const provisional = budget?.final === false;
   const [filled, setFilled] = useState(animate ? 0 : 4);
   useEffect(() => {
     if (!animate || !key) {
@@ -64,7 +71,7 @@ export function BudgetBar({ budget, size = "md", animate = false, stale = false 
     return (
       <div className={size === "lg" ? "py-6" : "py-2"}>
         <div className="flex h-3 items-center rounded-sm border border-dashed border-hairline" aria-hidden />
-        <p className="mt-3 text-body text-ink-3">The budget appears when an event closes: wave travel, link delay, vote window and decision → command.</p>
+        <p className="mt-3 text-body text-ink-3">The budget appears at the decision: wave travel, link delay, vote window and decision → command.</p>
       </div>
     );
   }
@@ -84,7 +91,14 @@ export function BudgetBar({ budget, size = "md", animate = false, stale = false 
   return (
     <figure className={`m-0 ${stale ? "opacity-60 grayscale" : ""}`} aria-label={`Timing budget, origin to command ${total.toFixed(2)} seconds`}>
       <div className="flex items-baseline justify-between gap-4">
-        <span className="label-micro">Origin → command</span>
+        <span className="flex items-baseline gap-2">
+          <span className="label-micro">Origin → command</span>
+          {provisional && (
+            <span data-testid="budget-provisional" className="text-micro text-ink-3" title="Provisional until the event closes; statusd sends the final budget at replay end">
+              provisional
+            </span>
+          )}
+        </span>
         <span
           data-testid="budget-total"
           data-seconds={total}
@@ -108,6 +122,7 @@ export function BudgetBar({ budget, size = "md", animate = false, stale = false 
             key={s.key}
             data-testid={`budget-seg-${s.key}`}
             data-tone={s.tone}
+            data-pending={s.pending ? "true" : undefined}
             title={`${s.label} · ${s.value}`}
             className={`${s.cls} ${barH} origin-left rounded-[2px] transition-transform duration-[180ms] ease-out`}
             style={{
@@ -143,6 +158,7 @@ function Swatch({ seg }: { seg: Seg }) {
 }
 
 function Value({ seg }: { seg: Seg }) {
+  if (seg.pending) return <span className="text-ink-3">{seg.value}</span>;
   return <span className={`font-mono ${seg.tone === "primary" ? "text-ink" : "text-ink-2"}`}>{seg.value}</span>;
 }
 

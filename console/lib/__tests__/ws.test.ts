@@ -1,0 +1,119 @@
+import { describe, it, expect, vi, afterEach } from "vitest";
+import { ConsoleStore, initialState, reduce, WaveBuffers, type ConsoleState } from "../ws";
+import { budgetValues } from "../budget";
+import type { BridgeMsg, WireLine } from "../types";
+
+const T0 = "1765200000000000000";
+const line = (l: Partial<WireLine> & { type: string }): BridgeMsg => ({ kind: "line", line: { seq: 1, t: T0, ...l } as WireLine });
+const feed = (s: ConsoleState, ...msgs: BridgeMsg[]) => msgs.reduce((acc, msg) => reduce(acc, { type: "msg", msg, now: 1000 }), s);
+const started = () => feed(initialState, line({ type: "replay", phase: "start", event_id: "e1", corpus_id: "hero-x" }));
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe("history loading", () => {
+  it("marks events and corpus as loaded-with-error when the bridge answers 500, and clears it on success", async () => {
+    const store = new ConsoleStore({ bridgePort: 4311, consoleKey: "k" });
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("boom", { status: 500 })));
+    await store.loadHistory();
+    expect(store.state.eventsLoaded).toBe(true);
+    expect(store.state.corpusLoaded).toBe(true);
+    expect(store.state.eventsError).toMatch(/500/);
+    expect(store.state.corpusError).toMatch(/500/);
+
+    vi.stubGlobal("fetch", vi.fn(async (u: string) => Response.json(u.includes("/api/corpus") ? [{ id: "hero-a" }] : [{ id: "ev-1" }])));
+    await store.loadHistory();
+    expect(store.state.eventsError).toBeUndefined();
+    expect(store.state.corpusError).toBeUndefined();
+    expect(store.state.events.map((e) => e.id)).toEqual(["ev-1"]);
+    expect(store.state.corpus.map((e) => e.id)).toEqual(["hero-a"]);
+  });
+
+  it("treats a rejected fetch (bridge gone) as loaded-with-error, keeping what it had", async () => {
+    const store = new ConsoleStore({ bridgePort: 4311, consoleKey: "k" });
+    store.dispatch({ type: "events", events: [{ id: "old" }] });
+    vi.stubGlobal("fetch", vi.fn(async () => Promise.reject(new TypeError("Failed to fetch"))));
+    await store.loadHistory();
+    expect(store.state.eventsLoaded).toBe(true);
+    expect(store.state.eventsError).toBeTruthy();
+    expect(store.state.events.map((e) => e.id)).toEqual(["old"]);
+  });
+
+  it("'Check again' reloads history even while the socket is open", async () => {
+    const store = new ConsoleStore({ bridgePort: 4311, consoleKey: "k" });
+    const spy = vi.spyOn(store, "loadHistory").mockResolvedValue();
+    store.retryHistory();
+    expect(spy).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("malformed bridge input", () => {
+  it("ignores non-object messages and wave messages without a waves array", () => {
+    const store = new ConsoleStore({ bridgePort: 4311, consoleKey: "k" });
+    for (const raw of ["null", "42", '"x"', "[]", '{"kind":"wave"}', '{"kind":"wave","waves":"x"}', '{"kind":"wave","waves":[null,1,{"station":1}]}', '{"kind":"line","line":null}', "{not json"]) {
+      expect(() => store.handleMessage(raw), raw).not.toThrow();
+    }
+    expect(store.waves.tracks.size).toBe(0);
+    expect(store.state).toBe(initialState);
+  });
+
+  it("drops wave chunks with a bad shape", () => {
+    const w = new WaveBuffers();
+    w.push([{ station: "CI.SRT", t0: T0, rate_hz: 50, z: "nope" } as never, { station: "CI.WBM", t0: "abc", rate_hz: 50, z: [1], ratio: null }]);
+    expect(w.tracks.size).toBe(0);
+    w.push([{ station: "CI.SRT", t0: T0, rate_hz: 50, z: [1, 2], ratio: 1.5 }]);
+    expect(w.tracks.get("CI.SRT")?.n).toBe(2);
+  });
+
+  it("drops ns fields that are not decimal strings, so BigInt consumers can't throw", () => {
+    let s = started();
+    s = feed(
+      s,
+      line({ type: "trigger", event_id: "e1", station: "CI.SRT", t_trigger: "1e9" }),
+      line({ type: "asset", event_id: "e1", asset: "T1", state: "braking", t_cmd: "12abc", t_safe: "-5" }),
+      line({ type: "decision", event_id: "e1", level: 2, t_decision: "soon", t: "x" }),
+    );
+    for (const c of Object.values(s.live!.commands)) {
+      for (const v of [c.t_cmd, c.t_safe]) if (v !== undefined) expect(v).toMatch(/^\d+$/);
+    }
+    for (const tr of s.live!.triggers) expect(tr.t_trigger).toMatch(/^\d+$/);
+    expect(s.live!.decision?.level).toBe(2);
+    expect(s.live!.decision?.t).toBeUndefined(); // no valid time on the line: none is invented
+    expect(s.assets.T1.t_cmd).toBeUndefined();
+
+    s = feed(s, line({ type: "asset", event_id: "e1", asset: "T2", state: "braking", t_cmd: "1765200000100000000" }));
+    expect(s.live!.commands.T2.t_cmd).toBe("1765200000100000000");
+  });
+});
+
+describe("provisional budget (upsert by event_id, final is authoritative)", () => {
+  const b = (extra: Record<string, unknown>) => line({ type: "budget", event_id: "e1", wave_s: 2.5, link_ms: 120, vote_s: 1.2, ...extra });
+
+  it("fills at the decision with the command pending, then updates, then locks on final", () => {
+    let s = feed(started(), b({ final: false, decide_to_cmd_us: {} }));
+    expect(s.live!.budget?.final).toBe(false);
+    let v = budgetValues(s.live!.budget)!;
+    expect(v).toMatchObject({ wave_s: 2.5, link_ms: 120, vote_s: 1.2, decide_to_cmd_us: null, final: false });
+
+    s = feed(s, b({ final: false, decide_to_cmd_us: { T1: 400 }, worst_us: 400 }));
+    v = budgetValues(s.live!.budget)!;
+    expect(v).toMatchObject({ decide_to_cmd_us: 400, final: false });
+
+    s = feed(s, b({ final: true, decide_to_cmd_us: { T1: 400, T2: 520 }, worst_us: 520 }));
+    expect(budgetValues(s.live!.budget)).toMatchObject({ decide_to_cmd_us: 520, final: true });
+
+    // a late provisional line never overrides the final one
+    s = feed(s, b({ final: false, decide_to_cmd_us: { T1: 1 }, worst_us: 1 }));
+    expect(budgetValues(s.live!.budget)).toMatchObject({ decide_to_cmd_us: 520, final: true });
+  });
+
+  it("ignores a budget for another event", () => {
+    const s = feed(started(), line({ type: "budget", event_id: "e2", final: false, wave_s: 1, link_ms: 1, vote_s: 1 }));
+    expect(s.live!.budget).toBeUndefined();
+  });
+
+  it("treats a budget without `final` (stored events, older statusd) as final", () => {
+    expect(budgetValues({ wave_s: 1, link_ms: 100, vote_s: 1, worst_us: 300 })).toMatchObject({ decide_to_cmd_us: 300, final: true });
+  });
+});

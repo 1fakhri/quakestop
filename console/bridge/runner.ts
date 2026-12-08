@@ -110,7 +110,8 @@ async function replayOne(client: StatusdClient, ev: SetEvent, timeoutMs: number,
       else resolve(out);
     };
 
-    const haveBudget = () => budget !== undefined;
+    // A provisional budget (`final:false`, see "Budget timing") is replaced by the final one; wait for that.
+    const haveBudget = () => budget !== undefined && (budget as { final?: unknown }).final !== false;
     const maybeFinish = () => {
       if (ended && haveBudget()) finish("end");
     };
@@ -136,7 +137,7 @@ async function replayOne(client: StatusdClient, ev: SetEvent, timeoutMs: number,
         const e = (l as any).event;
         if (e?.corpus_id === ev.id && e.budget && typeof e.budget === "object") {
           if (typeof e.budget.decide_to_cmd_us_worst === "number" && worstUs === null) worstUs = e.budget.decide_to_cmd_us_worst;
-          if (budget === undefined) budget = { ...e.budget } as unknown as Line;
+          if (!haveBudget()) budget = { ...e.budget, final: true } as unknown as Line;
           maybeFinish();
         }
       }

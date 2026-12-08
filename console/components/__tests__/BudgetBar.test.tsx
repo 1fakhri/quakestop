@@ -43,7 +43,22 @@ describe("BudgetBar", () => {
 
   it("renders a calm empty state when there is no budget yet", () => {
     render(<BudgetBar budget={null} />);
-    expect(screen.getByText(/appears when an event closes/i)).toBeInTheDocument();
+    expect(screen.getByText(/appears at the decision/i)).toBeInTheDocument();
     expect(screen.queryByTestId("budget-seg-command")).toBeNull();
+  });
+
+  it("shows a provisional budget at the decision, with decision → command pending", () => {
+    render(<BudgetBar budget={{ wave_s: 2.64, link_ms: 180, vote_s: 2.41, decide_to_cmd_us: null, final: false }} />);
+    expect(screen.getByTestId("budget-provisional")).toHaveTextContent(/provisional/i);
+    for (const k of ["wave", "link", "vote"]) expect(screen.getByTestId(`budget-seg-${k}`)).toBeInTheDocument();
+    expect(screen.getByTestId("budget-seg-command")).toHaveAttribute("data-pending", "true");
+    expect(within(screen.getByTestId("budget-label-command")).getByText(/pending/i)).toBeInTheDocument();
+    expect(Number(screen.getByTestId("budget-total").getAttribute("data-seconds"))).toBeCloseTo(2.64 + 0.18 + 2.41, 9);
+  });
+
+  it("drops the provisional mark once the final budget lands", () => {
+    render(<BudgetBar budget={{ ...budget, final: true }} />);
+    expect(screen.queryByTestId("budget-provisional")).toBeNull();
+    expect(screen.getByTestId("budget-seg-command")).not.toHaveAttribute("data-pending");
   });
 });

@@ -186,6 +186,12 @@ describe("runValidation", () => {
     expect(run.summary.worst_decide_to_cmd_us).toBe(700);
   });
 
+  it("waits for the final budget when a provisional one (final:false) came first", async () => {
+    await setup({ a: { level: 2, worst_us: 700, order: "reversed", provisional: true } });
+    const run = await runValidation({ client: client!, store: new Store(":memory:"), setId: "t", corpusDir: corpus([{ id: "a", expected: "stop" }]), timeoutMs: 2000 });
+    expect(run.results[0]).toMatchObject({ got: "stop", decide_to_cmd_us: 700 });
+  });
+
   it("gives up waiting for a missing budget after graceMs, leaving latency null", async () => {
     await setup({ a: { level: 2, order: "nobudget" } });
     const t0 = Date.now();

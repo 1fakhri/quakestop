@@ -10,6 +10,9 @@ import { iconWeight } from "./Status";
 export interface ReplayPickerProps {
   corpus: CorpusEvent[];
   loaded: boolean;
+  /** the corpus list failed to load (shown with a retry) */
+  error?: string;
+  onRetry?: () => void;
   disabled?: boolean;
   onReplay: (id: string) => Promise<{ ok: boolean; status: number; error?: string }>;
 }
@@ -28,7 +31,7 @@ function describe(e: CorpusEvent): string {
   return parts.join(" · ");
 }
 
-export function ReplayPicker({ corpus, loaded, disabled, onReplay }: ReplayPickerProps) {
+export function ReplayPicker({ corpus, loaded, error: loadError, onRetry, disabled, onReplay }: ReplayPickerProps) {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -77,6 +80,17 @@ export function ReplayPicker({ corpus, loaded, disabled, onReplay }: ReplayPicke
           <div className="max-h-[360px] overflow-y-auto py-1">
             {!loaded ? (
               <p className="px-4 py-3 text-body text-ink-3">Loading the corpus…</p>
+            ) : loadError && corpus.length === 0 ? (
+              <div className="flex items-center gap-3 px-4 py-3">
+                <p className="min-w-0 flex-1 text-body text-ink-2">
+                  Couldn’t load the recordings from the bridge <span className="font-mono text-ink-3">({loadError})</span>.
+                </p>
+                {onRetry && (
+                  <Button size="sm" onClick={onRetry}>
+                    Try again
+                  </Button>
+                )}
+              </div>
             ) : corpus.length === 0 ? (
               <p className="px-4 py-3 text-body text-ink-3">No recordings found. Build the corpus first (corpus/README).</p>
             ) : (

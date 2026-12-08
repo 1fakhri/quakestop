@@ -11,7 +11,8 @@
     "dev:fixture": "tsx dev/make-fixture.ts",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
-    "shots": "tsx e2e/screenshots.ts"
+    "shots": "tsx e2e/screenshots.ts",
+    "shots:states": "tsx e2e/states.ts"
   },
   "dependencies": {
     "@phosphor-icons/react": "^2.1.10",

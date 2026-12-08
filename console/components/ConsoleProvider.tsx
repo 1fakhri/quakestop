@@ -13,8 +13,9 @@ export interface ConsoleConfig {
 
 const Ctx = createContext<{ store: ConsoleStore; config: ConsoleConfig } | null>(null);
 
-export function ConsoleProvider({ config, children }: { config: ConsoleConfig; children: ReactNode }) {
-  const [store] = useState(() => new ConsoleStore({ bridgePort: config.bridgePort, consoleKey: config.consoleKey }));
+/** `store` is for tests (a pre-filled store); the console creates its own. */
+export function ConsoleProvider({ config, children, store: given }: { config: ConsoleConfig; children: ReactNode; store?: ConsoleStore }) {
+  const [store] = useState(() => given ?? new ConsoleStore({ bridgePort: config.bridgePort, consoleKey: config.consoleKey }));
   useEffect(() => {
     store.start();
     return () => store.dispose();

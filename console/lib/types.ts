@@ -82,6 +82,8 @@ export interface Budget {
   decide_to_cmd_us?: Record<string, number>;
   worst_us?: number;
   decide_to_cmd_us_worst?: number;
+  /** "Budget timing": false while provisional (from the decision on), true once final; absent = final */
+  final?: boolean;
 }
 
 export interface EventCommand {
@@ -157,8 +159,9 @@ export interface LiveEvent {
   phase: "running" | "ended";
   started_wall_ns?: string;
   triggers: { station: string; t_trigger: string }[];
-  decision?: { level: Level; mode: string; est_mmi?: number; t: string };
-  forecast?: { est_mmi?: number; model?: string; changed: boolean; t: string };
+  /** t: wall ns of the decision; undefined when the line carried no valid time */
+  decision?: { level: Level; mode: string; est_mmi?: number; t?: string };
+  forecast?: { est_mmi?: number; model?: string; changed: boolean; t?: string };
   budget?: Budget;
   /** asset id -> command / safe-state wall times (ns strings) */
   commands: Record<string, { t_cmd?: string; t_safe?: string; d2c_us?: number }>;

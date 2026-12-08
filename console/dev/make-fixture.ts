@@ -175,8 +175,15 @@ for (const a of ASSETS) {
 push(forecastS, { type: "forecast", event_id: "$EVENT", est_mmi: 7.1, model: "gbm-onnx v1", changed: false });
 const LINK_MS = 120; // synthetic: the recordings carry link_delay_ms = 0
 const worst = Math.max(...Object.values(D2C));
-const budget = { wave_s: Math.round((order[0].t - originS) * 1000) / 1000, link_ms: LINK_MS, vote_s: Math.round((decisionS - order[0].t) * 1000) / 1000, decide_to_cmd_us: D2C, worst_us: worst };
-push(END_S, { type: "budget", event_id: "$EVENT", ...budget });
+const physics = { wave_s: Math.round((order[0].t - originS) * 1000) / 1000, link_ms: LINK_MS, vote_s: Math.round((decisionS - order[0].t) * 1000) / 1000 };
+// protocol "Budget timing": provisional at the decision, updated as each command lands, final at replay end
+push(decisionS, { type: "budget", event_id: "$EVENT", final: false, ...physics, decide_to_cmd_us: {} });
+const landed: Record<string, number> = {};
+for (const a of [...ASSETS].sort((x, y) => tCmdS(x.id) - tCmdS(y.id))) {
+  landed[a.id] = D2C[a.id];
+  push(tCmdS(a.id), { type: "budget", event_id: "$EVENT", final: false, ...physics, decide_to_cmd_us: { ...landed }, worst_us: Math.max(...Object.values(landed)) });
+}
+push(END_S, { type: "budget", event_id: "$EVENT", final: true, ...physics, decide_to_cmd_us: D2C, worst_us: worst });
 push(END_S, { type: "$event" }); // the player builds the closed Event object here
 push(END_S, { type: "replay", phase: "end", event_id: "$EVENT", corpus_id: CORPUS_ID });
 

@@ -7,7 +7,7 @@ const root = fileURLToPath(new URL(".", import.meta.url));
 export default defineConfig({
   test: {
     projects: [
-      { test: { name: "bridge", environment: "node", include: ["bridge/**/*.test.ts"] } },
+      { test: { name: "bridge", environment: "node", include: ["bridge/**/*.test.ts", "test/**/*.test.ts"] } },
       {
         plugins: [react()],
         resolve: { alias: { "@": root } },

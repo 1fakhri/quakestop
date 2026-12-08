@@ -32,7 +32,9 @@ export interface ConsoleState {
   eventsLoaded: boolean;
   corpus: CorpusEvent[];
   corpusLoaded: boolean;
-  httpError?: string;
+  /** last history load failed (events/corpus); "loaded" is still true so nothing waits forever */
+  eventsError?: string;
+  corpusError?: string;
 }
 
 export const initialState: ConsoleState = {
@@ -56,21 +58,25 @@ export const initialState: ConsoleState = {
 export type Action =
   | { type: "msg"; msg: BridgeMsg; now: number }
   | { type: "bridge"; status: ConsoleState["bridge"]; retryAt?: number; now: number }
-  | { type: "events"; events: StoredEvent[] }
-  | { type: "corpus"; corpus: CorpusEvent[] }
-  | { type: "httpError"; error?: string }
+  | { type: "events"; events?: StoredEvent[]; error?: string }
+  | { type: "corpus"; corpus?: CorpusEvent[]; error?: string }
   | { type: "dismissBanner" };
 
 const str = (x: unknown): string | undefined => (typeof x === "string" ? x : typeof x === "number" ? String(x) : undefined);
 const num = (x: unknown): number | undefined => (typeof x === "number" && Number.isFinite(x) ? x : undefined);
+/** Wall-clock ns: a decimal string (or a safe non-negative integer); anything else is dropped so BigInt() can't throw. */
+export const ns = (x: unknown): string | undefined =>
+  typeof x === "string" ? (/^\d{1,20}$/.test(x) ? x : undefined) : typeof x === "number" && Number.isSafeInteger(x) && x >= 0 ? String(x) : undefined;
+const isObj = (x: unknown): x is Record<string, unknown> => typeof x === "object" && x !== null && !Array.isArray(x);
 
 function assetsFromHello(h: Hello, prev: Record<string, AssetView>, now: number) {
   const assets: Record<string, AssetView> = {};
-  for (const a of h.assets ?? []) {
+  const list = Array.isArray(h.assets) ? h.assets.filter((a) => isObj(a) && typeof a.id === "string") : [];
+  for (const a of list) {
     const p = prev[a.id];
     assets[a.id] = { ...(p ?? { state: "unknown", at: now }), id: a.id, kind: a.kind, station: a.station, name: a.name };
   }
-  return { assets, assetOrder: (h.assets ?? []).map((a) => a.id) };
+  return { assets, assetOrder: list.map((a) => a.id) };
 }
 
 function upsertEvent(list: StoredEvent[], ev: StoredEvent): StoredEvent[] {
@@ -80,8 +86,8 @@ function upsertEvent(list: StoredEvent[], ev: StoredEvent): StoredEvent[] {
   return out;
 }
 
-function newLive(eventId: string | undefined, corpusId: string | undefined, t: string): LiveEvent {
-  return { event_id: eventId, corpus_id: corpusId, phase: "running", started_wall_ns: t, triggers: [], commands: {} };
+function newLive(eventId: string | undefined, corpusId: string | undefined, t: unknown): LiveEvent {
+  return { event_id: eventId, corpus_id: corpusId, phase: "running", started_wall_ns: ns(t), triggers: [], commands: {} };
 }
 
 function applyLine(s: ConsoleState, l: WireLine, now: number): ConsoleState {
@@ -105,25 +111,26 @@ function applyLine(s: ConsoleState, l: WireLine, now: number): ConsoleState {
         bannerDismissed = false;
       }
       const station = str(l.station) ?? "?";
-      const t_trigger = str(l.t_trigger) ?? l.t;
+      const t_trigger = ns(l.t_trigger) ?? ns(l.t);
+      if (t_trigger === undefined) return { ...s, live, bannerDismissed };
       if (live.triggers.some((x) => x.station === station)) return { ...s, live };
       return { ...s, bannerDismissed, live: { ...live, event_id: live.event_id ?? eid, triggers: [...live.triggers, { station, t_trigger }] } };
     }
     case "decision": {
       const live = s.live && sameEvent(s.live) ? s.live : newLive(eid, undefined, l.t);
       const level = (num(l.level) ?? 0) as 0 | 1 | 2;
-      return { ...s, live: { ...live, event_id: live.event_id ?? eid, decision: { level, mode: str(l.mode) ?? "vote", est_mmi: num(l.est_mmi), t: str(l.t_decision) ?? l.t } } };
+      return { ...s, live: { ...live, event_id: live.event_id ?? eid, decision: { level, mode: str(l.mode) ?? "vote", est_mmi: num(l.est_mmi), t: ns(l.t_decision) ?? ns(l.t) } } };
     }
     case "forecast": {
       if (!s.live || !sameEvent(s.live)) return s;
-      return { ...s, live: { ...s.live, forecast: { est_mmi: num(l.est_mmi), model: str(l.model), changed: l.changed === true, t: l.t } } };
+      return { ...s, live: { ...s.live, forecast: { est_mmi: num(l.est_mmi), model: str(l.model), changed: l.changed === true, t: ns(l.t) } } };
     }
     case "asset": {
       const id = str(l.asset);
       if (!id) return s;
       const prev = s.assets[id];
-      const t_cmd = str(l.t_cmd) ?? prev?.t_cmd;
-      const t_safe = str(l.t_safe) ?? prev?.t_safe;
+      const t_cmd = ns(l.t_cmd) ?? prev?.t_cmd;
+      const t_safe = ns(l.t_safe) ?? prev?.t_safe;
       const next: AssetView = {
         ...(prev ?? { id, kind: "train", state: "unknown", at: now }),
         state: str(l.state) ?? prev?.state ?? "unknown",
@@ -144,16 +151,17 @@ function applyLine(s: ConsoleState, l: WireLine, now: number): ConsoleState {
       return { ...s, assets, assetOrder, live };
     }
     case "budget": {
+      // "Budget timing": provisional lines (final:false) from the decision on, then final:true; upsert by event_id,
+      // and a final budget is never replaced by a late provisional one.
       if (!s.live || !sameEvent(s.live)) return s;
-      const b = l as unknown as Record<string, unknown>;
-      const wave_s = num(b.wave_s), link_ms = num(b.link_ms), vote_s = num(b.vote_s);
+      if (s.live.budget?.final === true && l.final === false) return s;
+      const wave_s = num(l.wave_s), link_ms = num(l.link_ms), vote_s = num(l.vote_s);
       if (wave_s === undefined || link_ms === undefined || vote_s === undefined) return s;
+      const per: Record<string, number> = {};
+      if (isObj(l.decide_to_cmd_us)) for (const [k, v] of Object.entries(l.decide_to_cmd_us)) if (num(v) !== undefined) per[k] = v as number;
       return {
         ...s,
-        live: {
-          ...s.live,
-          budget: { wave_s, link_ms, vote_s, worst_us: num(b.worst_us), decide_to_cmd_us: (b.decide_to_cmd_us as Record<string, number>) ?? undefined },
-        },
+        live: { ...s.live, budget: { wave_s, link_ms, vote_s, worst_us: num(l.worst_us), decide_to_cmd_us: per, final: l.final !== false } },
       };
     }
     case "process": {
@@ -179,11 +187,11 @@ export function reduce(s: ConsoleState, a: Action): ConsoleState {
       return { ...s, bridge: a.status, bridgeRetryAt: a.retryAt, staleSince: lost ? (s.staleSince ?? a.now) : s.staleSince };
     }
     case "events":
-      return { ...s, events: [...a.events].sort((x, y) => Number(y.started_at ?? 0) - Number(x.started_at ?? 0)), eventsLoaded: true };
+      if (a.error !== undefined || !a.events) return { ...s, eventsLoaded: true, eventsError: a.error ?? "no data" };
+      return { ...s, events: [...a.events].sort((x, y) => Number(y.started_at ?? 0) - Number(x.started_at ?? 0)), eventsLoaded: true, eventsError: undefined };
     case "corpus":
-      return { ...s, corpus: a.corpus, corpusLoaded: true };
-    case "httpError":
-      return { ...s, httpError: a.error };
+      if (a.error !== undefined || !a.corpus) return { ...s, corpusLoaded: true, corpusError: a.error ?? "no data" };
+      return { ...s, corpus: a.corpus, corpusLoaded: true, corpusError: undefined };
     case "dismissBanner":
       return { ...s, bannerDismissed: true };
     case "msg":
@@ -200,16 +208,19 @@ export function reduce(s: ConsoleState, a: Action): ConsoleState {
     }
     case "state": {
       let next = s;
-      if (msg.hello && msg.hello.boot_id !== s.hello?.boot_id) {
-        next = { ...next, hello: msg.hello, ...assetsFromHello(msg.hello, s.assets, now) };
-      } else if (msg.hello) next = { ...next, hello: msg.hello };
-      if (msg.state) {
+      const hello = isObj(msg.hello) ? msg.hello : undefined;
+      if (hello && hello.boot_id !== s.hello?.boot_id) {
+        next = { ...next, hello, ...assetsFromHello(hello, s.assets, now) };
+      } else if (hello) next = { ...next, hello };
+      if (isObj(msg.state)) {
         const assets = { ...next.assets };
-        for (const a of msg.state.assets ?? []) {
+        const list = Array.isArray(msg.state.assets) ? msg.state.assets : [];
+        for (const a of list) {
+          if (!isObj(a) || typeof a.id !== "string") continue;
           const p = assets[a.id];
           assets[a.id] = {
             ...(p ?? { id: a.id, kind: "train", at: now }),
-            state: a.state,
+            state: typeof a.state === "string" ? a.state : "unknown",
             speed_kmh: num(a.speed_kmh) ?? (a.speed_kmh === undefined ? p?.speed_kmh : undefined),
             floor: num(a.floor) ?? p?.floor,
             pos_km: num(a.pos_km) ?? p?.pos_km,
@@ -268,10 +279,14 @@ export class WaveBuffers {
     this.tracks.clear();
     this.emit();
   }
-  push(chunks: WaveChunk[]) {
-    for (const c of chunks) {
+  push(chunks: unknown) {
+    if (!Array.isArray(chunks)) return;
+    let changed = false;
+    for (const c of chunks as WaveChunk[]) {
+      if (!isObj(c) || typeof c.station !== "string" || !Array.isArray(c.z) || typeof c.rate_hz !== "number" || !(c.rate_hz > 0) || ns(c.t0) === undefined) continue;
       const t0 = nsToMs(c.t0);
-      if (t0 === undefined || !(c.rate_hz > 0)) continue;
+      if (t0 === undefined) continue;
+      changed = true;
       let tr = this.tracks.get(c.station);
       const dtMs = 1000 / c.rate_hz;
       // a jump of more than 1 s (new replay, long gap) starts the track afresh
@@ -283,19 +298,19 @@ export class WaveBuffers {
         this.tracks.set(c.station, tr);
       }
       for (const v of c.z) {
-        tr.z[tr.head] = v === null ? Number.NaN : v;
+        tr.z[tr.head] = typeof v === "number" ? v : Number.NaN;
         tr.head = (tr.head + 1) % WAVE_CAP;
         tr.n = Math.min(WAVE_CAP, tr.n + 1);
       }
       tr.endMs = t0 + c.z.length * dtMs;
-      if (c.ratio !== null && Number.isFinite(c.ratio)) {
+      if (typeof c.ratio === "number" && Number.isFinite(c.ratio)) {
         tr.ratioT[tr.rhead] = tr.endMs;
         tr.ratioV[tr.rhead] = c.ratio;
         tr.rhead = (tr.rhead + 1) % RATIO_CAP;
         tr.rn = Math.min(RATIO_CAP, tr.rn + 1);
       }
     }
-    if (chunks.length) this.emit();
+    if (changed) this.emit();
   }
 }
 
@@ -363,15 +378,38 @@ export class ConsoleStore {
     this.ws = undefined;
   }
 
-  /** "Check again": reconnect now instead of waiting for the backoff. */
+  /** "Check again": reconnect now instead of waiting for the backoff; reload history if the socket is up. */
   retryNow() {
     clearTimeout(this.timer);
     this.attempt = 0;
     if (this.ws && this.ws.readyState <= 1) {
-      void this.loadHistory();
+      this.retryHistory();
       return;
     }
     this.open();
+  }
+
+  /** Retry the HTTP history (events + corpus) after a failed load. */
+  retryHistory() {
+    void this.loadHistory();
+  }
+
+  /** One WS frame. Anything that is not a well-formed message object is dropped. */
+  handleMessage(raw: string) {
+    let msg: unknown;
+    try {
+      msg = JSON.parse(raw);
+    } catch {
+      return;
+    }
+    if (!isObj(msg) || typeof msg.kind !== "string") return;
+    if (msg.kind === "wave") {
+      this.waves.push(msg.waves);
+      return;
+    }
+    if (msg.kind === "line" && (!isObj(msg.line) || typeof msg.line.type !== "string")) return;
+    if ((msg.kind === "event" && !isObj(msg.event)) || (msg.kind === "state" && msg.state !== undefined && msg.state !== null && !isObj(msg.state))) return;
+    this.dispatch({ type: "msg", msg: msg as unknown as BridgeMsg, now: Date.now() });
   }
 
   private open() {
@@ -390,16 +428,7 @@ export class ConsoleStore {
       this.dispatch({ type: "bridge", status: "open", now: Date.now() });
       void this.loadHistory();
     };
-    ws.onmessage = (e) => {
-      let msg: BridgeMsg;
-      try {
-        msg = JSON.parse(String(e.data));
-      } catch {
-        return;
-      }
-      if (msg.kind === "wave") this.waves.push(msg.waves ?? []);
-      else this.dispatch({ type: "msg", msg, now: Date.now() });
-    };
+    ws.onmessage = (e) => this.handleMessage(String(e.data));
     ws.onclose = () => {
       if (this.ws !== ws) return;
       this.ws = undefined;
@@ -415,18 +444,21 @@ export class ConsoleStore {
     this.timer = setTimeout(() => this.open(), delay);
   }
 
+  /** GET events + corpus. Each settles to data or an error; neither leaves a screen loading forever. */
   async loadHistory() {
-    try {
-      const [ev, corpus] = await Promise.all([
-        fetch(`${this.base}/api/events?limit=200`, { cache: "no-store" }).then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`)))),
-        fetch(`${this.base}/api/corpus`, { cache: "no-store" }).then((r) => (r.ok ? r.json() : [])),
-      ]);
-      this.dispatch({ type: "events", events: Array.isArray(ev) ? ev : [] });
-      this.dispatch({ type: "corpus", corpus: Array.isArray(corpus) ? corpus : [] });
-      this.dispatch({ type: "httpError", error: undefined });
-    } catch (e) {
-      this.dispatch({ type: "httpError", error: (e as Error).message });
-    }
+    const get = async (path: string): Promise<unknown[]> => {
+      const r = await fetch(`${this.base}${path}`, { cache: "no-store" });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      const body = await r.json();
+      if (!Array.isArray(body)) throw new Error("unexpected response");
+      return body;
+    };
+    const why = (e: unknown) => (e instanceof TypeError ? "bridge unreachable" : e instanceof Error ? e.message : "failed");
+    const [ev, corpus] = await Promise.allSettled([get("/api/events?limit=200"), get("/api/corpus")]);
+    if (ev.status === "fulfilled") this.dispatch({ type: "events", events: (ev.value as StoredEvent[]).filter((e) => isObj(e) && typeof e.id === "string") });
+    else this.dispatch({ type: "events", error: why(ev.reason) });
+    if (corpus.status === "fulfilled") this.dispatch({ type: "corpus", corpus: (corpus.value as CorpusEvent[]).filter((e) => isObj(e) && typeof e.id === "string") });
+    else this.dispatch({ type: "corpus", error: why(corpus.reason) });
   }
 
   /** POST /api/commands with the console key. Never throws. */

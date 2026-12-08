@@ -94,7 +94,8 @@ function closedEvent(p: Play): Record<string, unknown> {
   const dec = c.find((l) => l.type === "decision");
   const cmds = new Map<string, { asset_id: string; t_cmd?: string; t_safe?: string }>();
   for (const l of c.filter((x) => x.type === "asset")) cmds.set(l.asset, { asset_id: l.asset, t_cmd: l.t_cmd, t_safe: l.t_safe ?? cmds.get(l.asset)?.t_safe });
-  const b = c.find((l) => l.type === "budget");
+  // the closed event carries the final budget (provisional ones precede it)
+  const b = [...c].reverse().find((l) => l.type === "budget" && l.final !== false);
   return {
     id: p.eventId,
     source: "replay",

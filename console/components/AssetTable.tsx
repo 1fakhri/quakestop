@@ -2,7 +2,7 @@
 // Command log: every asset, in the order QNX commanded it, with its state, command time,
 // decision -> command latency (our software) and safe-state confirmation time.
 import type { AssetView, LiveEvent } from "@/lib/types";
-import { fmtRel, fmtUs } from "@/lib/format";
+import { fmtRel, fmtUs, nsCmp } from "@/lib/format";
 import { KIND_LABEL, assetLabel, assetStatus } from "@/lib/status";
 import { StatusIcon, STATUS_TINT } from "./Status";
 import { relS } from "./DecisionBanner";
@@ -32,7 +32,7 @@ function rowsOf(assets: AssetView[], live: LiveEvent | null): Row[] {
   });
   const kindRank = { train: 0, doors: 1, elevator: 2, escalator: 3 } as const;
   return rows.sort((x, y) => {
-    if (x.tCmd && y.tCmd) return BigInt(x.tCmd) < BigInt(y.tCmd) ? -1 : BigInt(x.tCmd) > BigInt(y.tCmd) ? 1 : 0;
+    if (x.tCmd && y.tCmd) return nsCmp(x.tCmd, y.tCmd);
     if (x.tCmd) return -1;
     if (y.tCmd) return 1;
     return kindRank[x.a.kind] - kindRank[y.a.kind] || x.a.id.localeCompare(y.a.id);

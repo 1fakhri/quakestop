@@ -64,7 +64,7 @@ export function LineScreen() {
             Stop replay
           </Button>
         )}
-        <ReplayPicker corpus={s.corpus} loaded={s.corpusLoaded} disabled={phase !== "live" || replaying} onReplay={onReplay} />
+        <ReplayPicker corpus={s.corpus} loaded={s.corpusLoaded} error={s.corpusError} onRetry={() => store.retryHistory()} disabled={phase !== "live" || replaying} onReplay={onReplay} />
       </div>
     </div>
   );

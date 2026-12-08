@@ -4,6 +4,9 @@
 @theme {
   --color-*: initial;
   --color-transparent: transparent;
+  /* white is used only as a low-alpha tint (hover, skeleton, selected row) and for the primary button hover.
+     The palette is cleared above, so every colour a class names must be defined here (test/css-utilities.test.ts). */
+  --color-white: #ffffff;
   --color-page: #0c0d0f;
   --color-panel: #15171a;
   --color-raised: #1c1f23;

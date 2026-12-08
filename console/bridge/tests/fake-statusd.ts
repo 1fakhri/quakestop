@@ -9,6 +9,8 @@ export interface Script {
   delayMs?: number;
   /** reversed: `replay end` before `budget`; nobudget: budget never sent */
   order?: "reversed" | "nobudget";
+  /** emit a provisional budget (`final:false`, no commands yet) right after the decision */
+  provisional?: boolean;
   wave_s?: number;
   vote_s?: number;
   link_ms?: number;
@@ -111,9 +113,11 @@ export async function startFake(opts: FakeOptions): Promise<FakeStatusd> {
             broadcast("replay", { phase: "start", event_id: eid, corpus_id: cid });
             if (sc.level >= 1) broadcast("decision", { event_id: eid, level: 1, mode: "vote", est_mmi: 3.5 });
             if (sc.level === 2) broadcast("decision", { event_id: eid, level: 2, mode: "vote", est_mmi: 5 });
+            if (sc.provisional) broadcast("budget", { event_id: eid, final: false, wave_s: sc.wave_s ?? 10, link_ms: sc.link_ms ?? 100, vote_s: sc.vote_s ?? 2, decide_to_cmd_us: {} });
             if (sc.hang) return;
             const sendBudget = () => broadcast("budget", {
               event_id: eid,
+              final: true,
               wave_s: sc.wave_s ?? 10,
               link_ms: sc.link_ms ?? 100,
               vote_s: sc.vote_s ?? 2,

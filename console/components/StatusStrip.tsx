@@ -89,7 +89,7 @@ export function StatusStrip({ system, systemLabel, mode, target, eventClock, eve
           title="The connected target is the dev fixture player (console/dev/fake-target.ts), replaying a recorded file. Decisions shown are not made by QNX."
         >
           <FlaskIcon size={14} weight={iconWeight(14)} className="text-ink-2" aria-hidden />
-          <span className="sm:hidden">Dev fixture</span>
+          <span className="sm:hidden">Fixture · not QNX</span>
           <span className="hidden sm:inline">Dev fixture · not from QNX</span>
         </span>
       )}
