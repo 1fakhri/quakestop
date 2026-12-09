@@ -23,6 +23,9 @@ def main(argv=None):
     t.add_argument("--max-events", type=int, default=150)
     f = sub.add_parser("filter-train", help="drop duplicate / validation-overlapping events from sets/train.json")
     f.add_argument("--sets-dir", default="sets")
+    ec = sub.add_parser("event-conf", help="(re)write <out>/<event_id>/event.conf from <out>/manifest.json")
+    ec.add_argument("--out", default="out/")
+    ec.add_argument("--set", default=None, help="the set file the manifest was built from (link_delay_ms)")
     a = ap.parse_args(argv)
     if a.cmd == "build":
         out = Path(a.out)
@@ -30,6 +33,9 @@ def main(argv=None):
         c = Counter(e["class"] for e in m["events"])
         stops = sum(1 for e in m["events"] if e["class"].startswith("local") and e["expected"] == "stop")
         print(f"events {len(m['events'])} {dict(c)}; local expected stop: {stops}; dropped {len(m['dropped'])}")
+    elif a.cmd == "event-conf":
+        from .event_conf import write_event_confs
+        print(f"event.conf written for {write_event_confs(Path(a.out), a.set)} event(s) in {a.out}")
     elif a.cmd == "filter-train":
         from .select_train import filter_train_set
         filter_train_set(Path(a.sets_dir))

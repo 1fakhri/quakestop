@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Copy the QNX build, a corpus subset, the forecaster model and the on-target tests to the QSTI:
 #   /data/quakestop/bin/          every binary in target/build/qnx/ (run build-target.sh qnx first)
-#   /data/quakestop/corpus/<id>/  the .qsr files of each chosen event
+#   /data/quakestop/corpus/<id>/  the .qsr files + event.conf (statusd's metadata) of each chosen event
+#   /data/quakestop/qs.env        QS_TOKEN only, from app/.env (mode 600, never printed)
 #   /data/quakestop/model/        model/out/forecaster.onnx + model/forecaster.meta.json (if built)
 #   /data/quakestop/tests/        target/tests/target_smoke.sh
 #   /data/quakestop/line.conf, policy.conf   target/conf/ (the demo line and the asset policy)
@@ -64,7 +65,12 @@ scp -q $SCP_OPTS "${BINS[@]}" "$HOST:$DEST/bin/"
 for d in "${EVDIRS[@]}"; do
   # shellcheck disable=SC2086
   scp -q $SCP_OPTS "$d"/*.qsr "$HOST:$DEST/corpus/$(basename "$d")/"
-  echo "  corpus $(basename "$d"): $(ls "$d"/*.qsr | wc -l) station(s)"
+  if [ -f "$d/event.conf" ]; then
+    # shellcheck disable=SC2086
+    scp -q $SCP_OPTS "$d/event.conf" "$HOST:$DEST/corpus/$(basename "$d")/"
+    ec="event.conf"
+  else ec="NO event.conf (run: qs-corpus event-conf; budget wave_s/warning_s will be null)"; fi
+  echo "  corpus $(basename "$d"): $(ls "$d"/*.qsr | wc -l) station(s), $ec"
 done
 MODEL=()
 [ -f "$HERE/model/out/forecaster.onnx" ] && MODEL+=("$HERE/model/out/forecaster.onnx")
@@ -78,5 +84,12 @@ fi
 scp -q $SCP_OPTS "$HERE/target/tests/target_smoke.sh" "$HOST:$DEST/tests/"
 # shellcheck disable=SC2086
 scp -q $SCP_OPTS "$HERE/target/conf/line.conf" "$HERE/target/conf/policy.conf" "$HOST:$DEST/"
+# statusd's token: only the QS_TOKEN line of app/.env, piped (never on a command line or in the output)
+if [ -f "$HERE/.env" ] && grep -q '^QS_TOKEN=' "$HERE/.env"; then
+  grep '^QS_TOKEN=' "$HERE/.env" | head -1 | ssh "$HOST" "umask 077; cat > $DEST/qs.env.tmp && mv $DEST/qs.env.tmp $DEST/qs.env"
+  echo "  qs.env: QS_TOKEN installed (mode 600)"
+else
+  echo "  qs.env: app/.env has no QS_TOKEN: statusd will refuse to start" >&2
+fi
 ssh "$HOST" "chmod 755 $DEST/bin/* $DEST/tests/*.sh"
 echo "done. On the target: sh $DEST/tests/target_smoke.sh"

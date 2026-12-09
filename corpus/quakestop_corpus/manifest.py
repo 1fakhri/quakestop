@@ -8,6 +8,7 @@ from obspy import UTCDateTime
 from obspy.geodetics import gps2dist_azimuth
 
 from . import convert, label
+from .event_conf import write_event_conf
 from .fetch import FetchError
 
 LICENCES = {
@@ -200,6 +201,7 @@ def build_set(set_path, fetcher, out_dir, log=print):
     for e in spec["events"]:
         try:
             events.append(build_event(e, fetcher, out_dir, retrieved))
+            write_event_conf(out_dir, events[-1], int(e.get("link_delay_ms", 0)))   # statusd's metadata
             log(f"ok   {e['event_id']} -> {events[-1]['expected']} mmi {events[-1]['site_mmi']}")
         except (NoData, FetchError) as ex:
             dropped.append({"event_id": e["event_id"], "reason": str(ex)})

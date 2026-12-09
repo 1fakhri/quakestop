@@ -12,8 +12,11 @@
 #                    scripts/deploy-target.sh hero-ridgecrest-38457511 hero-napa-72282711 tele-usc000nzvd)
 #   QS_LINE          section 3 line.conf            (default $QS/line.conf, deployed from target/conf)
 #   QS_KILL_ASSET    section 3 asset killed + restarted mid-event (default: the last train in line.conf)
+#   QS_SERVICE_UID   section 4 statusd / detector / asset service uid (default 1002)
+#   QS_STATUSD_PORT  section 4 TCP port            (default 5544; needs nc on the target)
 # Sections 1, 2 and 3 attach qs/statusd (and section 1 qs/detector, section 2 qs/forecaster and
-# qs/asset/probe) themselves as listeners, so run them with the QuakeStop processes stopped.
+# qs/asset/probe) themselves as listeners, and section 4 starts its own statusd, so run them with
+# the QuakeStop processes stopped.
 # Exit status: number of failed checks (0 = all passed). Background processes are killed on
 # every exit path (trap).
 
@@ -612,12 +615,132 @@ section3() {
     grep -E 'detector: (decision|heartbeat|exit)' "$TMP/s3.det" | sed 's/^/       /'
 }
 
-SECTIONS=${*:-1 2 3}
+# --------------------------------------------------------------------------------------------
+# Section 4: statusd over TCP (netcat on 127.0.0.1:$QS_STATUSD_PORT)
+#   - refuses to start with the .env.example token; starts with a random 40-char one as uid $SUID
+#   - unauthenticated / wrong-token commands get E_AUTH and the connection is closed
+#   - with 4 authenticated clients connected, a 5th gets E_BUSY and is closed
+#   - settings over TCP: reply ok, settings.conf rewritten, `settings` line with settings_rev 1
+#     after the detector's QS_DN_SETTINGS
+#   - replay over TCP: forwarded to qs/supervisor (absent before Task 7: E_BUSY "no supervisor",
+#     then the replayer is started by hand); the stream carries decision level 2, one asset
+#     line with t_cmd per asset, a final budget, the event and replay end in that order
+#   - qsctl reset as root: ok
+# --------------------------------------------------------------------------------------------
+section4() {
+    WUID=${QS_WRITER_UID:-1001}
+    SUID=${QS_SERVICE_UID:-1002}
+    PORT=${QS_STATUSD_PORT:-5544}
+    EV=${QS_STOP_EVENT:-hero-ridgecrest-38457511}
+    LINE=${QS_LINE:-$QS/line.conf}
+    echo "== section 4: statusd over TCP (port $PORT, service uid $SUID, replay $EV) =="
+    command -v nc >/dev/null 2>&1 || { bad "nc (netcat) not on the target"; return; }
+    for b in statusd qsctl detector asset_ctl station_rm replayer; do
+        [ -x "$BIN/$b" ] || { bad "$BIN/$b missing"; return; }
+    done
+    [ -f "$CORPUS/$EV/event.conf" ] || echo "  note: $CORPUS/$EV/event.conf missing (budget wave_s/warning_s null)"
+    S4=$TMP/s4; mkdir -p "$S4"; chown "$SUID" "$S4"
+    ASSETS=$(sed -n 's/^asset=\([^,]*\),.*/\1/p' "$LINE")
+    NAS=$(echo $ASSETS | wc -w)
+    ALIST=$(echo $ASSETS | tr ' ' ',')
+    CONF=$S4/settings.conf
+    write_conf "$CONF"; chown "$SUID" "$CONF"
+    STS=$(event_stations "$CORPUS/$EV") || { bad "cannot read $CORPUS/$EV"; return; }
+
+    # ---- token rules
+    echo "QS_TOKEN=replace-with-at-least-32-random-characters" >"$S4/example.env"
+    if "$BIN/statusd" -e "$S4/example.env" -l "$LINE" -c "$CONF" -P "$PORT" >"$S4/ex.log" 2>&1; then
+        bad "statusd started with the .env.example token"
+    else grep -q "refusing to start" "$S4/ex.log" && ok "statusd refuses the .env.example token" || bad "no refusal message"; fi
+    TOKEN=$(od -An -tx1 -N20 /dev/urandom | tr -d ' \n')
+    ( umask 077; echo "QS_TOKEN=$TOKEN" >"$S4/qs.env" )
+    AUTH="{\"auth\":\"$TOKEN\"}"
+
+    "$BIN/station_rm" -u "$WUID" $STS >"$S4/rm.log" 2>&1 & rm_pid=$!; bg $rm_pid
+    for id in $STS; do wait_dev "/dev/qs/station/$id" || { bad "station_rm did not attach $id"; return; }; done
+    for a in $ASSETS; do
+        "$BIN/asset_ctl" --id "$a" --line "$LINE" --fresh -u "$SUID" >"$S4/$a.log" 2>&1 & bg $!
+    done
+    "$BIN/statusd" -u "$SUID" -e "$S4/qs.env" -l "$LINE" -c "$CONF" -C "$CORPUS" -P "$PORT" -v >"$S4/sd.log" 2>&1 & SD=$!; bg $SD
+    wait_dev /dev/name/local/qs/statusd || { bad "statusd did not attach qs/statusd"; sed 's/^/       /' "$S4/sd.log"; return; }
+    "$BIN/detector" -c "$CONF" -a "$ALIST" -u "$SUID" $STS >"$S4/det.log" 2>&1 & DET=$!; bg $DET
+    sleep 3
+    grep -q "statusd: start .*sched=FIFO uid=$SUID" "$S4/sd.log" && ok "statusd up (FIFO, uid $SUID)" \
+        || { bad "statusd not up as uid $SUID"; sed 's/^/       /' "$S4/sd.log"; }
+    grep -q "$TOKEN" "$S4/sd.log" && bad "statusd logged the token" || ok "token not in statusd's log"
+
+    # ---- auth
+    { echo '{"cmd":"stop","args":[]}'; sleep 2; } | nc 127.0.0.1 "$PORT" >"$S4/unauth" 2>&1
+    grep -q '"error":"E_AUTH"' "$S4/unauth" && ! grep -q '"type":"hello"' "$S4/unauth" \
+        && ok "unauthenticated command: E_AUTH, nothing else sent" || { bad "unauthenticated command not refused"; cat "$S4/unauth"; }
+    { echo '{"auth":"0000000000000000000000000000000000000000"}'; echo '{"cmd":"stop","args":[]}'; sleep 2; } \
+        | nc 127.0.0.1 "$PORT" >"$S4/wrong" 2>&1
+    [ "$(grep -c '"type":"reply"' "$S4/wrong")" = 1 ] && grep -q E_AUTH "$S4/wrong" \
+        && ok "wrong token: one E_AUTH reply, closed" || { bad "wrong token not refused"; cat "$S4/wrong"; }
+    { sleep 7; } | nc 127.0.0.1 "$PORT" >"$S4/slow" 2>&1    # never authenticates: closed at ~5 s
+    grep -q 'auth timeout' "$S4/slow" && ok "no auth within 5 s: closed" || bad "auth deadline not enforced"
+
+    # ---- 4 clients + a 5th
+    for i in 1 2 3 4; do { echo "$AUTH"; sleep 6; } | nc 127.0.0.1 "$PORT" >"$S4/c$i" 2>&1 & bg $!; done
+    sleep 2
+    { echo "$AUTH"; sleep 2; } | nc 127.0.0.1 "$PORT" >"$S4/c5" 2>&1
+    grep -q '"error":"E_BUSY"' "$S4/c5" && ! grep -q '"type":"hello"' "$S4/c5" \
+        && ok "5th client: E_BUSY, closed" || { bad "5th client not refused"; cat "$S4/c5"; }
+    grep -q '"type":"hello"' "$S4/c1" && grep -q '"type":"settings"' "$S4/c1" \
+        && ok "authenticated client: reply ok, hello, settings" || { bad "no hello after auth"; head -3 "$S4/c1"; }
+    sleep 5
+
+    # ---- settings over TCP
+    { echo "$AUTH"; echo '{"cmd":"settings","args":[{"trigger_ratio":5.5}],"req":"s1"}'; sleep 3; } \
+        | nc 127.0.0.1 "$PORT" >"$S4/set" 2>&1
+    grep -q '"ok":true,"req":"s1"' "$S4/set" && grep -q '"type":"settings".*"trigger_ratio":5.5.*"settings_rev":1' "$S4/set" \
+        && grep -q '^trig_ratio=5.5' "$CONF" && ok "settings: ok, settings.conf rewritten, settings line rev 1" \
+        || { bad "settings over TCP"; grep -E 'reply|settings' "$S4/set" | head -4; }
+    { echo "$AUTH"; echo '{"cmd":"settings","args":[{"vote_k":99}],"req":"s2"}'; echo '{"cmd":"validate","args":["validation"],"req":"v1"}'; sleep 2; } \
+        | nc 127.0.0.1 "$PORT" >"$S4/set2" 2>&1
+    grep -q '"error":"E_ARG","req":"s2"' "$S4/set2" && grep -q '"error":"E_CMD","req":"v1"' "$S4/set2" \
+        && ok "out-of-range settings E_ARG; validate E_CMD (the bridge's)" || { bad "bad settings / validate not refused"; grep reply "$S4/set2"; }
+
+    # ---- replay over TCP
+    { echo "$AUTH"; echo "{\"cmd\":\"replay\",\"args\":[\"$EV\"],\"req\":\"r1\"}"; sleep 50; } \
+        | nc 127.0.0.1 "$PORT" >"$S4/replay" 2>&1 & RC=$!; bg $RC
+    sleep 2
+    if grep -q '"ok":true,"req":"r1"' "$S4/replay"; then ok "replay forwarded to qs/supervisor: ok"
+    elif grep -q '"error":"E_BUSY","detail":"no supervisor' "$S4/replay"; then
+        ok "replay forwarded: no qs/supervisor yet -> E_BUSY \"no supervisor\"; starting the replayer by hand"
+        "$BIN/replayer" -e "$EV" -c "$CORPUS" --duration 40 --uid "$WUID" >"$S4/replayer.log" 2>&1 & bg $!
+    else bad "replay over TCP: unexpected reply"; grep reply "$S4/replay"; fi
+    n=0
+    while ! grep -q '"type":"replay","seq":[0-9]*,"t":"[0-9]*","phase":"end"' "$S4/replay" && [ $n -lt 55 ]; do sleep 1; n=$((n + 1)); done
+    grep -q '"type":"decision".*"level":2' "$S4/replay" && ok "stream: decision level 2" || bad "stream: no level-2 decision"
+    nas=0
+    for a in $ASSETS; do grep -q "\"type\":\"asset\".*\"asset\":\"$a\",\"t_cmd\"" "$S4/replay" && nas=$((nas + 1)); done
+    [ $nas = "$NAS" ] && ok "stream: asset line with t_cmd for all $NAS assets" || bad "stream: t_cmd for $nas of $NAS assets"
+    ORDER=$(grep -o '"type":"\(budget\|event\|replay\)","seq":[0-9]*,"t":"[0-9]*",\("event_id":"[^"]*","final":true\|"id"\|"phase":"end"\)' "$S4/replay" \
+        | sed 's/"type":"\([a-z]*\)".*/\1/' | tail -3 | tr '\n' ' ')
+    [ "$ORDER" = "budget event replay " ] && ok "stream: final budget -> event -> replay end" || bad "stream order: '$ORDER'"
+    grep '"type":"budget".*"final":true' "$S4/replay" | tail -1 | sed 's/^/       /'
+    kill $RC 2>/dev/null
+
+    # ---- qsctl
+    "$BIN/qsctl" reset >"$S4/qsctl" 2>&1 && grep -q '^ok' "$S4/qsctl" && ok "qsctl reset (root): $(cat "$S4/qsctl")" \
+        || { bad "qsctl reset"; cat "$S4/qsctl"; }
+    "$BIN/qsctl" replay "../etc" >"$S4/qsctl2" 2>&1; [ $? = 2 ] && grep -q E_ARG "$S4/qsctl2" \
+        && ok "qsctl rejects a bad id locally (E_ARG)" || { bad "qsctl bad id"; cat "$S4/qsctl2"; }
+
+    kill -TERM $SD 2>/dev/null; wait $SD 2>/dev/null
+    grep -E 'statusd: (exit|client .* (closed|refused|failed))' "$S4/sd.log" | tail -8 | sed 's/^/       /'
+    kill -TERM $DET 2>/dev/null; wait $DET 2>/dev/null
+    kill $rm_pid 2>/dev/null; wait $rm_pid 2>/dev/null
+}
+
+SECTIONS=${*:-1 2 3 4}
 for s in $SECTIONS; do
     case $s in
         1) section1 ;;
         2) section2 ;;
         3) section3 ;;
+        4) section4 ;;
         *) echo "unknown section $s" ; FAIL=$((FAIL + 1)) ;;
     esac
 done

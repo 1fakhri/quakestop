@@ -9,7 +9,7 @@ Every line has `"type"`, `"seq"` (u64, increases by 1 per line per statusd proce
 
 | type | when | fields |
 |---|---|---|
-| `hello` | first line on connect | `version:1`, `boot_id` (string, new per statusd start), `mode:"dense"\|"sparse"`, `stations:[{id,net,sta,lat,lon}]`, `assets:[{id,kind:"train"\|"elevator"\|"escalator"\|"doors",station?}]`, `settings` (the active settings object, same schema as the `settings` command) |
+| `hello` | first line after a successful auth (right after the auth `reply`) | `version:1`, `boot_id` (string, new per statusd start), `mode:"dense"\|"sparse"`, `stations:[{id,net,sta,lat?,lon?}]` (statusd has no coordinates on the target: it omits lat/lon), `assets:[{id,kind:"train"\|"elevator"\|"escalator"\|"doors",station?}]`, `settings` (the active settings object, same schema as the `settings` command) |
 | `state` | 10 Hz while connected | `level:0\|1\|2`, `detecting:bool`, `event_id?`, `stations:[{id,flags,ratio}]`, `assets:[{id,state,speed_kmh?,floor?}]`, `settings_rev` (u32, increments on each accepted `settings` command; a client re-reads `settings` from the next `hello`-equivalent `settings` line) |
 | `trigger` | a station's STA/LTA trigger | `event_id`, `station`, `t_trigger` |
 | `decision` | detector decides or changes level | `event_id`, `level`, `mode:"vote"\|"onsite"\|"forecast"`, `est_mmi` |
@@ -17,13 +17,13 @@ Every line has `"type"`, `"seq"` (u64, increases by 1 per line per statusd proce
 | `asset` | an asset receives a command or reaches its safe state | `event_id?`, `asset`, `state`, `t_cmd?`, `t_safe?`, `speed_kmh?`, `floor?` |
 | `health` | a station's health flags change | `station`, `flags` (QS_H_* bitmask) |
 | `process` | supervisor sees a start/death/restart | `name`, `pid`, `prio`, `policy`, `state:"running"\|"dead"\|"restarting"\|"backoff"`, `restarts` |
-| `budget` | replay/event end | `event_id`, `wave_s`, `link_ms`, `vote_s`, `decide_to_cmd_us:{<asset>:us}`, `worst_us` |
-| `replay` | replay lifecycle | `phase:"start"\|"end"`, `event_id`, `corpus_id` |
+| `budget` | provisional from the decision on, final at replay/event end (see "Budget timing") | `event_id`, `final:bool`, `wave_s`, `link_ms`, `vote_s`, `decide_to_cmd_us:{<asset>:us}`, `worst_us?` (absent while no command landed), `warning_s` (null when unknown) |
+| `replay` | replay lifecycle | `phase:"start"\|"end"`, `event_id?` (not on `start`: the id is fixed by the first trigger; on `end` when the replay produced an event), `corpus_id`, `aborted?:true` (replayer aborted) |
 | `event` | an event closes; also resent for the ring (last 32 closed events) right after `hello` on every new connection | `id`, `event` (full Event object, see spec data model) |
 | `drill` | drill lifecycle | `phase:"start"\|"end"`, `name`, `result?:"pass"\|"fail"`, `detail?` |
 | `wave` | 10 Hz while a replay/live stream runs | `station`, `t0` (wall ns string of the first sample), `rate_hz:50`, `z:[...]` (Z acceleration in m/s², decimated 100→50 Hz, 5 samples per line), `ratio` (STA/LTA at the last sample) |
-| `settings` | after an accepted `settings` command, and right after `hello` | `settings` (full active object), `settings_rev` |
-| `reply` | answer to a client command | `ok:bool`, `error?:"E_AUTH"\|"E_CMD"\|"E_ARG"\|"E_SIZE"\|"E_BUSY"`, `req?` (echo of the client's `req`) |
+| `settings` | after an accepted `settings` command, and right after `hello` | `settings` (full active object), `settings_rev`, `rejected_rev?` + `detail?` (the detector refused that revision: `settings` is the unchanged old object) |
+| `reply` | answer to a client command | `ok:bool`, `error?:"E_AUTH"\|"E_CMD"\|"E_ARG"\|"E_SIZE"\|"E_BUSY"`, `detail?` (short human text, e.g. `"no supervisor"`), `req?` (echo of the client's `req`) |
 
 Clients must treat `event` lines as upserts keyed by `id` (the ring is resent on every reconnect). Unknown `type`s are ignored.
 
@@ -32,13 +32,14 @@ Clients must treat `event` lines as upserts keyed by `id` (the ring is resent on
 2. Commands (only after auth): `{"cmd":"<name>","args":[...],"req":"<optional client id>"}`. Allow-list, validated exactly:
    - `replay` — args `[<corpus_event_id>]`, id matches `^[a-z0-9_-]{1,64}$`
    - `drill` — args `[<name>]`, name ∈ `cpu_hog`, `kill_forecaster`, `flatline_station`, `kill_asset`, `all`
-   - `settings` — args `[<settings object>]` (schema and numeric ranges in Task 6/11)
-   - `validate` — args `[<set_id>]`, id matches `^[a-z0-9_-]{1,64}$`
+   - `settings` — args `[<settings object>]`: 1 to 11 of the keys in "Settings schema" below; any other key, a wrong type or an out-of-range value → `E_ARG`
+   - `reset` — args `[]` (normal reset) or `["force"]` (forced, operator only): `QS_PC_RESET` 0 / 1 to every asset of line.conf
    - `stop` — no args
-   Anything else → `E_CMD`; bad args → `E_ARG`; line > 16 KB → `E_SIZE` (connection closed); a command while a replay/drill runs → `E_BUSY`.
+   Anything else → `E_CMD` (including `validate`, which is the bridge's); bad args → `E_ARG`; line > 16 KB → `E_SIZE` (connection closed); a command other than `stop` while a replay/drill runs → `E_BUSY`. `args` may be omitted (= `[]`); a top-level key other than `cmd`, `args`, `req` → `E_CMD`; `req` must match `^[a-z0-9_-]{1,64}$` (else `E_ARG`).
+   Before a successful auth statusd sends nothing but the auth `reply`, and to a 5th client one `reply {ok:false,error:"E_BUSY"}` before closing. A client that has not authenticated within 5 s gets `E_AUTH` (`detail:"auth timeout"`) and is closed.
 
 ## Bridge-side commands
-`validate <set_id>` is run by the bridge (it sequences `replay` commands and scores them); statusd also accepts `validate` for `qsctl` use on the target.
+`validate <set_id>` is run by the bridge (it sequences `replay` commands and scores them) and is never forwarded: statusd answers it `E_CMD` (no corpus scoring on the target), and `qsctl validate` fails the same way.
 
 ## Ordering and identity guarantees
 - At the end of a replay statusd emits, in this order: `budget` → `event` (the closed event) → `replay {phase:"end"}`.
@@ -92,3 +93,48 @@ Any asset may report `fault`. Unknown strings show as a fault with their raw tex
 ### Budget timing (ruling 2026-12-08)
 - statusd emits a provisional `budget` line (`final:false`) as soon as the decision is made (wave_s, link_ms, vote_s known), updates it as each asset's command lands, and emits the final one (`final:true`) at replay end, in the order stated above. Clients upsert by `event_id` and treat `final:true` as authoritative.
 - `wave_s` = first P arrival at the nearest station − origin (physics we don't control). Warning time is a separate metric: `warning_s = t_strong_at_site − t_decision`, computed host-side from the corpus manifest's `t_strong_ns`; it is null for events that never reach strong shaking.
+
+## statusd implementation (Task 6)
+Sources: `target/statusd/{json,cmd,state}.c` (portable, host-tested: `make HOST=1 test` runs `test_cmd` and `test_state`), `target/statusd/statusd.c` (QNX glue), `target/tools/qsctl.c`. `console/fixtures/statusd-core.jsonl` is the core's real output for a Ridgecrest-like replay (`HOST=1 make statusd-golden`); `console/bridge/tests/statusd-core.test.ts` serves it to the bridge unchanged.
+
+### Settings schema
+The wire keys of `settings` (command argument, `hello.settings`, `settings` lines). Ranges are the detector's (`qs_det_settings_validate`); statusd merges the patch into the active settings and also applies the cross-key rules: `lta_s >= 5 * sta_s`, `detrig_ratio < trigger_ratio`, `mmi_stop >= mmi_slow`, `vote_k <=` number of stations (else `E_ARG`). Detection `mode` is not a setting.
+
+| key | type | range | settings.conf key |
+|---|---|---|---|
+| `sta_s` | number | 0.05..2 | `sta_s` |
+| `lta_s` | number | 2..120 | `lta_s` |
+| `trigger_ratio` | number | 1.5..50 | `trig_ratio` |
+| `detrig_ratio` | number | 1..50 | `detrig_ratio` |
+| `vote_k` | integer | 1..32 | `vote_k` |
+| `vote_window_s` | number | 0.5..30 | `vote_window_s` |
+| `mmi_slow` | number | 1..10 | `mmi_slow` |
+| `mmi_stop` | number | 1..12 | `mmi_stop` |
+| `event_close_s` | number | 5..600 | `event_close_s` |
+| `spike_veto` | bool (or 0/1) | | `spike_veto` |
+| `glitch_veto` | bool (or 0/1) | | `glitch_veto` |
+
+An accepted `settings` command: statusd writes `/data/quakestop/settings.conf` atomically (tmp + fsync + rename, header `# settings_rev=N`, `mode`/`stations`/`assets` kept), pulses `qs/detector` `QS_PC_SETTINGS` with value N, and replies `ok`. The `settings` line follows the detector's `QS_DN_SETTINGS` note for revision N: accepted → the new object with `settings_rev:N`; refused → the old object with the old `settings_rev`, `rejected_rev:N` and the detector's reason in `detail` (statusd then rewrites settings.conf with the old settings). Detector not running → the line comes at once (it reads the file when it starts), and the reply carries `detail`. The service uid must be able to write settings.conf's directory, or the command fails `E_BUSY` with `detail:"cannot write settings.conf (...)"`.
+
+### Commands forwarded to the supervisor
+`replay`, `drill` and `stop` go to `qs/supervisor` as `qs_sup_cmd_t` (qs_proto.h; MsgSend bounded by 500 ms). Reply mapping: `QS_SUP_OK` → ok, `QS_SUP_BUSY` → `E_BUSY`, `QS_SUP_BADARG` → `E_ARG`, `QS_SUP_FAIL` → `E_BUSY` + detail, supervisor absent or timed out → `E_BUSY` `detail:"no supervisor"`. Before forwarding a `replay`, statusd sends `QS_PC_RESET` 0 to every asset. `reset` is handled by statusd itself; its reply `ok` means the pulses were sent (`detail` says if some assets were unreachable). An asset that refuses a normal reset (event active, detector lost) changes nothing, so the refusal shows only as an unchanged state in its next `asset`/`state` entry.
+
+### Events, budgets, assets
+- An event opens at its first trigger or decision (`ev-<unix_ms of the event start>-<boot_id[0:6]>`). A live event closes at the detector's `event_end`; during a replay it closes at replay end (late lines of the replay still belong to it); a newer detector event closes the open one. Close = final `budget` → `event` (into the ring of 32, oldest resent first) → `replay end` when replaying.
+- `wave_s` = first trigger − origin, `vote_s` = first decision − first trigger, `warning_s` = strong shaking at the site − first decision (statusd computes it too, from event.conf). Replay times are scaled by the replay speed. `link_ms` = the first-picked station's measured `t_arrival − t_origin` (wave reader), else event.conf's `link_delay_ms`, else null. `decide_to_cmd_us[asset]` = `t_cmd` − the first decision at the asset's commanded level; heartbeat-sourced commands (`cmd_src`) are left out.
+- The `event` object: `id, source:"replay"|"live", corpus_id?, started_at (unix ms), picks[{station,t}], vote{k,n,stations}, forecast[], decision?{t,mode,level,intensity}, commands[{asset_id,t_cmd,t_safe?}], budget{wave_s,link_ms,vote_s,decide_to_cmd_us,decide_to_cmd_us_worst?,warning_s}, health_flags[{station,flags}], final_level, escalated_by_ai, mode_fallback, settings_rev`, plus from event.conf `label, mag, name, site_mode` on replays.
+- `asset` lines are sent when an asset's state string, `t_cmd` or `t_safe` changes (its first status is recorded silently unless it carries a command of the open event); field order `event_id?, asset, t_cmd?, t_safe?, decide_to_cmd_us?, state, speed_kmh?, floor?, pos_km?, dir?, fault_why?`. `state.assets[]` lists only assets heard from; one silent for more than 1 s shows `state:"offline"` (the console shows unknown strings as a fault).
+- `decision.mode_fallback`, `decision.escalated_by_ai`, `decision.settings_rev` and `trigger.ratio` are extra fields.
+- `forecast` lines: not emitted yet (no binary forecaster status exists); `event.forecast` is `[]`.
+- `process` lines come from `qs_process_status_t` and `drill` lines from `qs_drill_status_t` (qs_proto.h), both sent to `qs/statusd` by the supervisor; a `process` line is sent when an entry changes.
+- Seismic station order (`QS_ST_TRIGGER` / `QS_ST_HEALTH` indices): settings.conf `stations=` if set, else `/dev/qs/station/` sorted by name, rescanned at every replay start (the detector's rule; the supervisor must start them with the same list).
+
+### event.conf (per corpus event)
+`/data/quakestop/corpus/<event_id>/event.conf`, written by `qs-corpus` (`corpus/quakestop_corpus/event_conf.py`; `qs-corpus event-conf --out out/hero --set sets/hero.json` regenerates it), read by statusd at replay start. `key=value` lines, `#` comments; unknown keys or bad values reject the file (budget `wave_s`/`warning_s` then null):
+`origin_ns` (ns after the first sample of the .qsr files, or `none`), `t_strong_ns` (same reference, or `none`), `site_station` (NET.STA), `label` (`stop`|`no_stop`), `mag` (or `none`), `name` (display, the site's name), `site_mode` (`[a-z_]{1,15}`), `link_delay_ms` (0..60000).
+
+### qsctl (local, no network)
+`qsctl replay <id> | drill <name> | settings '<json>' | reset [force] | stop` builds the same command line, checks it with the same allow-list, and sends it as `QS_ST_CMD` (`qs_st_cmd_t`, qs_proto.h) to `qs/statusd`. statusd accepts it only from euid 0 or its service uid (ConnectClientInfo) and answers `qs_st_cmd_reply_t {ok, error, detail}`. Exit status 0 ok, 1 refused, 2 invalid locally, 3 statusd unreachable.
+
+### Token
+statusd reads `QS_TOKEN` from `/data/quakestop/qs.env` (`-e`; `KEY=VALUE` lines) and refuses to start when it is missing, shorter than 32 characters, contains whitespace or control characters, or equals the `.env.example` value. It is compared in constant time and never logged.
