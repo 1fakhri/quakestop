@@ -157,6 +157,9 @@ typedef struct {
 #define QS_DN_SPIKE_VETO    7   /* source = station: its pick had QS_H_SPIKE in [pick - 0.5 s, pick + 3 s];
                                  * it may neither decide nor vote for that pick */
 #define QS_DN_PULSE_DROPPED 8   /* a = pulse code, b = sender euid: ESCALATE/SETTINGS from an unexpected uid */
+#define QS_DN_GLITCH_VETO   9   /* source = station: its pick's acceleration over [pick - 0.5 s, pick + 3 s]
+                                 * is an impulse (a = samples >= half peak, b = top-5 energy permille);
+                                 * it may neither decide nor vote for that pick */
 #define QS_ESC_OK           0
 #define QS_ESC_NO_EVENT     1   /* no event open */
 #define QS_ESC_NO_DECISION  2   /* event open but nothing decided yet: the AI never creates one */

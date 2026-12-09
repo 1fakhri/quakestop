@@ -50,20 +50,36 @@
 #define QS_DET_HEALTH_HOLD_NS  1000000000ull      /* exclusion held 1 s after the last bad packet */
 #define QS_DET_CLOSE_S_DEFAULT 20.0f
 #define QS_DET_PICK_MARGIN_S   0.5f   /* pick life = vote_window_s + on-site window + margin */
+#define QS_DET_FLUTTER_S       3.5f   /* a re-trigger this soon after the pick is the same arrival */
+#define QS_DET_ERR_K_ABOVE_N   "vote_k larger than the number of stations"
 #define QS_DET_SPIKE_PRE_NS    500000000ull       /* spike veto starts 0.5 s before the pick */
+#define QS_DET_IMP_PRE         50                 /* glitch test: samples before the pick (0.5 s) */
+#define QS_DET_IMP_POST        300                /* ... and after it (the 3 s on-site window) */
+/* Glitch veto (impulse-duration test): when a pick's on-site window completes, the acceleration
+ * a = z - (10 s running mean) over [pick - 0.5 s, pick + 3 s] (350 samples) is a GLITCH if its 5
+ * largest |a| samples (50 ms) carry >= QS_DET_GLITCH_TOP5 of the energy sum(a^2). A GLITCH pick
+ * may neither decide nor vote (QS_DN_GLITCH_VETO). Measured 2026-12-10 over every pick with a
+ * completed window in validation + train (1091 station-picks, all modes): glitch fixtures 0.999;
+ * largest real arrival 0.659 (train-scedc-37222092 CI.CCC, local_no_stop), largest local_stop 0.554,
+ * largest teleseism 0.608. 0.9 sits between with margin both ways. The count of samples >= half
+ * peak does NOT separate (fixtures 3, real arrivals down to 2), so it is not used. */
+#define QS_DET_GLITCH_TOP5     0.9f
 
 /* California correction of the Wu & Kanamori (2005) Pd -> PGV intercept, added to log10(PGV).
  * Fitted on corpus/out/train (held out from validation) so that the median residual
  * (largest on-site MMI estimate of the event - labelled site MMI) is zero; recomputed by
  * test_detector's fit_regional_correction_on_train (which fails if this constant drifts from the
  * refit by > 0.005). Value, n and residuals: see QS_DET_PGV_LOG10_CA_FIT. */
-/* Fit 2026-12-10 on corpus/out/train (134 events, 131 local events with a pick), dense mode,
- * c = 0 run: median residual +0.251 MMI before -> c = -0.1618 -> +0.005 after (re-run with c:
- * +0.005). Choice: an offset on log10 PGV, not on MMI, because the Taiwan-derived piece is the
- * Pd -> PGV regression (Wu & Kanamori 2005); Worden et al. 2012 PGV -> MMI is already a
+/* Fit 2026-12-10 (review round 2) on corpus/out/train (134 events, 131 local events with a
+ * pick), dense mode, c = 0 run: median residual +0.299 MMI before -> c = -0.1843 -> +0.000 after
+ * (re-run with c: +0.000). Round 1 gave +0.251 / -0.1618; the residuals moved because a station
+ * that de-triggers and re-triggers 3.5-6.5 s after its pick now re-picks (QS_DET_FLUTTER_S; round 1
+ * swallowed those for the 6.5 s pick life), which adds later, larger windows to "largest estimate
+ * of the event". Choice: an offset on log10 PGV, not on MMI, because the Taiwan-derived piece is
+ * the Pd -> PGV regression (Wu & Kanamori 2005); Worden et al. 2012 PGV -> MMI is already a
  * California relation, and its two slopes (1.47 / 3.16 MMI per log unit) stay intact. */
-#define QS_DET_PGV_LOG10_CA    (-0.1618f)
-#define QS_DET_PGV_LOG10_CA_FIT "train 2026-12-10: n=131, median residual +0.251 -> +0.005 MMI"
+#define QS_DET_PGV_LOG10_CA    (-0.1843f)
+#define QS_DET_PGV_LOG10_CA_FIT "train 2026-12-10 r2: n=131, median residual +0.299 -> +0.000 MMI"
 
 typedef struct {
     float sta_s, lta_s;          /* STA/LTA time constants, s */
@@ -77,6 +93,7 @@ typedef struct {
                                   * decide nor vote. Default 0: on the validation set it vetoes real
                                   * P onsets (near-field P exceeds 50x the pre-event RMS) and drops
                                   * dense TP from 19 to 8; see task-4-report.md fix round 1. */
+    int glitch_veto;             /* 1 (default): impulse-duration glitch veto (see QS_DET_GLITCH_TOP5) */
     uint32_t rev;                /* settings revision (QS_PC_SETTINGS value); recorded per decision */
 } qs_det_settings_t;
 
@@ -84,12 +101,12 @@ void qs_det_settings_default(qs_det_settings_t *s);
 /* 0 if every value is in range, else -1 and *err (static string) names the first bad key.
  * Ranges: sta_s [0.05, 2]; lta_s [2, 120] and >= 5 sta_s; trig_ratio [1.5, 50];
  * detrig_ratio [1, trig_ratio); vote_k [1, 32]; vote_window_s [0.5, 30];
- * mmi_slow [1, 10]; mmi_stop [mmi_slow, 12]; event_close_s [5, 600]; spike_veto {0, 1}. */
+ * mmi_slow [1, 10]; mmi_stop [mmi_slow, 12]; event_close_s [5, 600]; spike_veto {0, 1}; glitch_veto {0, 1}. */
 int  qs_det_settings_validate(const qs_det_settings_t *s, const char **err);
 
 /* settings.conf: one key=value per line; blank lines and '#' comments ignored; whitespace around
  * keys/values trimmed. Keys: sta_s lta_s trig_ratio detrig_ratio vote_k vote_window_s mmi_stop
- * mmi_slow mode(dense|onsite|sparse) event_close_s spike_veto(0|1), stations=NET.STA,... (detector station order),
+ * mmi_slow mode(dense|onsite|sparse) event_close_s spike_veto(0|1) glitch_veto(0|1), stations=NET.STA,... (detector station order),
  * assets=id,... (qs/asset/<id>). Unknown keys, bad numbers and out-of-range values are errors. */
 #define QS_DET_NAME_MAX 32
 typedef struct {
@@ -130,7 +147,15 @@ typedef struct {
     uint64_t trig_ns;            /* first trigger in the current event (0 = none) */
     uint64_t pick_mono;          /* monotonic time the pick was processed */
     uint64_t spike_end_ns;       /* sample time of the end of the newest packet flagged QS_H_SPIKE */
-    int veto;                    /* the current pick is spike-vetoed */
+    int veto;                    /* the current pick is vetoed (spike flag or glitch impulse) */
+    /* impulse-duration test (glitch veto) on the acceleration around the pick */
+    float imp_mean;              /* slow running mean of z (DC offset), 10 s */
+    float imp_pre[QS_DET_IMP_PRE]; uint32_t imp_pre_i;    /* |z - mean| of the last 0.5 s */
+    float imp_win[QS_DET_IMP_PRE + QS_DET_IMP_POST]; int imp_n;  /* [pick - 0.5 s, pick + 3 s] */
+    int imp_done;                /* measured for the current pick */
+    int imp_nhalf;               /* samples with |a| >= 0.5 peak */
+    float imp_top5;              /* energy fraction of the 5 largest |a| */
+    float imp_peak;              /* peak |a|, m/s^2 */
     int window;                  /* on-site window opened for this event */
     int has_est;
     float pd_cm, tau_c_s, est_mmi;
@@ -154,10 +179,12 @@ typedef struct {
     uint32_t q_head, q_count, q_dropped;
     float pgv_log10_offset;      /* regional correction in use (QS_DET_PGV_LOG10_CA; tests vary it) */
     /* counters */
-    uint32_t esc_accepted, esc_rejected, decisions, events, vetoes;
+    uint32_t esc_accepted, esc_rejected, decisions, events, vetoes, glitch_vetoes;
 } qs_det_t;
 
 /* n_stations in [1, QS_DET_MAX_ST]; s must be valid (else defaults are used). */
+/* Invalid settings, or vote_k > n_stations (QS_DET_ERR_K_ABOVE_N), fall back to the defaults
+ * (vote_k capped at n_stations) and queue a QS_DN_SETTINGS "rejected" note saying why. */
 void qs_det_init(qs_det_t *d, const qs_det_settings_t *s, int n_stations);
 /* Validate and apply new settings without resetting the filters (STA/LTA retuned in place).
  * Also rejects vote_k > number of stations. Returns 0, or -1 with *err (old settings kept).

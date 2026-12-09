@@ -21,6 +21,7 @@
 static const char *g_corpus;     /* corpus/out, or NULL */
 static int g_known;              /* known discrepancies (printed loudly, reported, not failures) */
 static int g_veto = -1;          /* -1: settings decide; 0/1 override spike_veto (env QS_TEST_VETO) */
+static int g_glitch = -1;        /* -1: settings decide; 0/1 override glitch_veto */
 static float g_offset = NAN;     /* NAN: the core's QS_DET_PGV_LOG10_CA; else override (fit, A/B) */
 
 /* ------------------------------------------------------------------ event loading */
@@ -106,6 +107,7 @@ typedef struct {
     /* the largest on-site estimate each station produced over the whole run (any pick) */
     int acc_has[QS_DET_MAX_ST]; float acc_mmi[QS_DET_MAX_ST], acc_pd[QS_DET_MAX_ST], acc_tc[QS_DET_MAX_ST];
     uint32_t ev_seq_at_first_dec;
+    int imp_has[QS_DET_MAX_ST], imp_nhalf_min[QS_DET_MAX_ST]; float imp_top5_max[QS_DET_MAX_ST], imp_mmi[QS_DET_MAX_ST];
     int spike_pkts[QS_DET_MAX_ST], spike_runs[QS_DET_MAX_ST], spike_maxrun[QS_DET_MAX_ST], spike_prev[QS_DET_MAX_ST];
 } result_t;
 
@@ -114,6 +116,13 @@ typedef void (*hook_fn)(qs_det_t *d, const qs_det_msg_t *m, void *ctx);
 
 static void drain(qs_det_t *d, result_t *r, hook_fn hook, void *ctx)
 {
+    for (int i = 0; i < d->n; i++)
+        if (d->st[i].has_est && d->st[i].imp_done) {
+            if (!r->imp_has[i] || d->st[i].imp_nhalf < r->imp_nhalf_min[i]) r->imp_nhalf_min[i] = d->st[i].imp_nhalf;
+            if (!r->imp_has[i] || d->st[i].imp_top5 > r->imp_top5_max[i]) r->imp_top5_max[i] = d->st[i].imp_top5;
+            if (!r->imp_has[i] || d->st[i].est_mmi > r->imp_mmi[i]) r->imp_mmi[i] = d->st[i].est_mmi;
+            r->imp_has[i] = 1;
+        }
     for (int i = 0; i < d->n; i++)
         if (d->st[i].has_est && (!r->acc_has[i] || d->st[i].est_mmi > r->acc_mmi[i])) {
             r->acc_has[i] = 1; r->acc_mmi[i] = d->st[i].est_mmi;
@@ -152,6 +161,8 @@ static void run_event(const ev_t *e, const qs_det_settings_t *s, const faults_t 
     memset(r, 0, sizeof *r);
     qs_det_settings_t s2 = *s;
     if (g_veto >= 0) s2.spike_veto = g_veto;
+    if (g_glitch >= 0) s2.glitch_veto = g_glitch;
+    if (s2.vote_k > e->n) s2.vote_k = e->n;   /* a single-station site is configured k = 1 (init rejects k > n) */
     qs_det_init(d, &s2, e->n);
     if (!isnan(g_offset)) d->pgv_log10_offset = g_offset;
     qs_health_t h[QS_DET_MAX_ST];
@@ -650,7 +661,95 @@ static void apply_settings_rejects_k_above_n(void)
     qs_det_conf_t c; memset(&c, 0, sizeof c); c.s = s; char msg[128];
     CHECK(qs_det_conf_parse("spike_veto=1\n", &c, msg, sizeof msg) == 0 && c.s.spike_veto == 1);
     c.s = s; CHECK(qs_det_conf_parse("spike_veto=2\n", &c, msg, sizeof msg) == -1);
-    CHECK(s.spike_veto == 0);
+    CHECK(s.spike_veto == 0 && s.glitch_veto == 1);
+    c.s = s; CHECK(qs_det_conf_parse("glitch_veto=0\n", &c, msg, sizeof msg) == 0 && c.s.glitch_veto == 0);
+    c.s = s; CHECK(qs_det_conf_parse("glitch_veto=3\n", &c, msg, sizeof msg) == -1);
+}
+
+/* Synthetic with up to 2 arrivals per station: kind 0 = 2 Hz burst of amplitude amp and length
+ * dur (0.3 s ramp), kind 1 = a one-sample impulse of amp (a glitch). */
+typedef struct { double t, amp, dur; int kind; } arr_t;
+static void synth2(ev_t *e, int n, const arr_t a[][2], double dur_s)
+{
+    memset(e, 0, sizeof *e);
+    e->n = n;
+    uint32_t ns = (uint32_t)(dur_s * QS_RATE_HZ);
+    for (int i = 0; i < n; i++) {
+        qs_qsr_t *q = &e->q[i];
+        snprintf(q->net, sizeof q->net, "XX"); snprintf(q->sta, sizeof q->sta, "S%d", i);
+        snprintf(e->id[i], sizeof e->id[0], "XX.S%d", i);
+        q->rate_hz = QS_RATE_HZ; q->n = ns; q->t0_ns = 1700000000ull * QS_NS_PER_S; q->link_delay_ms = 100;
+        q->zne = malloc(sizeof(float) * 3 * ns);
+        for (uint32_t j = 0; j < ns; j++) {
+            double t = (double)j / QS_RATE_HZ, z = 2e-4 * noise1();
+            for (int k = 0; k < 2; k++) {
+                const arr_t *x = &a[i][k];
+                if (x->amp <= 0) continue;
+                if (x->kind == 1 && j == (uint32_t)(x->t * QS_RATE_HZ)) z += x->amp;
+                if (x->kind == 0 && t >= x->t && t < x->t + x->dur)
+                    z += x->amp * sin(12.566370614359172 * (t - x->t)) * fmin(1.0, (t - x->t) / 0.3);
+            }
+            q->zne[3 * j] = (float)z; q->zne[3 * j + 1] = 2e-4f * noise1(); q->zne[3 * j + 2] = 2e-4f * noise1();
+        }
+    }
+}
+
+/* Review round 2 A: a glitch pick at S0 (estimate ~8.7, a stop) and, 4.5 s later, a real two-station
+ * cluster S1+S2 of a small quake (MMI ~3, slow). The vote passes on the cluster while S0's pick is
+ * still alive; the decision must use the cluster's estimate, not S0's (glitch veto off here, so
+ * the cluster rule alone is tested; with the veto on S0 is vetoed as well). */
+static void stray_pick_cannot_decide_through_cluster(void)
+{
+    for (int gv = 0; gv <= 1; gv++) {
+        const arr_t a[3][2] = { { { 40.0, 5.0, 0, 1 } }, { { 44.5, 0.02, 6.0, 0 } }, { { 44.6, 0.02, 6.0, 0 } } };
+        ev_t e; synth2(&e, 3, a, 70.0);
+        qs_det_settings_t s = defaults(); s.glitch_veto = gv;
+        result_t r; static qs_det_t d;
+        run_event(&e, &s, &NO_FAULTS, 0, NULL, NULL, &r, &d);
+        print_result(gv ? "glitch S0 at 40 s, cluster S1+S2 at 44.5 s (glitch_veto=1)"
+                        : "glitch S0 at 40 s, cluster S1+S2 at 44.5 s (glitch_veto=0)", &e, &r);
+        CHECK(r.acc_has[0] && r.acc_mmi[0] >= s.mmi_stop);   /* the glitch alone would be a stop */
+        CHECK(r.max_level == 1);                             /* the cluster's level (slow), not a stop */
+        for (int i = 0; i < r.n_dec && i < MAX_DEC; i++) CHECK(r.dec[i].source != 0 && r.dec[i].est_mmi < 6.0f);
+        free_event(&e);
+    }
+}
+
+/* Review round 2 B: a noise pick at S0 (0.5 s burst at 40 s, de-triggers) and the real P 5 s
+ * later at all three stations: S0's real P must become its pick (not be swallowed as flutter). */
+static void noise_pick_does_not_swallow_real_p(void)
+{
+    const arr_t a[3][2] = { { { 40.0, 3e-3, 0.5, 0 }, { 45.0, 0.16, 6.0, 0 } },
+                            { { 45.1, 0.16, 6.0, 0 } }, { { 45.2, 0.16, 6.0, 0 } } };
+    ev_t e; synth2(&e, 3, a, 75.0);
+    qs_det_settings_t s = defaults();
+    result_t r; static qs_det_t d;
+    run_event(&e, &s, &NO_FAULTS, 0, NULL, NULL, &r, &d);
+    print_result("noise pick S0 at 40 s, real P at S0/S1/S2 from 45 s", &e, &r);
+    int s0_first = 0, s0_real = 0;
+    for (int i = 0; i < r.n_tr; i++) {
+        double t = dsec(r.tr[i].t_ns, e.q[0].t0_ns);
+        if (r.tr[i].source == 0 && t < 41.0) s0_first = 1;
+        if (r.tr[i].source == 0 && t >= 44.9 && t < 46.0) s0_real = 1;
+    }
+    CHECK(s0_first && s0_real);
+    CHECK(r.acc_has[0] && r.acc_mmi[0] >= s.mmi_stop);   /* S0's estimate is from the real P */
+    CHECK(r.max_level == 2);
+    free_event(&e);
+}
+
+static void init_rejects_k_above_n(void)
+{
+    qs_det_settings_t s = defaults(); s.vote_k = 4; s.mmi_stop = 5.0f; s.rev = 11;
+    qs_det_t d; qs_det_init(&d, &s, 3);
+    CHECK(d.cfg.vote_k == 2 && d.cfg.mmi_stop == 4.0f);   /* defaults */
+    qs_det_msg_t m;
+    CHECK(qs_det_pop(&d, &m) && m.type == QS_ST_DETNOTE && m.n.kind == QS_DN_SETTINGS && m.n.a == 0 &&
+          strstr(m.n.text, QS_DET_ERR_K_ABOVE_N));
+    printf("    init: %s\n", m.n.text);
+    qs_det_settings_t one = defaults();
+    qs_det_t d1; qs_det_init(&d1, &one, 1);
+    CHECK(d1.cfg.vote_k == 1);                            /* defaults capped for a single station */
 }
 
 static void onsite_mode_configured_decides_without_vote(void)
@@ -878,6 +977,11 @@ static int run_set(const char *set, int mode, int verbose, vstats_t *v)
             printf("  %-26s %-14s %-8s %6.2f  %s    %d    %5.2f  %6.2f  %-6s %s%s\n", mf[i].id, mf[i].cls, mf[i].expected,
                    mf[i].site_mmi, mxs, got, (double)mmi, l, mstr, wrong ? "MISS " : "", r.n_trig ? "" : "(no trigger)");
         if (verbose && (wrong || (c >= 2 && got > 0))) print_result(mf[i].id, &e, &r);
+        if (getenv("QS_TEST_IMP"))
+            for (int k = 0; k < e.n; k++)
+                if (r.imp_has[k]) printf("    IMP %s %s %s %s nhalf_min=%d top5_max=%.3f est_max=%.2f\n", *set ? set : "val",
+                                         mf[i].cls, mf[i].id, e.id[k], r.imp_nhalf_min[k], (double)r.imp_top5_max[k],
+                                         (double)r.imp_mmi[k]);
         free_event(&e);
     }
     printf("\n  confusion (rows = class, columns = got level 0 / 1 slow / 2 stop):\n");
@@ -922,33 +1026,33 @@ static void validation_onsite_mode_table(void)
     if (v.tab[2][2] || v.tab[3][2]) { g_known++; printf("  KNOWN DISCREPANCY onsite mode: teleseism/glitch stops (see table)\n"); }
 }
 
-/* Ruling 6 evidence: the spike veto (spike_veto=1) on validation + train, dense and on-site, vs off.
- * The veto does what it is for (no spike-fixture stop in on-site mode) but it also vetoes real P
- * onsets, which flag QS_H_SPIKE (> 50x the pre-event RMS) at near-field stations: it is a setting,
- * default 0, and every false negative it adds is listed here. */
-static void spike_veto_ruling_evidence(void)
+/* Finding 6 (re-ruled): the glitch veto (impulse-duration test, settings glitch_veto, default 1)
+ * against glitch_veto=0, on validation + train, dense and on-site. Acceptance: no spike-fixture
+ * stop in either mode with the veto, and ZERO false negatives added in any set/mode. The rejected
+ * flag-based spike veto (spike_veto=1, default 0) is measured alongside for the record. */
+static void glitch_veto_acceptance(void)
 {
     if (!g_corpus) { printf("  SKIP: no corpus dir given\n"); return; }
     static const struct { const char *set; int mode; } runs[] = {
         { "", QS_CFG_DENSE }, { "", QS_CFG_ONSITE }, { "train", QS_CFG_DENSE }, { "train", QS_CFG_ONSITE } };
-    int saved = g_veto, added_fn = 0;
+    int saved_g = g_glitch, saved_v = g_veto;
     for (size_t k = 0; k < sizeof runs / sizeof runs[0]; k++) {
-        static vstats_t off, on;
-        g_veto = 0; if (run_set(runs[k].set, runs[k].mode, 0, &off) != 0) continue;
-        g_veto = 1; if (run_set(runs[k].set, runs[k].mode, 0, &on) != 0) continue;
-        printf("  SPIKE VETO %s %s: off TP=%d FN=%d FP=%d glitch_stops=%d | on TP=%d FN=%d FP=%d glitch_stops=%d"
-               " | false negatives added: %d\n", *runs[k].set ? runs[k].set : "validation",
-               runs[k].mode == QS_CFG_DENSE ? "dense" : "onsite", off.tp, off.fn, off.fp, off.tab[3][2],
-               on.tp, on.fn, on.fp, on.tab[3][2], on.fn - off.fn);
-        added_fn += on.fn - off.fn;
-        if (!*runs[k].set && runs[k].mode == QS_CFG_ONSITE) CHECK(on.tab[3][2] == 0);  /* spike fixtures: no stop */
+        static vstats_t off, on, flag;
+        const char *nm = *runs[k].set ? runs[k].set : "validation";
+        const char *md = runs[k].mode == QS_CFG_DENSE ? "dense" : "onsite";
+        g_veto = 0;
+        g_glitch = 0; if (run_set(runs[k].set, runs[k].mode, 0, &off) != 0) continue;
+        g_glitch = 1; if (run_set(runs[k].set, runs[k].mode, 0, &on) != 0) continue;
+        g_glitch = 0; g_veto = 1; run_set(runs[k].set, runs[k].mode, 0, &flag);
+        printf("  GLITCH VETO %s %s: off TP=%d FN=%d FP=%d glitch_stops=%d | on TP=%d FN=%d FP=%d glitch_stops=%d"
+               " | FN added %d\n", nm, md, off.tp, off.fn, off.fp, off.tab[3][2], on.tp, on.fn, on.fp, on.tab[3][2],
+               on.fn - off.fn);
+        printf("  (rejected) SPIKE-FLAG VETO %s %s: TP=%d FN=%d FP=%d glitch_stops=%d | FN added %d\n", nm, md,
+               flag.tp, flag.fn, flag.fp, flag.tab[3][2], flag.fn - off.fn);
+        CHECK(on.fn == off.fn && on.tp == off.tp);   /* zero added false negatives */
+        CHECK(on.tab[3][2] == 0);                    /* no glitch-fixture stop */
     }
-    g_veto = saved;
-    if (added_fn > 0) {
-        g_known++;
-        printf("  KNOWN DISCREPANCY spike veto ruling: adds %d false negatives (validation + train, dense + onsite);"
-               " left OFF by default (settings key spike_veto=1 turns it on)\n", added_fn);
-    }
+    g_glitch = saved_g; g_veto = saved_v;
 }
 
 /* Ruling 7: ONE California correction of the Wu & Kanamori (2005, Taiwan) Pd -> PGV relation, a
@@ -1006,13 +1110,16 @@ int main(int argc, char **argv)
     TH_RUN(second_picker_carries_the_estimate);
     TH_RUN(pick_life_still_expires_stray_picks);
     TH_RUN(apply_settings_rejects_k_above_n);
+    TH_RUN(stray_pick_cannot_decide_through_cluster);
+    TH_RUN(noise_pick_does_not_swallow_real_p);
+    TH_RUN(init_rejects_k_above_n);
     TH_RUN(onsite_mode_configured_decides_without_vote);
     TH_RUN(escalate_before_decision_and_lower_ignored);
     TH_RUN(escalate_level1_to_2_accepted_once);
     TH_RUN(fit_regional_correction_on_train);
     TH_RUN(validation_confusion_table);
     TH_RUN(validation_onsite_mode_table);
-    TH_RUN(spike_veto_ruling_evidence);
+    TH_RUN(glitch_veto_acceptance);
     if (g_known) printf("%d KNOWN DISCREPANCIES (reported in task-4-report.md, not counted as failures)\n", g_known);
     TH_DONE();
 }

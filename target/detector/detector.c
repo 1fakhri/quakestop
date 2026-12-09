@@ -81,6 +81,7 @@
 #define REOPEN_NS     1000000000ull
 #define MAX_READS     64              /* packets per station per select round (= station ring) */
 #define CONF_MAX      8192
+#define SELECT_FAIL_MAX 3             /* consecutive select() failures before the stamp stops */
 
 typedef struct {
     char name[QS_DET_NAME_MAX];
@@ -165,6 +166,7 @@ static const char *note_kind(int k)
     case QS_DN_STATION:      return "station";
     case QS_DN_SPIKE_VETO:   return "spike_veto";
     case QS_DN_PULSE_DROPPED: return "pulse_dropped";
+    case QS_DN_GLITCH_VETO:  return "glitch_veto";
     default:                 return "note";
     }
 }
@@ -352,16 +354,17 @@ static void reload_settings(uint32_t rev)
 
 /* ------------------------------------------------------------------ control channel */
 /* ESCALATE / SETTINGS only from root or the -u service uid (the sender's effective uid). */
-static int pulse_sender_ok(const struct _pulse *p, uid_t *euid)
+static int pulse_sender_ok(const struct _pulse *p, uid_t *euid, int *err)
 {
     struct _client_info info;
     *euid = (uid_t)-1;
-    if (ConnectClientInfo(p->scoid, &info, 0) == -1) return 0;
+    *err = 0;
+    if (ConnectClientInfo(p->scoid, &info, 0) == -1) { *err = errno; return 0; }
     *euid = info.cred.euid;
     return info.cred.euid == 0 || (g_svc_uid >= 0 && info.cred.euid == (uid_t)g_svc_uid);
 }
 
-static void pulse_dropped(const struct _pulse *p, uid_t euid)
+static void pulse_dropped(const struct _pulse *p, uid_t euid, int err)
 {
     atomic_fetch_add(&g_pulse_dropped, 1);
     logged_t log[1];
@@ -370,10 +373,13 @@ static void pulse_dropped(const struct _pulse *p, uid_t euid)
     n.type = QS_ST_DETNOTE;
     n.t_ns = qs_wall_ns();
     n.kind = QS_DN_PULSE_DROPPED;
+    n.reason = (uint16_t)err;                /* ConnectClientInfo errno (0 = sender known, wrong uid) */
     n.a = p->code;
     n.b = (int32_t)euid;
-    snprintf(n.text, sizeof n.text, "pulse %d value %d from euid %d dropped (root or uid %ld only)", p->code,
-             p->value.sival_int, (int)euid, g_svc_uid);
+    if (err) snprintf(n.text, sizeof n.text, "pulse %d value %d dropped: ConnectClientInfo: %s", p->code,
+                      p->value.sival_int, strerror(err));
+    else snprintf(n.text, sizeof n.text, "pulse %d value %d from euid %d dropped (root or uid %ld only)", p->code,
+                  p->value.sival_int, (int)euid, g_svc_uid);
     qs_link_post(g_statusd, &n, sizeof n);
     log[0].m.n = n;
     log[0].cmd_us = 0;
@@ -395,9 +401,10 @@ static void *control_thread(void *arg)
             logged_t log[LOG_MAX];
             int n = 0;
             uid_t euid;
+            int cerr;
             if ((msg.pulse.code == QS_PC_ESCALATE || msg.pulse.code == QS_PC_SETTINGS) &&
-                !pulse_sender_ok(&msg.pulse, &euid)) {
-                pulse_dropped(&msg.pulse, euid);
+                !pulse_sender_ok(&msg.pulse, &euid, &cerr)) {
+                pulse_dropped(&msg.pulse, euid, cerr);
                 continue;
             }
             switch (msg.pulse.code) {
@@ -676,6 +683,13 @@ int main(int argc, char **argv)
     if (pthread_mutexattr_init(&ma) != EOK || pthread_mutexattr_setprotocol(&ma, PTHREAD_PRIO_INHERIT) != EOK ||
         pthread_mutex_init(&g_mu, &ma) != EOK) { fprintf(stderr, "detector: core mutex\n"); return 1; }
     pthread_mutexattr_destroy(&ma);
+    if (conf.s.vote_k > g_nst) {           /* same rule as a reload (qs_det_apply_settings) */
+        fprintf(stderr, "detector: settings %s: %s (%d > %d); using defaults\n", g_conf, QS_DET_ERR_K_ABOVE_N,
+                conf.s.vote_k, g_nst);
+        qs_det_settings_default(&conf.s);
+        if (conf.s.vote_k > g_nst) conf.s.vote_k = g_nst;
+        conf_status = "defaults";
+    }
     qs_det_init(&g_det, &conf.s, g_nst);
 
     /* SIGINT/SIGTERM: only the station thread takes them (every other thread is created with
@@ -716,13 +730,14 @@ int main(int argc, char **argv)
     for (int i = 0; i < g_nst; i++) { if (i) strcat(slist, ","); strcat(slist, g_st[i].name); }
     for (int i = 0; i < g_nas; i++) { if (i) strcat(alist, ","); strcat(alist, g_as[i].id); }
     log_text("detector: start stations=%s assets=%s mode=%s k=%d window_s=%.1f sta_s=%.2f lta_s=%.1f trig=%.1f"
-           " detrig=%.1f mmi_slow=%.1f mmi_stop=%.1f spike_veto=%d settings=%s prio=%d hb_ms=%llu svc_uid=%ld",
+           " detrig=%.1f mmi_slow=%.1f mmi_stop=%.1f spike_veto=%d glitch_veto=%d settings=%s prio=%d hb_ms=%llu svc_uid=%ld",
            slist, g_nas ? alist : "-", conf.s.mode == QS_CFG_DENSE ? "dense" : "onsite", conf.s.vote_k,
            (double)conf.s.vote_window_s, (double)conf.s.sta_s, (double)conf.s.lta_s, (double)conf.s.trig_ratio,
-           (double)conf.s.detrig_ratio, (double)conf.s.mmi_slow, (double)conf.s.mmi_stop, conf.s.spike_veto,
+           (double)conf.s.detrig_ratio, (double)conf.s.mmi_slow, (double)conf.s.mmi_stop, conf.s.spike_veto, conf.s.glitch_veto,
            conf_status, g_prio, (unsigned long long)(HB_NS / 1000000ull), g_svc_uid);
 
     uint64_t next_tick = qs_now_ns() + TICK_NS, next_stat = qs_now_ns() + 10 * QS_NS_PER_S;
+    int sel_fail = 0;
     while (!g_stop) {
         fd_set rfds;
         FD_ZERO(&rfds);
@@ -731,16 +746,23 @@ int main(int argc, char **argv)
             if (g_st[i].fd >= 0) { FD_SET(g_st[i].fd, &rfds); if (g_st[i].fd > maxfd) maxfd = g_st[i].fd; }
         struct timeval tv = { 0, (long)(TICK_NS / 1000) };
         int n = select(maxfd + 1, &rfds, NULL, NULL, &tv);
-        atomic_store(&g_progress, qs_now_ns());
         if (n == -1 && errno != EINTR) {
+            /* A failing pass does no read/tick work: it refreshes the progress stamp only when it
+             * dropped a bad fd, and never after SELECT_FAIL_MAX failures in a row, so a select()
+             * that keeps failing withholds the heartbeat (the assets' watchdogs trip). */
             int e = errno;
-            log_text("detector: select: %s; probing station fds", strerror(e));
-            if (!probe_stations(qs_now_ns())) {      /* nothing identifiably bad: back off one tick */
+            sel_fail++;
+            log_text("detector: select: %s (failure %d in a row); probing station fds", strerror(e), sel_fail);
+            int lost = probe_stations(qs_now_ns());
+            if (lost && sel_fail < SELECT_FAIL_MAX) atomic_store(&g_progress, qs_now_ns());
+            if (!lost) {                              /* nothing identifiably bad: back off one tick */
                 struct timespec ts = { 0, (long)TICK_NS };
                 nanosleep(&ts, NULL);
             }
             continue;
         }
+        sel_fail = 0;
+        atomic_store(&g_progress, qs_now_ns());   /* a real pass: timeout, data, or EINTR */
         if (n > 0)
             for (int i = 0; i < g_nst; i++)
                 if (g_st[i].fd >= 0 && FD_ISSET(g_st[i].fd, &rfds)) read_station(i);
@@ -764,9 +786,9 @@ int main(int argc, char **argv)
         }
     }
     pthread_mutex_lock(&g_mu);
-    log_text("detector: exit events=%u decisions=%u esc_accepted=%u esc_rejected=%u spike_vetoes=%u hb_sent=%u"
+    log_text("detector: exit events=%u decisions=%u esc_accepted=%u esc_rejected=%u spike_vetoes=%u glitch_vetoes=%u hb_sent=%u"
              " hb_late=%u hb_withheld=%u pulse_fail=%u pulse_dropped=%u statusd_dropped=%u outq_dropped=%u log_dropped=%u",
-             g_det.events, g_det.decisions, g_det.esc_accepted, g_det.esc_rejected, g_det.vetoes,
+             g_det.events, g_det.decisions, g_det.esc_accepted, g_det.esc_rejected, g_det.vetoes, g_det.glitch_vetoes,
              atomic_load(&g_hb_sent), atomic_load(&g_hb_late), atomic_load(&g_hb_withheld), atomic_load(&g_pulse_fail),
              atomic_load(&g_pulse_dropped), qs_link_dropped(g_statusd), g_det.q_dropped, atomic_load(&g_log_dropped));
     pthread_mutex_unlock(&g_mu);

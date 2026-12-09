@@ -324,9 +324,10 @@ section2() {
         [ "$(f2 esc_acc $S)" = 0 ] && ok "A: no escalation accepted" || bad "A: an escalation was accepted"
         if grep -q FAIL "$TMP/A.uidpulse"; then bad "A: could not send pulses as uid $WUID: $(cat "$TMP/A.uidpulse")"
         elif [ "$(f2 pulse_dropped $S)" -ge 2 ] 2>/dev/null && grep -q 'kind=pulse_dropped' "$TMP/A.det" \
+            && [ "$(f2 drop_euid $S)" = "$WUID" ] && [ "$(f2 drop_err $S)" = 0 ] \
             && [ "$(f2 settings_ok $S)" = 0 ] && [ "$(f2 settings_rej $S)" = 0 ]; then
-            ok "A: ESCALATE + SETTINGS from uid $WUID dropped by the sender check and logged"
-        else bad "A: non-root pulses: pulse_dropped=$(f2 pulse_dropped $S) settings_ok=$(f2 settings_ok $S) settings_rej=$(f2 settings_rej $S)"; fi
+            ok "A: ESCALATE + SETTINGS from uid $WUID dropped by the sender check (recorded euid $WUID) and logged"
+        else bad "A: non-root pulses: pulse_dropped=$(f2 pulse_dropped $S) drop_euid=$(f2 drop_euid $S) drop_err=$(f2 drop_err $S) settings_ok=$(f2 settings_ok $S) settings_rej=$(f2 settings_rej $S)"; fi
         A2=$TMP/A.asset2
         [ "$(f2 dec_max $A2)" = 2 ] && ok "A: asset got QS_PC_DECISION 2 (after its restart)" || bad "A: asset dec_max=$(f2 dec_max $A2)"
         hb1=$(f2 hb $TMP/A.asset); g1=$(f2 hb_max_gap_ms $TMP/A.asset); hb2=$(f2 hb $A2); g2=$(f2 hb_max_gap_ms $A2)
