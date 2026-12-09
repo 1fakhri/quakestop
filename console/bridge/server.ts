@@ -6,8 +6,8 @@ import { assertToken, consoleKeyFromToken, keyMatches } from "./token.ts";
 import { Store } from "./db.ts";
 import { StatusdClient } from "./statusd-client.ts";
 import { MAX_LINE, validateCommand } from "./validate.ts";
-import { runValidation as runSet, DEFAULT_CORPUS_DIR } from "./runner.ts";
-import { CORPUS_ID_RE, STATION_RE, QsrError, findQsr, listCorpus, readQsrZ50, roundTrace } from "./corpus.ts";
+import { runValidation as runSet, DEFAULT_CORPUS_DIR, settingsHash } from "./runner.ts";
+import { CORPUS_ID_RE, STATION_RE, QsrError, corpusDetail, findQsr, listCorpus, readQsrZ50, roundTrace } from "./corpus.ts";
 import type { ConnInfo, Hello, Line, StateLine, ValidationRun } from "./types.ts";
 
 export interface BridgeOptions {
@@ -30,7 +30,7 @@ export interface Bridge {
   client: StatusdClient;
   store: Store;
   readonly validating: boolean;
-  runValidation(setId: string): Promise<ValidationRun>;
+  runValidation(setId: string, classes?: string[]): Promise<ValidationRun>;
   close(): Promise<void>;
 }
 
@@ -41,6 +41,26 @@ const MAX_WS_CLIENTS = 32;
 const WAVE_FLUSH_MS = 100;
 const WAVE_MAX_PENDING = 600;
 const MAX_PROCESSES = 64;
+/** GET /api/events/:id/waves: event ids are statusd's (`ev-<ms>-<boot>`) or the store's (any up to 128). */
+const EVENT_ID_RE = /^[A-Za-z0-9_.-]{1,128}$/;
+const MAX_WAVE_STATIONS = 8;
+
+/**
+ * kind:"settings" for the console: the active settings (hello.settings, then each `settings` line), their
+ * revision, and the hash a validation run started now is recorded under (runner.ts settingsHash of the
+ * same object). A detector rejection carries rejected_rev + detail, with the unchanged old object.
+ */
+function settingsMsg(l: Line | Hello, fromHello: boolean): Record<string, unknown> {
+  const settings = (l as Record<string, unknown>).settings;
+  const msg: Record<string, unknown> = { kind: "settings", settings: settings ?? null, settings_hash: settingsHash(settings) };
+  if (!fromHello) {
+    const { settings_rev, rejected_rev, detail } = l as Record<string, unknown>;
+    if (typeof settings_rev === "number") msg.settings_rev = settings_rev;
+    if (typeof rejected_rev === "number") msg.rejected_rev = rejected_rev;
+    if (typeof detail === "string") msg.detail = detail.slice(0, 200);
+  }
+  return msg;
+}
 
 interface WaveLine {
   station: string;
@@ -67,6 +87,8 @@ export async function startBridge(opts: BridgeOptions): Promise<Bridge> {
   const allowedOrigins = new Set([`http://127.0.0.1:${consolePort}`, `http://localhost:${consolePort}`]);
 
   const store = new Store(opts.dbPath ?? DEFAULT_DB);
+  const abandoned = store.abandonRunning();
+  if (abandoned) log(`closed ${abandoned} validation run(s) left running by a previous bridge`);
   const client = new StatusdClient({ addr: opts.statusdAddr, token, backoffMinMs: opts.backoffMinMs, backoffMaxMs: opts.backoffMaxMs, connectTimeoutMs: opts.connectTimeoutMs, log });
   const consoleKey = consoleKeyFromToken(token);
   const wss = new WebSocketServer({
@@ -90,6 +112,16 @@ export async function startBridge(opts: BridgeOptions): Promise<Bridge> {
     broadcast({ kind: "conn", ...c });
   });
   client.on("hello", () => broadcast(stateMsg()));
+  // active settings: from hello (no revision yet), then every `settings` line; replayed to new consoles
+  let lastSettings: Record<string, unknown> | undefined;
+  client.on("hello", (h) => {
+    lastSettings = settingsMsg(h, true);
+    broadcast(lastSettings);
+  });
+  client.on("settings", (l) => {
+    lastSettings = settingsMsg(l, false);
+    broadcast(lastSettings);
+  });
   client.on("state", () => broadcast(stateMsg()));
   client.on("event", (l) => {
     try {
@@ -121,19 +153,19 @@ export async function startBridge(opts: BridgeOptions): Promise<Bridge> {
       return;
     }
     if (l.type === "process" && typeof l.name === "string" && (processes.has(l.name) || processes.size < MAX_PROCESSES)) processes.set(l.name, l);
-    if (!["hello", "state", "event", "reply"].includes(l.type)) broadcast({ kind: "line", line: l });
+    if (!["hello", "state", "event", "reply", "settings"].includes(l.type)) broadcast({ kind: "line", line: l });
   });
 
   let current: Promise<unknown> = Promise.resolve();
   /** Starts a validation run; resolves once the run has an id. `done` settles when it finishes. */
-  async function launch(setId: string): Promise<{ runId: string; done: Promise<ValidationRun> }> {
+  async function launch(setId: string, classes?: string[]): Promise<{ runId: string; done: Promise<ValidationRun> }> {
     if (validating) throw new Error("validation already running");
     validating = true;
     let onFirst!: (id: string) => void;
     const first = new Promise<string>((r) => (onFirst = r));
     let seen = false;
     const done = runSet({
-      client, store, setId, corpusDir: opts.corpusDir ?? DEFAULT_CORPUS_DIR, timeoutMs: opts.validationTimeoutMs, graceMs: opts.graceMs,
+      client, store, setId, classes, corpusDir: opts.corpusDir ?? DEFAULT_CORPUS_DIR, timeoutMs: opts.validationTimeoutMs, graceMs: opts.graceMs,
       onProgress: (run) => {
         broadcast({ kind: "run", run });
         if (!seen) {
@@ -149,8 +181,8 @@ export async function startBridge(opts: BridgeOptions): Promise<Bridge> {
     const runId = await Promise.race([first, done.then(() => first)]);
     return { runId, done };
   }
-  async function runValidation(setId: string): Promise<ValidationRun> {
-    return (await launch(setId)).done;
+  async function runValidation(setId: string, classes?: string[]): Promise<ValidationRun> {
+    return (await launch(setId, classes)).done;
   }
 
   // ---- HTTP ----
@@ -216,7 +248,7 @@ export async function startBridge(opts: BridgeOptions): Promise<Bridge> {
       // Run by the bridge itself (replay each corpus event, collect results).
       if (validating) return send(res, 409, { ok: false, error: "E_BUSY" }, origin);
       try {
-        const { runId, done } = await launch(v.args[0] as string);
+        const { runId, done } = await launch(v.args[0] as string, v.args[1] as string[] | undefined);
         done.catch(() => {});
         return send(res, 202, { ok: true, run_id: runId }, origin);
       } catch (e) {
@@ -281,6 +313,8 @@ export async function startBridge(opts: BridgeOptions): Promise<Bridge> {
           throw e;
         }
       }
+      const wm = /^\/api\/events\/([^/]*)\/waves$/.exec(path);
+      if (wm) return sendEventWaves(res, wm[1], origin);
       const m = /^\/api\/(events|runs)\/([^/]{1,128})$/.exec(path);
       if (m) {
         let id: string;
@@ -298,6 +332,42 @@ export async function startBridge(opts: BridgeOptions): Promise<Bridge> {
       if (!res.headersSent) send(res, 500, { error: "internal error" });
     }
   });
+
+  /** Z traces of an event's recording with each station's source citation (Event review). Bounded, ids validated. */
+  function sendEventWaves(res: http.ServerResponse, raw: string, origin: string | undefined) {
+    let id: string;
+    try {
+      id = decodeURIComponent(raw);
+    } catch {
+      return send(res, 400, { error: "bad event id" }, origin);
+    }
+    if (!EVENT_ID_RE.test(id)) return send(res, 400, { error: "bad event id" }, origin);
+    const ev = store.getEvent(id);
+    if (!ev) return send(res, 404, { error: "not found" }, origin);
+    const corpusId = typeof ev.corpus_id === "string" && CORPUS_ID_RE.test(ev.corpus_id) ? ev.corpus_id : null;
+    if (!corpusId) return send(res, 200, { event_id: id, corpus_id: null, stations: [] }, origin);
+    const dir = opts.corpusDir ?? DEFAULT_CORPUS_DIR;
+    const meta = corpusDetail(dir, corpusId);
+    const picked = Array.isArray(ev.picks) ? (ev.picks as { station?: unknown }[]).map((p) => p?.station).filter((x): x is string => typeof x === "string" && STATION_RE.test(x)) : [];
+    const cites = meta?.citations ?? [...new Set(picked)].map((station) => ({ station, net: station.split(".")[0], sta: station.split(".")[1] }));
+    const stations = cites.slice(0, MAX_WAVE_STATIONS).map((c) => {
+      const file = findQsr(dir, corpusId, c.station);
+      if (!file) return { ...c, missing: true };
+      try {
+        const t = readQsrZ50(file);
+        return { ...c, rate_hz: t.rate_hz, t0_ns: t.t0_ns, link_delay_ms: t.link_delay_ms, n: t.z.length, z: roundTrace(t.z) };
+      } catch (e) {
+        if (e instanceof QsrError) return { ...c, error: e.message };
+        throw e;
+      }
+    });
+    const body: Record<string, unknown> = { event_id: id, corpus_id: corpusId, stations };
+    if (meta) {
+      const { citations: _c, stations: _s, id: _i, ...rest } = meta;
+      for (const [k, v] of Object.entries(rest)) if (v !== undefined) body[k] = v;
+    }
+    return send(res, 200, body, origin);
+  }
 
   // ---- WebSocket upgrade: same-origin only ----
   server.on("upgrade", (req, socket, head) => {
@@ -319,6 +389,7 @@ export async function startBridge(opts: BridgeOptions): Promise<Bridge> {
       ws.on("message", () => {}); // read-only channel; commands go through POST /api/commands
       ws.send(JSON.stringify({ kind: "conn", ...(client.connected ? { status: "connected", last_seen: client.lastSeen } : lastConn) }));
       ws.send(JSON.stringify(stateMsg()));
+      if (lastSettings) ws.send(JSON.stringify(lastSettings));
       for (const p of processes.values()) ws.send(JSON.stringify({ kind: "line", line: p }));
     });
   });

@@ -9,6 +9,9 @@ export const DRILLS = ["cpu_hog", "kill_forecaster", "flatline_station", "kill_a
 export const COMMANDS = ["replay", "drill", "settings", "validate", "reset", "stop"] as const;
 /** What may be forwarded to statusd (target/statusd/cmd.c's allow-list; statusd answers validate E_CMD). */
 export const STATUSD_COMMANDS = ["replay", "drill", "settings", "reset", "stop"] as const;
+/** Corpus event classes (corpus manifest `class`): `validate <set> [classes]` may run a subset. */
+export const VALIDATION_CLASSES = ["local_stop", "local_no_stop", "teleseism", "glitch"] as const;
+export type ValidationClass = (typeof VALIDATION_CLASSES)[number];
 
 // Settings schema: exactly statusd's (target/statusd/cmd.c), whose per-key ranges are the detector's
 // (qs_det_settings_validate). Cross-key rules (lta_s >= 5 * sta_s, detrig_ratio < trigger_ratio,
@@ -65,8 +68,16 @@ export function validateCommand(cmd: unknown, args: unknown, rawLine?: string): 
     case "reset":
       return args.length === 0 || (args.length === 1 && args[0] === "force") ? { ok: true, cmd, args } : bad("E_ARG");
     case "replay":
-    case "validate":
       return args.length === 1 && typeof args[0] === "string" && ID_RE.test(args[0]) ? { ok: true, cmd, args } : bad("E_ARG");
+    case "validate": {
+      // [set_id] or [set_id, classes]: a non-empty list of distinct known classes
+      if (args.length < 1 || args.length > 2 || typeof args[0] !== "string" || !ID_RE.test(args[0])) return bad("E_ARG");
+      if (args.length === 1) return { ok: true, cmd, args };
+      const cl = args[1];
+      const known = VALIDATION_CLASSES as readonly unknown[];
+      if (!Array.isArray(cl) || cl.length === 0 || cl.length > known.length || new Set(cl).size !== cl.length || !cl.every((c) => known.includes(c))) return bad("E_ARG");
+      return { ok: true, cmd, args };
+    }
     case "drill":
       return args.length === 1 && typeof args[0] === "string" && (DRILLS as readonly string[]).includes(args[0])
         ? { ok: true, cmd, args }

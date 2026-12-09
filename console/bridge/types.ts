@@ -15,6 +15,8 @@ export interface Hello extends Line {
   stations: unknown[];
   assets: unknown[];
   settings?: unknown;
+  /** "dev-fixture" from the dev fake target only (console extension) */
+  source?: string;
 }
 export interface StateLine extends Line {
   type: "state";
@@ -55,6 +57,10 @@ export interface RunResult {
   got: "stop" | "no_stop" | "timeout" | "error";
   warning_s: number | null;
   decide_to_cmd_us: number | null;
+  /** statusd's event id for this replay (from `replay end`), for Event review; absent when no event was produced */
+  review_id?: string;
+  /** why the row is an error / timeout (e.g. "replay refused (E_ARG)") */
+  detail?: string;
 }
 export interface RunSummary {
   total: number;
@@ -77,4 +83,10 @@ export interface ValidationRun {
   planned: number;
   results: RunResult[];
   summary: RunSummary;
+  /** the class subset this run covers; absent = the whole set */
+  classes?: string[];
+  /** corpus id being replayed right now (status "running" only) */
+  current?: string;
+  /** run against the dev fake target (hello.source "dev-fixture"): never shown as a QNX run */
+  dev_fixture?: true;
 }

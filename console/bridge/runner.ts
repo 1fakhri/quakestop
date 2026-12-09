@@ -16,12 +16,16 @@ export interface RunOptions {
   corpusDir?: string;
   timeoutMs?: number; // per event, default 120 s
   graceMs?: number; // wait for budget/event after `replay end`, default 2000
+  /** run only the set's events of these corpus classes (manifest `class`); absent = all */
+  classes?: string[];
   onProgress?: (run: ValidationRun) => void;
 }
 
 interface SetEvent {
   id: string;
   expected: "stop" | "no_stop";
+  /** corpus manifest class (local_stop, local_no_stop, teleseism, glitch) */
+  class?: string;
 }
 
 export function canonicalJson(v: unknown): string {
@@ -50,14 +54,19 @@ export function loadSet(corpusDir: string, setId: string): SetEvent[] {
   const manPath = join(corpusDir, "out", "manifest.json");
   const manifest = existsSync(manPath) ? readJson(manPath) : undefined;
   const labels = new Map<string, string>();
-  if (manifest?.set_id === setId) for (const e of manifest.events ?? []) labels.set(e.event_id, e.expected);
+  const classes = new Map<string, string>();
+  if (manifest?.set_id === setId)
+    for (const e of manifest.events ?? []) {
+      labels.set(e.event_id, e.expected);
+      if (typeof e.class === "string") classes.set(e.event_id, e.class);
+    }
   const out: SetEvent[] = [];
   for (const e of set.events ?? []) {
     const id = e.event_id ?? e.id;
     const expected = e.expected ?? labels.get(id);
     if (typeof id !== "string" || !ID_RE.test(id)) throw new Error(`set ${setId}: invalid event id`);
     if (expected !== "stop" && expected !== "no_stop") throw new Error(`set ${setId}: no expected label for ${id} (build the corpus manifest)`);
-    out.push({ id, expected });
+    out.push({ id, expected, class: classes.get(id) });
   }
   if (out.length === 0) throw new Error(`set ${setId} has no events`);
   return out;
@@ -80,6 +89,8 @@ type Outcome = RunResult["got"] | "disconnected" | "end";
 async function replayOne(client: StatusdClient, ev: SetEvent, timeoutMs: number, graceMs: number): Promise<{ result: RunResult; aborted: boolean }> {
   return new Promise((resolve) => {
     let maxLevel = 0;
+    let reviewId: string | undefined;
+    let detail: string | undefined;
     let worstUs: number | null = null;
     let budget: Line | undefined;
     let startEventId: string | undefined;
@@ -99,12 +110,17 @@ async function replayOne(client: StatusdClient, ev: SetEvent, timeoutMs: number,
       let warning: number | null = null;
       if (decided === "stop" && budget) {
         const b = budget as any;
-        if ([b.wave_s, b.vote_s, b.link_ms].every((x) => typeof x === "number")) warning = b.wave_s - b.vote_s - b.link_ms / 1000 - (worstUs ?? 0) / 1e6;
+        // protocol: budget.warning_s = strong shaking at the site - the level-2 decision (null: never strong)
+        if ("warning_s" in b) warning = typeof b.warning_s === "number" && Number.isFinite(b.warning_s) ? b.warning_s : null;
+        else if ([b.wave_s, b.vote_s, b.link_ms].every((x) => typeof x === "number")) warning = b.wave_s - b.vote_s - b.link_ms / 1000 - (worstUs ?? 0) / 1e6;
       }
-      const out = {
-        result: { event_id: ev.id, expected: ev.expected, got: decided, warning_s: warning, decide_to_cmd_us: worstUs },
-        aborted: outcome === "disconnected",
-      };
+      if (outcome === "timeout") detail = `no replay end within ${Math.round(timeoutMs / 1000)} s`;
+      else if (outcome === "disconnected") detail = "statusd disconnected";
+      const result: RunResult = { event_id: ev.id, expected: ev.expected, got: decided, warning_s: warning, decide_to_cmd_us: worstUs };
+      const rid = reviewId ?? startEventId;
+      if (rid !== undefined) result.review_id = rid;
+      if (detail !== undefined) result.detail = detail;
+      const out = { result, aborted: outcome === "disconnected" };
       // After a timeout, best-effort `stop` so statusd is not left busy for the next event.
       if (outcome === "timeout") client.sendCommand("stop", []).then(() => {}, () => {}).then(() => resolve(out));
       else resolve(out);
@@ -118,9 +134,10 @@ async function replayOne(client: StatusdClient, ev: SetEvent, timeoutMs: number,
     const mine = (l: Line) => startEventId === undefined || l.event_id === startEventId;
     const onLine = (l: Line) => {
       if (l.type === "replay" && l.corpus_id === ev.id) {
-        if (l.phase === "start") startEventId = l.event_id as string;
+        if (l.phase === "start") startEventId = typeof l.event_id === "string" ? l.event_id : undefined;
         else if (l.phase === "end") {
           ended = true;
+          if (typeof l.event_id === "string") reviewId = l.event_id;
           // Protocol order is budget -> event -> end; tolerate other orders for up to graceMs.
           if (haveBudget()) finish("end");
           else graceTimer = setTimeout(() => finish("end"), graceMs);
@@ -150,7 +167,10 @@ async function replayOne(client: StatusdClient, ev: SetEvent, timeoutMs: number,
     client.on("conn", onConn);
     client.sendCommand("replay", [ev.id]).then(
       (r) => {
-        if (!r.ok) finish("error");
+        if (!r.ok) {
+          detail = `replay refused (${r.error ?? "error"}${typeof (r as any).detail === "string" ? `: ${(r as any).detail}` : ""})`;
+          finish("error");
+        }
       },
       () => finish("disconnected"),
     );
@@ -159,7 +179,9 @@ async function replayOne(client: StatusdClient, ev: SetEvent, timeoutMs: number,
 
 export async function runValidation(opts: RunOptions): Promise<ValidationRun> {
   const { client, store, setId } = opts;
-  const events = loadSet(opts.corpusDir ?? DEFAULT_CORPUS_DIR, setId);
+  const all = loadSet(opts.corpusDir ?? DEFAULT_CORPUS_DIR, setId);
+  const events = opts.classes ? all.filter((e) => e.class !== undefined && opts.classes!.includes(e.class)) : all;
+  if (events.length === 0) throw new Error(`set ${setId} has no events of class ${opts.classes?.join(", ")}`);
   const timeoutMs = opts.timeoutMs ?? 120_000;
   const run: ValidationRun = {
     id: `run-${Date.now().toString(36)}-${randomBytes(3).toString("hex")}`,
@@ -171,6 +193,8 @@ export async function runValidation(opts: RunOptions): Promise<ValidationRun> {
     results: [],
     summary: summarise([]),
   };
+  if (opts.classes) run.classes = [...opts.classes];
+  if (client.lastHello?.source === "dev-fixture") run.dev_fixture = true;
   const publish = () => {
     run.summary = summarise(run.results);
     store.saveRun(run);
@@ -178,6 +202,8 @@ export async function runValidation(opts: RunOptions): Promise<ValidationRun> {
   };
   publish();
   for (const ev of events) {
+    run.current = ev.id;
+    publish();
     const { result, aborted } = await replayOne(client, ev, timeoutMs, opts.graceMs ?? 2000);
     run.results.push(result);
     if (aborted) {
@@ -188,6 +214,7 @@ export async function runValidation(opts: RunOptions): Promise<ValidationRun> {
     publish();
   }
   if (run.status === "running") run.status = "done";
+  delete run.current;
   run.finished_at = Date.now();
   publish();
   return run;

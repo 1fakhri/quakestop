@@ -75,11 +75,28 @@ export interface CorpusEntry {
   expected?: "stop" | "no_stop";
   stations: string[];
   data_centre?: string;
+  /** seismic networks of the recording stations, e.g. "BK,NC" */
+  networks?: string;
+  /** epicentre -> protected site, great-circle km (absent for injected glitches) */
+  dist_km?: number;
+  /** recording length (n_samples at 100 Hz): a replay runs this long at 1x */
+  duration_s?: number;
+  /** observed intensity at the site (the label's basis) */
+  site_mmi?: number;
 }
 
-/** Replayable events from `out/manifest.json` and `out/hero/manifest.json` (hero first, deduped by id). */
-export function listCorpus(corpusDir: string): CorpusEntry[] {
-  const out = new Map<string, CorpusEntry>();
+const num = (x: unknown): number | undefined => (typeof x === "number" && Number.isFinite(x) ? x : undefined);
+
+/** Great-circle distance, km (haversine, R = 6371 km). */
+export function haversineKm(lat1: number, lon1: number, lat2: number, lon2: number): number {
+  const r = Math.PI / 180;
+  const a = Math.sin(((lat2 - lat1) * r) / 2) ** 2 + Math.cos(lat1 * r) * Math.cos(lat2 * r) * Math.sin(((lon2 - lon1) * r) / 2) ** 2;
+  return 2 * 6371 * Math.asin(Math.min(1, Math.sqrt(a)));
+}
+
+/** Manifest events from `out/hero/manifest.json` then `out/manifest.json` (hero first, deduped, ids validated). */
+function manifestEvents(corpusDir: string): any[] {
+  const out = new Map<string, any>();
   for (const rel of [["out", "hero", "manifest.json"], ["out", "manifest.json"]]) {
     const p = join(corpusDir, ...rel);
     if (!existsSync(p)) continue;
@@ -92,17 +109,64 @@ export function listCorpus(corpusDir: string): CorpusEntry[] {
     for (const e of Array.isArray(m?.events) ? m.events : []) {
       const id = e?.event_id;
       if (typeof id !== "string" || !CORPUS_ID_RE.test(id) || out.has(id)) continue;
-      out.set(id, {
-        id,
-        mag: typeof e.mag === "number" ? e.mag : undefined,
-        origin_time: typeof e.origin_time === "string" ? e.origin_time : undefined,
-        site: typeof e.site?.name === "string" ? e.site.name : undefined,
-        class: typeof e.class === "string" ? e.class : undefined,
-        expected: e.expected === "stop" || e.expected === "no_stop" ? e.expected : undefined,
-        stations: Array.isArray(e.stations) ? e.stations.map((s: any) => `${s.net}.${s.sta}`).filter((s: string) => STATION_RE.test(s)) : [],
-        data_centre: typeof e.data_centre === "string" ? e.data_centre : undefined,
-      });
+      out.set(id, e);
     }
   }
   return [...out.values()];
+}
+
+function entryOf(e: any): CorpusEntry {
+  const stations: string[] = Array.isArray(e.stations) ? e.stations.map((s: any) => `${s?.net}.${s?.sta}`).filter((s: string) => STATION_RE.test(s)) : [];
+  const nets = [...new Set(stations.map((s) => s.split(".")[0]))].sort().join(",");
+  const lat = num(e.lat), lon = num(e.lon), slat = num(e.site?.lat), slon = num(e.site?.lon);
+  const n = num(e.n_samples);
+  return {
+    id: e.event_id,
+    mag: num(e.mag),
+    origin_time: typeof e.origin_time === "string" ? e.origin_time : undefined,
+    site: typeof e.site?.name === "string" ? e.site.name : undefined,
+    class: typeof e.class === "string" ? e.class : undefined,
+    expected: e.expected === "stop" || e.expected === "no_stop" ? e.expected : undefined,
+    stations,
+    data_centre: typeof e.data_centre === "string" ? e.data_centre : undefined,
+    networks: typeof e.networks === "string" && /^[A-Z0-9,]{1,64}$/.test(e.networks) ? e.networks : nets || undefined,
+    dist_km: lat !== undefined && lon !== undefined && slat !== undefined && slon !== undefined ? Math.round(haversineKm(lat, lon, slat, slon) * 10) / 10 : undefined,
+    duration_s: n !== undefined && n > 0 ? n / 100 : undefined,
+    site_mmi: num(e.site_mmi),
+  };
+}
+
+export interface StationCitation {
+  station: string;
+  net: string;
+  sta: string;
+  dist_km?: number;
+  source_url?: string;
+  licence?: string;
+  retrieved?: string;
+}
+
+/** One manifest event with each station's source citation (for Event review), or undefined. */
+export function corpusDetail(corpusDir: string, corpusId: string): (CorpusEntry & { citations: StationCitation[] }) | undefined {
+  if (!CORPUS_ID_RE.test(corpusId)) return undefined;
+  const e = manifestEvents(corpusDir).find((x) => x.event_id === corpusId);
+  if (!e) return undefined;
+  const str = (x: unknown, max = 512) => (typeof x === "string" && x.length <= max ? x : undefined);
+  const citations: StationCitation[] = [];
+  for (const s of Array.isArray(e.stations) ? e.stations : []) {
+    const station = `${s?.net}.${s?.sta}`;
+    if (!STATION_RE.test(station) || citations.some((c) => c.station === station)) continue;
+    const url = str(s.source_url, 1024);
+    citations.push({
+      station, net: s.net, sta: s.sta, dist_km: num(s.dist_km),
+      source_url: url && /^https:\/\//.test(url) ? url : undefined,
+      licence: str(s.licence), retrieved: str(s.retrieved, 32),
+    });
+  }
+  return { ...entryOf(e), citations };
+}
+
+/** Replayable events from `out/manifest.json` and `out/hero/manifest.json` (hero first, deduped by id). */
+export function listCorpus(corpusDir: string): CorpusEntry[] {
+  return manifestEvents(corpusDir).map(entryOf);
 }

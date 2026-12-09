@@ -49,6 +49,21 @@ export class Store {
     const rows = this.db.prepare("SELECT json FROM runs ORDER BY started_at DESC, rowid DESC LIMIT ?").all(limit) as { json: string }[];
     return rows.map((r) => JSON.parse(r.json));
   }
+  /** Runs still "running" from a bridge that stopped mid-run can never finish: close them as errors. */
+  abandonRunning(now = Date.now()): number {
+    let n = 0;
+    for (const r of this.db.prepare("SELECT json FROM runs").all() as { json: string }[]) {
+      const run = JSON.parse(r.json) as ValidationRun;
+      if (run.status !== "running") continue;
+      run.status = "error";
+      run.error = "bridge stopped during the run";
+      run.finished_at = now;
+      delete run.current;
+      this.saveRun(run);
+      n++;
+    }
+    return n;
+  }
   runSettingsHash(id: string): string | undefined {
     return (this.db.prepare("SELECT settings_hash FROM runs WHERE id = ?").get(id) as { settings_hash: string } | undefined)?.settings_hash;
   }

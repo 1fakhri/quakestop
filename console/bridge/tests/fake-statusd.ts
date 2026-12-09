@@ -14,6 +14,8 @@ export interface Script {
   wave_s?: number;
   vote_s?: number;
   link_ms?: number;
+  /** budget.warning_s (protocol: only for a level-2 decision; null = never strong shaking) */
+  warning_s?: number | null;
 }
 
 export interface FakeOptions {
@@ -22,6 +24,10 @@ export interface FakeOptions {
   ring?: unknown[];
   replays?: Record<string, Script>;
   settings?: unknown;
+  /** hello.source (e.g. "dev-fixture") */
+  source?: string;
+  /** the detector refuses every settings revision: the old object comes back with rejected_rev + detail */
+  rejectSettings?: string;
 }
 
 export interface FakeStatusd {
@@ -69,6 +75,7 @@ export async function startFake(opts: FakeOptions): Promise<FakeStatusd> {
         mode: "dense",
         stations: [],
         assets: [],
+        ...(opts.source ? { source: opts.source } : {}),
         ...(opts.settings !== undefined ? { settings: opts.settings } : {}),
       }),
     );
@@ -123,6 +130,7 @@ export async function startFake(opts: FakeOptions): Promise<FakeStatusd> {
               vote_s: sc.vote_s ?? 2,
               decide_to_cmd_us: { "train-1": sc.worst_us ?? 0 },
               worst_us: sc.worst_us ?? 0,
+              ...(sc.warning_s !== undefined ? { warning_s: sc.warning_s } : {}),
             });
             if (sc.order === "reversed") {
               broadcast("replay", { phase: "end", event_id: eid, corpus_id: cid });
@@ -134,6 +142,10 @@ export async function startFake(opts: FakeOptions): Promise<FakeStatusd> {
           }, sc.delayMs ?? 5);
         } else if (msg.cmd === "settings") {
           sock.write(line("reply", ok));
+          if (opts.rejectSettings !== undefined) {
+            broadcast("settings", { settings: opts.settings, settings_rev: rev, rejected_rev: rev + 1, detail: opts.rejectSettings });
+            continue;
+          }
           opts.settings = msg.args[0];
           broadcast("settings", { settings: msg.args[0], settings_rev: ++rev });
         } else {
