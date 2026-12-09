@@ -275,6 +275,37 @@ static void hello_and_connect_lines(void)
                      "\"spike_veto\":false,\"glitch_veto\":true},\"settings_rev\":0}"));
     CHECK(line_is(2, "{\"type\":\"process\",\"seq\":3,\"t\":\"2000\",\"name\":\"detector\",\"pid\":4107,"
                      "\"prio\":60,\"policy\":\"FIFO\",\"state\":\"running\",\"restarts\":0}"));
+    /* supervisor fields (Task 7): last_restart (ns string), backoff_ms, storm, optional/missing;
+     * each only when set, so a plain running line stays as above */
+    cap_reset();
+    qs_process_status_t q = p;
+    snprintf(q.name, sizeof q.name, "crasher-with-a-31-char-name-xyz");
+    q.pid = 4294967295u;
+    q.prio = 254;
+    q.policy = QS_POL_OTHER;
+    q.state = QS_PROC_BACKOFF;
+    q.restarts = 4294967295u;
+    q.last_restart_ns = 18446744073709551615ull;
+    q.backoff_ms = 5000;
+    q.flags = QS_PROC_F_STORM | QS_PROC_F_OPTIONAL | QS_PROC_F_MISSING;
+    SEND(q, 3000);
+    CHECK(cap_n == 1 && line_is(0, "{\"type\":\"process\",\"seq\":4,\"t\":\"3000\",\"name\":\"crasher-with-a-31-char-name-xyz\","
+                                   "\"pid\":4294967295,\"prio\":254,\"policy\":\"OTHER\",\"state\":\"backoff\",\"restarts\":4294967295,"
+                                   "\"last_restart\":\"18446744073709551615\",\"backoff_ms\":5000,\"storm\":true,\"optional\":true,"
+                                   "\"missing\":true}"));
+    CHECK(cap_n == 1 && strlen(cap_line(0)) <= QS_SD_PROCLINE_MAX);
+    SEND(q, 3001);                       /* unchanged */
+    CHECK(cap_n == 1);
+    q.backoff_ms = 2500;                 /* a field-only change is a change */
+    SEND(q, 3002);
+    CHECK(cap_n == 2 && strstr(cap_line(1), "\"backoff_ms\":2500"));
+    q.flags = 0;
+    q.backoff_ms = 0;
+    SEND(q, 3003);
+    CHECK(cap_n == 3 && !strstr(cap_line(2), "storm") && !strstr(cap_line(2), "backoff_ms") && strstr(cap_line(2), "last_restart"));
+    snprintf(q.name, sizeof q.name, "bad\"name");     /* outside [A-Za-z0-9_.-]: dropped */
+    SEND(q, 3004);
+    CHECK(cap_n == 3);
     /* sparse mode */
     qs_sd_init(&sd, BOOT, &line, QS_CFG_ONSITE, STS, 3, &set0, 0, cap_fn, NULL);
     cap_reset();

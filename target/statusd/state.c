@@ -266,6 +266,11 @@ static void process_line(qs_sd_t *sd, uint64_t now, const qs_sd_proc_t *p, qs_sd
     qs_jw_key(w, "policy");   qs_jw_str(w, p->policy == QS_POL_FIFO ? "FIFO" : p->policy == QS_POL_RR ? "RR" : "OTHER");
     qs_jw_key(w, "state");    qs_jw_str(w, p->state >= 0 && p->state <= 3 ? st[p->state] : "dead");
     qs_jw_key(w, "restarts"); qs_jw_u64(w, p->restarts);
+    if (p->last_restart_ns) { qs_jw_key(w, "last_restart"); qs_jw_u64s(w, p->last_restart_ns); }
+    if (p->backoff_ms) { qs_jw_key(w, "backoff_ms"); qs_jw_u64(w, p->backoff_ms); }
+    if (p->flags & QS_PROC_F_STORM) { qs_jw_key(w, "storm"); qs_jw_bool(w, 1); }
+    if (p->flags & QS_PROC_F_OPTIONAL) { qs_jw_key(w, "optional"); qs_jw_bool(w, 1); }
+    if (p->flags & QS_PROC_F_MISSING) { qs_jw_key(w, "missing"); qs_jw_bool(w, 1); }
     end_to(sd, w, fn, ctx);
 }
 
@@ -766,6 +771,9 @@ static void on_process(qs_sd_t *sd, const qs_process_status_t *p, uint64_t now)
     char name[sizeof sd->proc[0].name];
     bounded(name, sizeof name, p->name, sizeof p->name);
     if (!name[0]) { sd->n_bad++; return; }
+    for (const char *c = name; *c; c++)       /* procs.conf names: keeps the line within QS_SD_PROCLINE_MAX */
+        if (!((*c >= 'a' && *c <= 'z') || (*c >= 'A' && *c <= 'Z') || (*c >= '0' && *c <= '9') || *c == '_' || *c == '.' ||
+              *c == '-')) { sd->n_bad++; return; }
     int slot = -1, free_ = -1;
     for (int i = 0; i < QS_SD_MAX_PROC; i++) {
         if (sd->proc[i].used && !strcmp(sd->proc[i].name, name)) slot = i;
@@ -779,7 +787,8 @@ static void on_process(qs_sd_t *sd, const qs_process_status_t *p, uint64_t now)
     }
     qs_sd_proc_t *q = &sd->proc[slot];
     if (q->used && q->pid == p->pid && q->prio == p->prio && q->policy == p->policy && q->state == p->state &&
-        q->restarts == p->restarts) return;
+        q->restarts == p->restarts && q->last_restart_ns == p->last_restart_ns && q->backoff_ms == p->backoff_ms &&
+        q->flags == p->flags) return;
     q->used = 1;
     snprintf(q->name, sizeof q->name, "%s", name);
     q->pid = p->pid;
@@ -787,6 +796,9 @@ static void on_process(qs_sd_t *sd, const qs_process_status_t *p, uint64_t now)
     q->policy = p->policy;
     q->state = p->state;
     q->restarts = p->restarts;
+    q->last_restart_ns = p->last_restart_ns;
+    q->backoff_ms = p->backoff_ms;
+    q->flags = p->flags & (QS_PROC_F_STORM | QS_PROC_F_OPTIONAL | QS_PROC_F_MISSING);
     process_line(sd, now, q, sd->emit, sd->emit_ctx);
 }
 

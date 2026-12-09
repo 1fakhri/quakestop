@@ -44,9 +44,10 @@
 /* Worst-case bytes of the burst qs_sd_connect() writes to one client (statusd's per-client output
  * ring must hold it, plus live lines arriving meanwhile): hello and settings (each bounded by one
  * line), 32 ring events (the event object is bounded by QS_SD_EV_MAX, its line header by 160 bytes)
- * and one process line (<= 256 bytes: name <= 31) per process slot, each with its '\n'. */
+ * and one process line per process slot, each with its '\n'. A process line is at most ~320 bytes:
+ * name <= 31 chars of [A-Za-z0-9_.-] (no escapes), every number at its widest, all optional fields. */
 #define QS_SD_EVLINE_MAX  (QS_SD_EV_MAX + 160)
-#define QS_SD_PROCLINE_MAX 256
+#define QS_SD_PROCLINE_MAX 384
 #define QS_SD_CONNECT_MAX (2 * (QS_SD_LINE_MAX + 1) + QS_SD_RING * (QS_SD_EVLINE_MAX + 1) + \
                            QS_SD_MAX_PROC * (QS_SD_PROCLINE_MAX + 1))
 _Static_assert(QS_SD_EVLINE_MAX <= QS_SD_LINE_MAX, "an event line must fit one line");
@@ -135,6 +136,8 @@ typedef struct {
     char     name[32];
     uint32_t pid, restarts;
     int      prio, policy, state;
+    uint64_t last_restart_ns;        /* supervisor fields (Task 7), each in the line only when set */
+    uint32_t backoff_ms, flags;
 } qs_sd_proc_t;
 
 typedef struct {

@@ -83,6 +83,7 @@
 
 #include "qs_proto.h"
 #include "qs_time.h"
+#include "qs_link.h"
 #include "json.h"
 #include "cmd.h"
 #include "state.h"
@@ -115,6 +116,9 @@ static pthread_mutex_t g_core, g_net, g_parse;
 static qs_det_conf_t g_conf_base;          /* settings.conf at start: mode / stations / assets kept on rewrite */
 static int g_wake[2] = { -1, -1 };
 static atomic_int g_wave_rescan;
+#define SUPLINK_PRIO       25
+#define SUPLINK_TIMEOUT_MS 200
+static qs_link_t *g_suplink;              /* status copies to qs/supervisor (NULL: none) */
 static atomic_int g_ready;                 /* set after the uid drop: the worker runs nothing before */
 
 /* worker, network and wave threads start before the uid drop (SCHED_FIFO) but do nothing until it */
@@ -1040,6 +1044,10 @@ int main(int argc, char **argv)
     pthread_sigmask(SIG_BLOCK, &blk, NULL);
     if (start_thread(worker_thread, NULL, g_prio) || start_thread(net_thread, NULL, g_prio) ||
         start_thread(wave_thread, NULL, WAVE_PRIO)) { perror("statusd: threads"); return 1; }
+    /* the supervisor's copy of the run statuses (drill evaluation, Task 7): drop-oldest, never blocks
+     * this loop. FIFO 25: below statusd itself, above the cpu_hog drill's load (15). */
+    g_suplink = qs_link_start(QS_CH_SUPERVISOR, SUPLINK_PRIO, SUPLINK_TIMEOUT_MS);
+    if (!g_suplink) logf_("statusd: qs_link qs/supervisor: %s (drills cannot be judged)", strerror(errno));
     pthread_sigmask(SIG_UNBLOCK, &blk, NULL);
 
     /* ---- drop root. Abilities kept for the non-root domain: PROCMGR_AID_CONNECTION only
@@ -1098,6 +1106,9 @@ int main(int argc, char **argv)
         if (msg.type == QS_ST_CMD) { local_cmd(rcvid, &info, (const qs_st_cmd_t *)msg.buf, len); continue; }
         if (msg.type < QS_ST_MIN || msg.type > QS_ST_MAX) { MsgError(rcvid, ENOSYS); continue; }
         MsgReply(rcvid, EOK, NULL, 0);                    /* first: the sender never waits on the network */
+        if (g_suplink && (msg.type == QS_ST_DECISION || msg.type == QS_ST_TRIGGER || msg.type == QS_ST_ASSET ||
+                          msg.type == QS_ST_REPLAY || msg.type == QS_ST_DETNOTE))
+            qs_link_post(g_suplink, msg.buf, len);        /* copied; process/drill lines are not echoed back */
         if (msg.type == QS_ST_REPLAY && len >= sizeof(qs_replay_status_t)) {
             qs_replay_status_t rs;
             memcpy(&rs, msg.buf, sizeof rs);
