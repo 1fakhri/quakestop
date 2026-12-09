@@ -96,7 +96,7 @@ $(OUT)/replayer: $(HERE)replayer/replayer.c $(REPLAY_OBJ) $(LINK_OBJ) $(HDRS)
 	$(CC) $(QNXFLAGS) $< $(REPLAY_OBJ) $(LINK_OBJ) $(LIBM) -o $@
 
 $(OUT)/detector: $(HERE)detector/detector.c $(DETECT_OBJ) $(LINK_OBJ) $(OUT)/libqsdsp.a $(HDRS)
-	$(CC) $(QNXFLAGS) $< $(DETECT_OBJ) $(LINK_OBJ) $(OUT)/libqsdsp.a $(LIBM) -o $@
+	$(CC) $(QNXFLAGS) $< $(DETECT_OBJ) $(LINK_OBJ) $(OUT)/libqsdsp.a $(LIBM) -lslog2 -o $@
 
 $(OUT)/qs_probe: $(HERE)tools/qs_probe.c $(REPLAY_OBJ) $(HDRS)
 	$(CC) $(QNXFLAGS) $< $(REPLAY_OBJ) $(LIBM) -o $@

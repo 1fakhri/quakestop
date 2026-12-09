@@ -154,6 +154,9 @@ typedef struct {
 #define QS_DN_FALLBACK      4   /* a = 1 dense -> on-site fallback, 0 dense restored; b = healthy count */
 #define QS_DN_SETTINGS      5   /* a = 1 applied / 0 rejected (old kept), b = settings_rev */
 #define QS_DN_STATION       6   /* source = station, a = 1 opened / 0 lost */
+#define QS_DN_SPIKE_VETO    7   /* source = station: its pick had QS_H_SPIKE in [pick - 0.5 s, pick + 3 s];
+                                 * it may neither decide nor vote for that pick */
+#define QS_DN_PULSE_DROPPED 8   /* a = pulse code, b = sender euid: ESCALATE/SETTINGS from an unexpected uid */
 #define QS_ESC_OK           0
 #define QS_ESC_NO_EVENT     1   /* no event open */
 #define QS_ESC_NO_DECISION  2   /* event open but nothing decided yet: the AI never creates one */

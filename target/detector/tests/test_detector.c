@@ -7,6 +7,7 @@
  * With a corpus dir, the whole validation manifest (out/manifest.json) is also run and a confusion
  * table (expected vs got) plus timing statistics are printed. */
 #include <dirent.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -19,6 +20,8 @@
 
 static const char *g_corpus;     /* corpus/out, or NULL */
 static int g_known;              /* known discrepancies (printed loudly, reported, not failures) */
+static int g_veto = -1;          /* -1: settings decide; 0/1 override spike_veto (env QS_TEST_VETO) */
+static float g_offset = NAN;     /* NAN: the core's QS_DET_PGV_LOG10_CA; else override (fit, A/B) */
 
 /* ------------------------------------------------------------------ event loading */
 typedef struct {
@@ -72,6 +75,8 @@ static int open_event(const char *id, ev_t *e)
     char dir[1024];
     snprintf(dir, sizeof dir, "%s/%s", g_corpus, id);
     if (load_event(dir, e) == 0) return 0;
+    snprintf(dir, sizeof dir, "%s/train/%s", g_corpus, id);
+    if (load_event(dir, e) == 0) return 0;
     snprintf(dir, sizeof dir, "%s/hero/%s", g_corpus, id);
     return load_event(dir, e);
 }
@@ -80,8 +85,13 @@ static int open_event(const char *id, ev_t *e)
 typedef struct {
     int flat_station;  double flat_from_s;    /* QS_INJ_FLATLINE: hold the last real sample */
     int stale_station; double stale_from_s;   /* QS_INJ_GAP: stop delivering */
+    int shift_station; double shift_s;        /* station clock wrong: t_origin += shift_s */
+    int lat_station;   double lat_s;          /* extra link latency: arrival += lat_s */
+    int disorder_station;                     /* packets 10j+4 and 10j+5 delivered swapped */
 } faults_t;
-static const faults_t NO_FAULTS = { -1, 0, -1, 0 };
+#define FAULTS_NONE .flat_station = -1, .stale_station = -1, .shift_station = -1, .lat_station = -1, \
+                    .disorder_station = -1
+static const faults_t NO_FAULTS = { FAULTS_NONE };
 
 #define MAX_DEC 16
 typedef struct {
@@ -96,6 +106,7 @@ typedef struct {
     /* the largest on-site estimate each station produced over the whole run (any pick) */
     int acc_has[QS_DET_MAX_ST]; float acc_mmi[QS_DET_MAX_ST], acc_pd[QS_DET_MAX_ST], acc_tc[QS_DET_MAX_ST];
     uint32_t ev_seq_at_first_dec;
+    int spike_pkts[QS_DET_MAX_ST], spike_runs[QS_DET_MAX_ST], spike_maxrun[QS_DET_MAX_ST], spike_prev[QS_DET_MAX_ST];
 } result_t;
 
 /* Called for every output message; may act on the core (e.g. escalate). */
@@ -139,7 +150,10 @@ static void run_event(const ev_t *e, const qs_det_settings_t *s, const faults_t 
                       hook_fn hook, void *ctx, result_t *r, qs_det_t *d)
 {
     memset(r, 0, sizeof *r);
-    qs_det_init(d, s, e->n);
+    qs_det_settings_t s2 = *s;
+    if (g_veto >= 0) s2.spike_veto = g_veto;
+    qs_det_init(d, &s2, e->n);
+    if (!isnan(g_offset)) d->pgv_log10_offset = g_offset;
     qs_health_t h[QS_DET_MAX_ST];
     uint32_t next[QS_DET_MAX_ST], npk[QS_DET_MAX_ST];
     float hold[QS_DET_MAX_ST][3];
@@ -153,13 +167,16 @@ static void run_event(const ev_t *e, const qs_det_settings_t *s, const faults_t 
     }
     uint64_t t0 = e->q[0].t0_ns, next_tick = t0;
     for (;;) {
-        /* earliest pending packet across stations */
+        /* earliest pending packet across stations (a slot's arrival: see slot_pkt) */
         int best = -1;
         uint64_t best_arr = 0;
         for (int i = 0; i < e->n; i++) {
             if (next[i] >= npk[i]) continue;
-            uint64_t org = e->q[i].t0_ns + (uint64_t)next[i] * QS_PKT_MAX * (QS_NS_PER_S / QS_RATE_HZ);
+            uint32_t k0 = next[i];
+            if (f && i == f->disorder_station && k0 % 10 == 4 && k0 + 1 < npk[i]) k0++;   /* 5 arrives first */
+            uint64_t org = e->q[i].t0_ns + (uint64_t)k0 * QS_PKT_MAX * (QS_NS_PER_S / QS_RATE_HZ);
             uint64_t arr = org + (uint64_t)e->q[i].link_delay_ms * 1000000ull;
+            if (f && i == f->lat_station) arr += (uint64_t)(f->lat_s * 1e9);
             if (best < 0 || arr < best_arr) { best = i; best_arr = arr; }
         }
         if (best < 0) break;
@@ -171,6 +188,8 @@ static void run_event(const ev_t *e, const qs_det_settings_t *s, const faults_t 
         int i = best;
         const qs_qsr_t *q = &e->q[i];
         uint32_t k = next[i]++;
+        if (f && i == f->disorder_station && k + 1 < npk[i] && (k % 10 == 4 || k % 10 == 5))
+            k ^= 1u;                                   /* slot 4 carries packet 5, slot 5 packet 4 */
         double t_rel = (double)k * 0.1;
         if (f && i == f->stale_station && t_rel >= f->stale_from_s) continue;   /* dropped */
         qs_pkt_t p;
@@ -180,6 +199,7 @@ static void run_event(const ev_t *e, const qs_det_settings_t *s, const faults_t 
         if (n > QS_PKT_MAX) n = QS_PKT_MAX;
         p.n = (uint16_t)n;
         p.t_origin_ns = q->t0_ns + (uint64_t)i0 * (QS_NS_PER_S / QS_RATE_HZ);
+        if (f && i == f->shift_station) p.t_origin_ns += (uint64_t)(int64_t)(f->shift_s * 1e9);
         p.t_arrival_ns = best_arr;
         int nan = 0;
         for (uint32_t j = 0; j < n; j++) {
@@ -194,6 +214,12 @@ static void run_event(const ev_t *e, const qs_det_settings_t *s, const faults_t 
         }
         if (nan) continue;                            /* replayer: NaN packet not written */
         p.flags = qs_health_update(&h[i], &p, best_arr);   /* station_rm */
+        if (p.flags & QS_H_SPIKE) {
+            r->spike_pkts[i]++;
+            if (!r->spike_prev[i]) r->spike_runs[i]++;
+            r->spike_prev[i]++;
+            if (r->spike_prev[i] > r->spike_maxrun[i]) r->spike_maxrun[i] = r->spike_prev[i];
+        } else r->spike_prev[i] = 0;
         qs_det_packet(d, i, &p, best_arr, best_arr);
         drain(d, r, hook, ctx);
     }
@@ -267,6 +293,10 @@ static void intensity_wu_kanamori_worden(void)
     float prev = 0.0f; int mono = 1;
     for (float pd = 1e-4f; pd < 100.0f; pd *= 1.3f) { float m = qs_det_mmi_from_pd(pd); if (m < prev) mono = 0; prev = m; }
     CHECK(mono);
+    /* the regional correction is an offset on log10 PGV: c = 0 is the plain relation */
+    CHECK(qs_det_onsite_mmi_offset(0.031f, 0.0f) == qs_det_mmi_from_pd(0.031f));
+    CHECK_NEAR(qs_det_onsite_mmi_offset(1.0f, -0.2f), 2.89 + 3.16 * (1.642 - 0.2), 0.002);
+    CHECK(qs_det_onsite_mmi(0.031f) == qs_det_onsite_mmi_offset(0.031f, QS_DET_PGV_LOG10_CA));
 }
 
 static void settings_validate_and_parse(void)
@@ -415,16 +445,10 @@ static void napa_no_stop_at_oakland(void)
     run_event(&e, &s, &NO_FAULTS, 0, NULL, NULL, &r, &d);
     print_result(NAPA, &e, &r);
     printf("    Napa (label no_stop, measured site MMI 2.84): max level %d\n", r.max_level);
-    /* KNOWN DISCREPANCY, not tuned away: the on-site layer (Wu & Kanamori 2005 Pd->PGV, Worden 2012
-     * PGV->MMI) estimates MMI ~4 at all three stations, above the stop threshold, while the label
-     * is Worden's PGA->MMI at the site station (2.84). See task-4-report.md. Becomes a CHECK
-     * again once the controller rules on labels vs estimator. */
-    if (r.max_level >= 2) {
-        g_known++;
-        printf("  KNOWN DISCREPANCY napa: level %d, est_mmi %.2f at %s (Pd %.4f cm, tau_c %.2f s); "
-               "label no_stop (site MMI 2.84, PGA-based)\n", r.max_level, (double)r.dec[0].est_mmi,
-               e.id[r.dec[0].source], (double)r.dec[0].pd_cm, (double)r.dec[0].tau_c_s);
-    }
+    /* With the California correction (QS_DET_PGV_LOG10_CA, fitted on the training set only) the
+     * on-site estimate is 3.92 at BK.BRK (uncorrected 4.15): below the 4.0 stop threshold, so the
+     * former KNOWN DISCREPANCY is a CHECK again. Margin 0.08 MMI: see task-4-report.md. */
+    CHECK(r.max_level < 2);
     CHECK(r.n_dec >= 1 && r.max_level >= 1);       /* it does trigger, vote and estimate */
     free_event(&e);
 }
@@ -446,7 +470,8 @@ static void dense_fallback_flat_and_stale_still_decides(void)
 {
     ev_t e; REQUIRE_EVENT(RIDGECREST, &e);
     qs_det_settings_t s = defaults();
-    faults_t f = { 1, 5.0, 2, 5.0 };
+    faults_t f = { FAULTS_NONE };
+    f.flat_station = 1; f.flat_from_s = 5.0; f.stale_station = 2; f.stale_from_s = 5.0;
     result_t r; static qs_det_t d;
     run_event(&e, &s, &f, 0, NULL, NULL, &r, &d);
     print_result("ridgecrest SRT flat + WBM stale", &e, &r);
@@ -473,6 +498,159 @@ static void dense_fallback_flat_and_stale_still_decides(void)
         break;
     }
     free_event(&e);
+}
+
+/* Finding 1: a station whose clock runs ahead (flagged SKEW, excluded), one with extra latency
+ * below STALE, and packet disorder must not age the other stations' picks: Ridgecrest still stops
+ * by vote within budget, and the late station's own pick lives long enough to finish its window. */
+static int ridgecrest_l2(const result_t *r, const qs_decision_status_t **out)
+{
+    for (int i = 0; i < r->n_dec && i < MAX_DEC; i++) if (r->dec[i].level == 2) { *out = &r->dec[i]; return 1; }
+    return 0;
+}
+
+static void skewed_clock_station_does_not_blind(void)
+{
+    ev_t e; REQUIRE_EVENT(RIDGECREST, &e);
+    for (int st = 0; st < e.n; st++) {
+        qs_det_settings_t s = defaults();
+        faults_t f = { FAULTS_NONE }; f.shift_station = st; f.shift_s = 2.0;
+        result_t r; static qs_det_t d;
+        run_event(&e, &s, &f, 0, NULL, NULL, &r, &d);
+        const qs_decision_status_t *x = NULL;
+        int ok = ridgecrest_l2(&r, &x);
+        printf("    %s clock +2 s: max level %d", e.id[st], r.max_level);
+        if (ok) printf(", stop %.3f s after the first pick, mode %d, healthy 0x%x, source %s", dsec(x->t_ns, x->event_ns),
+                       x->mode, x->healthy_mask, e.id[x->source]);
+        printf("\n");
+        CHECK(ok);
+        if (ok) {
+            CHECK(dsec(x->t_ns, x->event_ns) <= 4.5);
+            CHECK(x->mode == QS_DMODE_VOTE && !((x->healthy_mask >> st) & 1u));   /* SKEW excluded it */
+        }
+    }
+    free_event(&e);
+}
+
+static void late_station_keeps_its_pick(void)
+{
+    ev_t e; REQUIRE_EVENT(RIDGECREST, &e);
+    for (int st = 0; st < e.n; st++) {
+        qs_det_settings_t s = defaults();
+        faults_t f = { FAULTS_NONE }; f.lat_station = st; f.lat_s = 0.8;
+        result_t r; static qs_det_t d;
+        run_event(&e, &s, &f, 0, NULL, NULL, &r, &d);
+        const qs_decision_status_t *x = NULL;
+        int ok = ridgecrest_l2(&r, &x);
+        printf("    %s +0.8 s latency (link %u ms): max level %d%s, its own on-site estimate %s (MMI %.2f)\n",
+               e.id[st], e.q[st].link_delay_ms, r.max_level, ok ? "" : " NO STOP",
+               r.acc_has[st] ? "completed" : "NEVER COMPLETED", (double)r.acc_mmi[st]);
+        CHECK(ok);
+        if (ok) CHECK(dsec(x->t_ns, x->event_ns) <= 4.5 + 0.8);
+        CHECK(r.acc_has[st]);       /* its pick was not expired by the others' (earlier) data time */
+    }
+    free_event(&e);
+}
+
+static void packet_disorder_still_decides(void)
+{
+    ev_t e; REQUIRE_EVENT(RIDGECREST, &e);
+    for (int st = 0; st < e.n; st++) {
+        qs_det_settings_t s = defaults();
+        faults_t f = { FAULTS_NONE }; f.disorder_station = st;
+        result_t r; static qs_det_t d;
+        run_event(&e, &s, &f, 0, NULL, NULL, &r, &d);
+        const qs_decision_status_t *x = NULL;
+        int ok = ridgecrest_l2(&r, &x);
+        printf("    %s packets 4/5 of every 10 swapped: max level %d", e.id[st], r.max_level);
+        if (ok) printf(", stop %.3f s after the first pick", dsec(x->t_ns, x->event_ns));
+        printf("\n");
+        CHECK(ok);
+        if (ok) CHECK(dsec(x->t_ns, x->event_ns) <= 4.5);
+    }
+    free_event(&e);
+}
+
+/* Finding 2, synthetic: station A picks a small arrival (MMI < slow), station B picks a large one
+ * 1.0 s later; B's on-site window completes 4.0 s after A's pick. The 2-of-3 vote (A + B) must
+ * still stand then: pick life >= vote window + on-site window + margin. */
+static uint32_t g_lcg = 12345u;
+static float noise1(void) { g_lcg = g_lcg * 1664525u + 1013904223u; return ((float)(g_lcg >> 8) / 16777216.0f - 0.5f); }
+
+static void synth_event(ev_t *e, int n, const double *t_p, const double *amp, double dur_s)
+{
+    memset(e, 0, sizeof *e);
+    e->n = n;
+    uint32_t ns = (uint32_t)(dur_s * QS_RATE_HZ);
+    for (int i = 0; i < n; i++) {
+        qs_qsr_t *q = &e->q[i];
+        snprintf(q->net, sizeof q->net, "XX"); snprintf(q->sta, sizeof q->sta, "S%d", i);
+        snprintf(e->id[i], sizeof e->id[0], "XX.S%d", i);
+        q->rate_hz = QS_RATE_HZ; q->n = ns; q->t0_ns = 1700000000ull * QS_NS_PER_S; q->link_delay_ms = 100;
+        q->zne = malloc(sizeof(float) * 3 * ns);
+        for (uint32_t j = 0; j < ns; j++) {
+            double t = (double)j / QS_RATE_HZ, z = 2e-4 * noise1();
+            if (amp[i] > 0 && t >= t_p[i] && t < t_p[i] + 6.0)
+                z += amp[i] * sin(12.566370614359172 * (t - t_p[i])) * fmin(1.0, (t - t_p[i]) / 0.3);
+            q->zne[3 * j] = (float)z; q->zne[3 * j + 1] = 2e-4f * noise1(); q->zne[3 * j + 2] = 2e-4f * noise1();
+        }
+    }
+}
+
+static void second_picker_carries_the_estimate(void)
+{
+    /* 2 Hz: Pd ~ amp / (2 pi 2)^2. A: 3e-3 m/s^2 -> ~0.002 cm (MMI ~2.5); B: 0.16 m/s^2 -> ~0.1 cm */
+    const double t_p[3] = { 40.0, 41.0, 0 }, amp[3] = { 3e-3, 0.16, 0 };
+    ev_t e; synth_event(&e, 3, t_p, amp, 70.0);
+    qs_det_settings_t s = defaults();
+    result_t r; static qs_det_t d;
+    run_event(&e, &s, &NO_FAULTS, 0, NULL, NULL, &r, &d);
+    print_result("synthetic A small at 40 s, B large at 41 s", &e, &r);
+    CHECK(r.n_trig >= 2 && r.acc_has[0] && r.acc_has[1]);
+    CHECK(r.acc_mmi[0] < s.mmi_slow && r.acc_mmi[1] >= s.mmi_stop);
+    const qs_decision_status_t *x = NULL;
+    CHECK(ridgecrest_l2(&r, &x));
+    if (x) {
+        double lat = dsec(x->t_ns, x->event_ns);
+        printf("    stop %.3f s after A's pick (old pick life 3.5 s would have dropped A), source %s\n", lat, e.id[x->source]);
+        CHECK(x->source == 1 && x->mode == QS_DMODE_VOTE && x->n_picks == 2);
+        CHECK(lat > 3.5 && lat < 4.5);
+    }
+    free_event(&e);
+}
+
+/* The pre-event CI.LRL pick and the BK.YUBA noise trigger still expire (pick life 6.5 s). */
+static void pick_life_still_expires_stray_picks(void)
+{
+    qs_det_settings_t s = defaults();
+    qs_det_t d; qs_det_init(&d, &s, 3);
+    CHECK_NEAR((double)(qs_ns_from_s(s.vote_window_s + QS_ONSITE_WINDOW_S + QS_DET_PICK_MARGIN_S)) * 1e-9, 6.5, 1e-6);
+    /* a lone pick at A, then nothing: the event closes "no consensus" once A's own data is 6.5 s past it */
+    const double t_p[3] = { 40.0, 0, 0 }, amp[3] = { 3e-3, 0, 0 };
+    ev_t e; synth_event(&e, 3, t_p, amp, 60.0);
+    result_t r; static qs_det_t dd;
+    run_event(&e, &s, &NO_FAULTS, 0, NULL, NULL, &r, &dd);
+    CHECK(r.n_end >= 1 && strstr(r.last_end.text, "no consensus") != NULL && r.max_level == 0);
+    printf("    lone pick: %s (%.2f s after the pick)\n", r.last_end.text, dsec(r.last_end.t_ns, r.first_trig.t_ns));
+    CHECK(dsec(r.last_end.t_ns, r.first_trig.t_ns) > 6.5 && dsec(r.last_end.t_ns, r.first_trig.t_ns) < 7.5);
+    free_event(&e);
+}
+
+static void apply_settings_rejects_k_above_n(void)
+{
+    qs_det_t d;
+    qs_det_settings_t s = defaults();
+    qs_det_init(&d, &s, 3);
+    qs_det_settings_t b = s; b.vote_k = 4; b.rev = 3;
+    const char *err = NULL;
+    CHECK(qs_det_apply_settings(&d, &b, 1, &err) == -1 && err && strstr(err, "vote_k"));
+    CHECK(d.cfg.vote_k == 2);
+    b.vote_k = 3;
+    CHECK(qs_det_apply_settings(&d, &b, 2, &err) == 0 && d.cfg.vote_k == 3);
+    qs_det_conf_t c; memset(&c, 0, sizeof c); c.s = s; char msg[128];
+    CHECK(qs_det_conf_parse("spike_veto=1\n", &c, msg, sizeof msg) == 0 && c.s.spike_veto == 1);
+    c.s = s; CHECK(qs_det_conf_parse("spike_veto=2\n", &c, msg, sizeof msg) == -1);
+    CHECK(s.spike_veto == 0);
 }
 
 static void onsite_mode_configured_decides_without_vote(void)
@@ -612,44 +790,69 @@ static int cmp_dbl(const void *a, const void *b)
     return x < y ? -1 : x > y;
 }
 
-static void validation_run(int mode, int verbose);
-static void validation_confusion_table(void) { validation_run(QS_CFG_DENSE, 1); }
-/* The same set with mode=onsite (sparse: every single healthy station decides on its own). */
-static void validation_onsite_mode_table(void) { validation_run(QS_CFG_ONSITE, 0); }
+/* One pass over a manifest. set = "" (validation, out/manifest.json) or "train" (out/train/). */
+typedef struct {
+    int tp, fn, fp, tn, slow_no_stop, missing, n_ev;
+    int tab[4][3];
+    int n_loc; double loc_pd[256], loc_site[256];   /* local events with a pick: largest Pd, site MMI */
+    double bias_median;
+    char fn_ids[2048];                              /* ids of the missed stops */
+} vstats_t;
 
-static void validation_run(int mode, int verbose)
+static double median_of(double *v, int n)
 {
-    if (!g_corpus) { printf("  SKIP validation: no corpus dir given\n"); return; }
+    if (n <= 0) return NAN;
+    qsort(v, (size_t)n, sizeof v[0], cmp_dbl);
+    return (n & 1) ? v[n / 2] : 0.5 * (v[n / 2 - 1] + v[n / 2]);
+}
+
+/* median over the set of (on-site MMI of the largest Pd with offset c) - site MMI */
+static double residual_median(const vstats_t *v, float c)
+{
+    double r[256];
+    for (int i = 0; i < v->n_loc; i++) r[i] = qs_det_onsite_mmi_offset((float)v->loc_pd[i], c) - v->loc_site[i];
+    return median_of(r, v->n_loc);
+}
+
+static int run_set(const char *set, int mode, int verbose, vstats_t *v)
+{
+    memset(v, 0, sizeof *v);
+    if (!g_corpus) { printf("  SKIP: no corpus dir given\n"); return -1; }
     static mf_ev_t mf[256];
     char path[1024];
-    snprintf(path, sizeof path, "%s/manifest.json", g_corpus);
+    snprintf(path, sizeof path, "%s%s%s/manifest.json", g_corpus, *set ? "/" : "", set);
     int n = load_manifest(path, mf, 256);
-    if (n <= 0) { printf("  SKIP validation: %s missing\n", path); return; }
-    /* rows: class (expected); columns: got level 0 / 1 / 2 */
+    if (n <= 0) { printf("  SKIP: %s missing\n", path); return -1; }
     static const char *cls[] = { "local_stop", "local_no_stop", "teleseism", "glitch" };
-    int tab[4][3] = { { 0 } }, tab_ep[3] = { 0 }, tab_fx[3] = { 0 };
-    double lat[256], warn[256], bias[256]; int nlat = 0, nwarn = 0, nbias = 0, missing = 0;
-    int tp = 0, fn = 0, fp = 0, tn = 0, slow_no_stop = 0;
-    printf("  mode=%s%s\n", mode == QS_CFG_DENSE ? "dense (k=2 of 3)" : "onsite (sparse)",
+    int tab_ep[3] = { 0 }, tab_fx[3] = { 0 };
+    double lat[256], warn[256], bias[256]; int nlat = 0, nwarn = 0, nbias = 0;
+    printf("  set=%s mode=%s spike_veto=%s offset=%s%s\n", *set ? set : "validation",
+           mode == QS_CFG_DENSE ? "dense (k=2 of 3)" : "onsite (sparse)",
+           g_veto < 0 ? "settings" : g_veto ? "1" : "0", isnan(g_offset) ? "QS_DET_PGV_LOG10_CA" : "override",
            verbose ? "" : ": only misses and teleseism/glitch decisions listed");
     printf("  %-26s %-14s %-8s site_mmi max_est got  est_mmi  lat_s  mode   detail\n", "event", "class", "expected");
     for (int i = 0; i < n; i++) {
         ev_t e;
-        if (open_event(mf[i].id, &e) != 0) { missing++; continue; }
+        if (open_event(mf[i].id, &e) != 0) { v->missing++; continue; }
+        v->n_ev++;
         qs_det_settings_t s = defaults(); s.mode = mode;
         result_t r; static qs_det_t d;
         run_event(&e, &s, &NO_FAULTS, 0, NULL, NULL, &r, &d);
         int c = 0;
         for (; c < 4; c++) if (!strcmp(mf[i].cls, cls[c])) break;
         int got = r.max_level;
-        if (c < 4) tab[c][got]++;
+        if (c < 4) v->tab[c][got]++;
         if (c == 0 && !strcmp(mf[i].site_mode, "epicentral")) tab_ep[got]++;
         if (c == 0 && strcmp(mf[i].site_mode, "epicentral")) tab_fx[got]++;
         int exp_stop = !strcmp(mf[i].expected, "stop");
-        if (exp_stop && got == 2) tp++;
-        else if (exp_stop) fn++;
-        else if (got == 2) fp++;
-        else { tn++; if (got == 1) slow_no_stop++; }
+        if (exp_stop && got == 2) v->tp++;
+        else if (exp_stop) {
+            v->fn++;
+            size_t l = strlen(v->fn_ids);
+            snprintf(v->fn_ids + l, sizeof v->fn_ids - l, "%s%s", l ? " " : "", mf[i].id);
+        }
+        else if (got == 2) v->fp++;
+        else { v->tn++; if (got == 1) v->slow_no_stop++; }
         double l = -1; float mmi = 0; const char *mstr = "-";
         const qs_decision_status_t *first2 = NULL;
         for (int k = 0; k < r.n_dec && k < MAX_DEC; k++) if (r.dec[k].level == 2) { first2 = &r.dec[k]; break; }
@@ -663,9 +866,13 @@ static void validation_run(int mode, int verbose)
             if (mf[i].t_strong_s >= 0) warn[nwarn++] = mf[i].t_strong_s - dsec(first2->t_ns, e.q[0].t0_ns);
         }
         int wrong = exp_stop ? got != 2 : got == 2;
-        float mx = -9; int has = 0;
-        for (int k = 0; k < e.n; k++) if (r.acc_has[k] && (!has || r.acc_mmi[k] > mx)) { mx = r.acc_mmi[k]; has = 1; }
-        if (has && mf[i].site_mmi > -9 && c < 2) bias[nbias++] = mx - mf[i].site_mmi;
+        float mx = -9, mpd = 0; int has = 0;
+        for (int k = 0; k < e.n; k++)
+            if (r.acc_has[k] && (!has || r.acc_mmi[k] > mx)) { mx = r.acc_mmi[k]; mpd = r.acc_pd[k]; has = 1; }
+        if (has && mf[i].site_mmi > -9 && c < 2) {
+            bias[nbias++] = mx - mf[i].site_mmi;
+            if (v->n_loc < 256) { v->loc_pd[v->n_loc] = mpd; v->loc_site[v->n_loc] = mf[i].site_mmi; v->n_loc++; }
+        }
         char mxs[16]; if (has) snprintf(mxs, sizeof mxs, "%5.2f", (double)mx); else snprintf(mxs, sizeof mxs, "    -");
         if (verbose || wrong || (c >= 2 && got > 0))
             printf("  %-26s %-14s %-8s %6.2f  %s    %d    %5.2f  %6.2f  %-6s %s%s\n", mf[i].id, mf[i].cls, mf[i].expected,
@@ -674,11 +881,12 @@ static void validation_run(int mode, int verbose)
         free_event(&e);
     }
     printf("\n  confusion (rows = class, columns = got level 0 / 1 slow / 2 stop):\n");
-    for (int c = 0; c < 4; c++) printf("    %-14s %4d %4d %4d\n", cls[c], tab[c][0], tab[c][1], tab[c][2]);
+    for (int c = 0; c < 4; c++) printf("    %-14s %4d %4d %4d\n", cls[c], v->tab[c][0], v->tab[c][1], v->tab[c][2]);
     printf("      local_stop fixed site     %4d %4d %4d\n", tab_fx[0], tab_fx[1], tab_fx[2]);
     printf("      local_stop epicentral     %4d %4d %4d\n", tab_ep[0], tab_ep[1], tab_ep[2]);
     printf("  stop vs no_stop: TP=%d FN=%d FP=%d TN=%d (of which slow=%d); events missing on disk: %d\n",
-           tp, fn, fp, tn, slow_no_stop, missing);
+           v->tp, v->fn, v->fp, v->tn, v->slow_no_stop, v->missing);
+    if (v->fn) printf("  missed stops: %s\n", v->fn_ids);
     if (nlat) {
         qsort(lat, (size_t)nlat, sizeof lat[0], cmp_dbl);
         printf("  t_decision(level 2) - first trigger over %d true stops: min %.2f  median %.2f  max %.2f s\n",
@@ -690,18 +898,98 @@ static void validation_run(int mode, int verbose)
                nwarn, warn[0], warn[nwarn / 2], warn[nwarn - 1]);
     }
     if (nbias) {
-        qsort(bias, (size_t)nbias, sizeof bias[0], cmp_dbl);
         double sum = 0; for (int k = 0; k < nbias; k++) sum += bias[k];
+        v->bias_median = median_of(bias, nbias);
         printf("  local events, largest on-site estimate - labelled site MMI (PGA-based) over %d events with a pick:"
-               " min %+.2f  median %+.2f  mean %+.2f  max %+.2f\n", nbias, bias[0], bias[nbias / 2], sum / nbias, bias[nbias - 1]);
+               " min %+.2f  median %+.2f  mean %+.2f  max %+.2f\n", nbias, bias[0], v->bias_median, sum / nbias, bias[nbias - 1]);
     }
-    if (mode == QS_CFG_DENSE) CHECK(tab[2][2] == 0);    /* Review Focus 3: no teleseism stops */
-    else if (tab[2][2] || tab[3][2]) { g_known++; printf("  KNOWN DISCREPANCY onsite mode: teleseism/glitch stops (see table)\n"); }
+    return 0;
+}
+
+static void validation_confusion_table(void)
+{
+    vstats_t v;
+    if (run_set("", QS_CFG_DENSE, 1, &v) != 0) return;
+    CHECK(v.tab[2][2] == 0);    /* Review Focus 3: no teleseism stops */
+    CHECK(v.tab[3][2] == 0);    /* no glitch stops in dense mode */
+}
+
+/* The same set with mode=onsite (sparse: every single healthy station decides on its own). */
+static void validation_onsite_mode_table(void)
+{
+    vstats_t v;
+    if (run_set("", QS_CFG_ONSITE, 0, &v) != 0) return;
+    if (v.tab[2][2] || v.tab[3][2]) { g_known++; printf("  KNOWN DISCREPANCY onsite mode: teleseism/glitch stops (see table)\n"); }
+}
+
+/* Ruling 6 evidence: the spike veto (spike_veto=1) on validation + train, dense and on-site, vs off.
+ * The veto does what it is for (no spike-fixture stop in on-site mode) but it also vetoes real P
+ * onsets, which flag QS_H_SPIKE (> 50x the pre-event RMS) at near-field stations: it is a setting,
+ * default 0, and every false negative it adds is listed here. */
+static void spike_veto_ruling_evidence(void)
+{
+    if (!g_corpus) { printf("  SKIP: no corpus dir given\n"); return; }
+    static const struct { const char *set; int mode; } runs[] = {
+        { "", QS_CFG_DENSE }, { "", QS_CFG_ONSITE }, { "train", QS_CFG_DENSE }, { "train", QS_CFG_ONSITE } };
+    int saved = g_veto, added_fn = 0;
+    for (size_t k = 0; k < sizeof runs / sizeof runs[0]; k++) {
+        static vstats_t off, on;
+        g_veto = 0; if (run_set(runs[k].set, runs[k].mode, 0, &off) != 0) continue;
+        g_veto = 1; if (run_set(runs[k].set, runs[k].mode, 0, &on) != 0) continue;
+        printf("  SPIKE VETO %s %s: off TP=%d FN=%d FP=%d glitch_stops=%d | on TP=%d FN=%d FP=%d glitch_stops=%d"
+               " | false negatives added: %d\n", *runs[k].set ? runs[k].set : "validation",
+               runs[k].mode == QS_CFG_DENSE ? "dense" : "onsite", off.tp, off.fn, off.fp, off.tab[3][2],
+               on.tp, on.fn, on.fp, on.tab[3][2], on.fn - off.fn);
+        added_fn += on.fn - off.fn;
+        if (!*runs[k].set && runs[k].mode == QS_CFG_ONSITE) CHECK(on.tab[3][2] == 0);  /* spike fixtures: no stop */
+    }
+    g_veto = saved;
+    if (added_fn > 0) {
+        g_known++;
+        printf("  KNOWN DISCREPANCY spike veto ruling: adds %d false negatives (validation + train, dense + onsite);"
+               " left OFF by default (settings key spike_veto=1 turns it on)\n", added_fn);
+    }
+}
+
+/* Ruling 7: ONE California correction of the Wu & Kanamori (2005, Taiwan) Pd -> PGV relation, a
+ * constant offset c on log10 PGV, fitted on the TRAINING set only (corpus/out/train, held out from
+ * validation) so that the median residual (largest on-site MMI of the event - labelled site MMI)
+ * is zero. The residuals come from a run with c = 0 (the largest Pd of an event is the same for
+ * every c: the estimate is monotonic in Pd), solved by bisection; then the train set is re-run
+ * with c to report the median after. Fails if QS_DET_PGV_LOG10_CA drifts from the refit. */
+static void fit_regional_correction_on_train(void)
+{
+    if (!g_corpus) { printf("  SKIP: no corpus dir given\n"); return; }
+    static vstats_t v;
+    float saved = g_offset;
+    g_offset = 0.0f;
+    int rc = run_set("train", QS_CFG_DENSE, 0, &v);
+    g_offset = saved;
+    if (rc != 0) return;
+    double before = residual_median(&v, 0.0f);
+    float lo = -2.0f, hi = 2.0f;
+    for (int it = 0; it < 60; it++) {
+        float mid = 0.5f * (lo + hi);
+        if (residual_median(&v, mid) > 0.0) hi = mid; else lo = mid;
+    }
+    float c = 0.5f * (lo + hi);
+    printf("  FIT train: n=%d local events with a pick (of %d run), median residual before %+.3f MMI"
+           " -> c = %+.4f log10(PGV) -> median after %+.3f MMI (same picks)\n",
+           v.n_loc, v.n_ev, before, (double)c, residual_median(&v, c));
+    static vstats_t v2;
+    g_offset = c;
+    run_set("train", QS_CFG_DENSE, 0, &v2);
+    g_offset = saved;
+    printf("  FIT train re-run with c: median residual %+.3f MMI over %d events\n", v2.bias_median, v2.n_loc);
+    printf("  QS_DET_PGV_LOG10_CA in the core = %+.4f (%s)\n", (double)QS_DET_PGV_LOG10_CA, QS_DET_PGV_LOG10_CA_FIT);
+    CHECK(v.n_loc >= 30);
+    CHECK(fabs((double)c - (double)QS_DET_PGV_LOG10_CA) <= 0.005);
 }
 
 int main(int argc, char **argv)
 {
     g_corpus = argc > 1 ? argv[1] : NULL;
+    if (getenv("QS_TEST_VETO") && *getenv("QS_TEST_VETO")) g_veto = atoi(getenv("QS_TEST_VETO"));
     if (!g_corpus) printf("no corpus dir given: corpus-dependent tests SKIP\n");
     TH_RUN(intensity_wu_kanamori_worden);
     TH_RUN(settings_validate_and_parse);
@@ -712,11 +1000,19 @@ int main(int argc, char **argv)
     TH_RUN(napa_no_stop_at_oakland);
     TH_RUN(teleseism_no_decision);
     TH_RUN(dense_fallback_flat_and_stale_still_decides);
+    TH_RUN(skewed_clock_station_does_not_blind);
+    TH_RUN(late_station_keeps_its_pick);
+    TH_RUN(packet_disorder_still_decides);
+    TH_RUN(second_picker_carries_the_estimate);
+    TH_RUN(pick_life_still_expires_stray_picks);
+    TH_RUN(apply_settings_rejects_k_above_n);
     TH_RUN(onsite_mode_configured_decides_without_vote);
     TH_RUN(escalate_before_decision_and_lower_ignored);
     TH_RUN(escalate_level1_to_2_accepted_once);
+    TH_RUN(fit_regional_correction_on_train);
     TH_RUN(validation_confusion_table);
     TH_RUN(validation_onsite_mode_table);
+    TH_RUN(spike_veto_ruling_evidence);
     if (g_known) printf("%d KNOWN DISCREPANCIES (reported in task-4-report.md, not counted as failures)\n", g_known);
     TH_DONE();
 }

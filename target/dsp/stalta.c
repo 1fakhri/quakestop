@@ -30,5 +30,7 @@ void qs_stalta_retune(qs_stalta_t *s, float sta_s, float lta_s, float rate_hz)
 {
     s->a_sta = 1.0f / (sta_s * rate_hz);
     s->a_lta = 1.0f / (lta_s * rate_hz);
-    s->warm = (uint32_t)(lta_s * rate_hz);
+    uint32_t w = (uint32_t)(lta_s * rate_hz);
+    if (s->n >= s->warm) { s->warm = w; s->n = w; }   /* warm-up done: stays done (LTA is a running average) */
+    else s->warm = w;                                  /* still warming: finish against the new length */
 }

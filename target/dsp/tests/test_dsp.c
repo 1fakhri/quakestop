@@ -218,19 +218,26 @@ static void vote_possible_and_invalid(void)
     CHECK(qs_vote(tr, 3, 3, 10, 10, 7u) == 1);
 }
 
-/* Settings reload: new time constants apply without resetting STA, LTA or the warm-up. */
+/* Settings reload: new time constants apply in place; a finished warm-up is never restarted. */
 static void stalta_retune_keeps_state(void)
 {
     qs_stalta_t s; qs_stalta_init(&s, 0.2f, 10.0f, 100.0f);
     for (int i = 0; i < 1500; i++) qs_stalta_push(&s, 1e-3f * rnd());
     float sta = s.sta, lta = s.lta;
     qs_stalta_retune(&s, 0.5f, 20.0f, 100.0f);
-    CHECK(s.sta == sta && s.lta == lta && s.n == 1000u);
+    CHECK(s.sta == sta && s.lta == lta);
     CHECK_NEAR(s.a_sta, 1.0 / 50.0, 1e-7); CHECK_NEAR(s.a_lta, 1.0 / 2000.0, 1e-8);
-    CHECK(s.warm == 2000u);
-    CHECK(qs_stalta_push(&s, 1e-3f) == 0.0f);        /* longer LTA: warm-up extends to 20 s */
-    for (int i = 0; i < 1000; i++) qs_stalta_push(&s, 1e-3f * rnd());
-    CHECK(qs_stalta_push(&s, 1e-3f) > 0.0f);
+    CHECK(s.warm == 2000u && s.n >= s.warm);
+    CHECK(qs_stalta_push(&s, 1e-3f) > 0.0f);          /* warm-up was done: still done, no blind spell */
+    /* retuned DURING the warm-up: finishes against the new length */
+    qs_stalta_t w; qs_stalta_init(&w, 0.2f, 10.0f, 100.0f);
+    for (int i = 0; i < 500; i++) qs_stalta_push(&w, 1e-3f * rnd());
+    qs_stalta_retune(&w, 0.2f, 20.0f, 100.0f);
+    CHECK(w.warm == 2000u && w.n == 500u);
+    int zero = 1;
+    for (int i = 0; i < 1500; i++) if (qs_stalta_push(&w, 1e-3f * rnd()) != 0.0f) zero = 0;   /* 500 + 1500 = warm */
+    CHECK(zero);
+    CHECK(qs_stalta_push(&w, 1e-3f) > 0.0f);
 }
 
 static void clock_sane(void)

@@ -25,6 +25,7 @@ void qs_det_settings_default(qs_det_settings_t *s)
     s->mmi_slow = QS_MMI_SLOW_DEFAULT;
     s->mode = QS_CFG_DENSE;
     s->event_close_s = QS_DET_CLOSE_S_DEFAULT;
+    s->spike_veto = 0;
     s->rev = 0;
 }
 
@@ -43,6 +44,7 @@ int qs_det_settings_validate(const qs_det_settings_t *s, const char **err)
     else if (!in_range(s->mmi_stop, s->mmi_slow, 12.0f)) e = "mmi_stop out of range [mmi_slow, 12]";
     else if (s->mode != QS_CFG_DENSE && s->mode != QS_CFG_ONSITE) e = "mode must be dense or onsite";
     else if (!in_range(s->event_close_s, 5.0f, 600.0f)) e = "event_close_s out of range [5, 600]";
+    else if (s->spike_veto != 0 && s->spike_veto != 1) e = "spike_veto must be 0 or 1";
     if (err) *err = e;
     return e ? -1 : 0;
 }
@@ -144,6 +146,7 @@ int qs_det_conf_parse(const char *text, qs_det_conf_t *out, char *err, size_t er
         else if (!strcmp(k, "mmi_stop")) bad = parse_float(v, &s->mmi_stop);
         else if (!strcmp(k, "mmi_slow")) bad = parse_float(v, &s->mmi_slow);
         else if (!strcmp(k, "event_close_s")) bad = parse_float(v, &s->event_close_s);
+        else if (!strcmp(k, "spike_veto")) bad = parse_int(v, &s->spike_veto);
         else if (!strcmp(k, "mode")) {
             if (!strcmp(v, "dense")) s->mode = QS_CFG_DENSE;
             else if (!strcmp(v, "onsite") || !strcmp(v, "sparse")) s->mode = QS_CFG_ONSITE;
@@ -178,6 +181,14 @@ float qs_det_mmi_from_pgv(float pgv_cms)
 }
 
 float qs_det_mmi_from_pd(float pd_cm) { return qs_det_mmi_from_pgv(qs_det_pgv_from_pd(pd_cm)); }
+
+float qs_det_onsite_mmi_offset(float pd_cm, float log10_pgv_offset)
+{
+    float pgv = qs_det_pgv_from_pd(pd_cm);
+    return pgv > 0.0f ? qs_det_mmi_from_pgv(pgv * (float)pow(10.0, (double)log10_pgv_offset)) : 0.0f;
+}
+
+float qs_det_onsite_mmi(float pd_cm) { return qs_det_onsite_mmi_offset(pd_cm, QS_DET_PGV_LOG10_CA); }
 
 /* ------------------------------------------------------------------ output queue */
 static qs_det_msg_t *push(qs_det_t *d)
@@ -240,6 +251,7 @@ void qs_det_init(qs_det_t *d, const qs_det_settings_t *s, int n_stations)
         qs_onsite_init(&d->st[i].on, (float)QS_RATE_HZ);
     }
     d->fallback_state = 1;    /* nothing heard yet: dense not possible (first change is noted) */
+    d->pgv_log10_offset = QS_DET_PGV_LOG10_CA;
 }
 
 void qs_det_settings_rejected(qs_det_t *d, uint32_t rev, const char *why, uint64_t now_wall)
@@ -251,7 +263,8 @@ void qs_det_settings_rejected(qs_det_t *d, uint32_t rev, const char *why, uint64
 int qs_det_apply_settings(qs_det_t *d, const qs_det_settings_t *s, uint64_t now_wall, const char **err)
 {
     const char *e = NULL;
-    if (qs_det_settings_validate(s, &e) != 0) {
+    if (qs_det_settings_validate(s, &e) == 0 && s->vote_k > d->n) e = "vote_k larger than the number of stations";
+    if (e) {
         if (err) *err = e;
         qs_det_settings_rejected(d, s->rev, e, now_wall);
         return -1;
@@ -283,6 +296,8 @@ uint32_t qs_det_healthy_mask(const qs_det_t *d, uint64_t now_mono)
 int qs_det_level(const qs_det_t *d) { return d->ev_open ? d->level : 0; }
 uint32_t qs_det_event_seq(const qs_det_t *d) { return d->ev_open ? d->ev_seq : 0; }
 
+static uint32_t eligible_mask(const qs_det_t *d, uint32_t healthy);
+
 static void emit_decision(qs_det_t *d, int prev, int est_station, float est, uint32_t healthy,
                           uint64_t now_wall, uint64_t t_data)
 {
@@ -302,7 +317,7 @@ static void emit_decision(qs_det_t *d, int prev, int est_station, float est, uin
     for (int i = 0; i < d->n; i++) if (d->st[i].trig_ns) picks |= 1u << i;
     x->picks_mask = picks;
     x->healthy_mask = healthy;
-    x->n_picks = (uint16_t)popcount32(picks & healthy);
+    x->n_picks = (uint16_t)popcount32(picks & eligible_mask(d, healthy));
     x->vote_k = (uint8_t)d->cfg.vote_k;
     x->vote_n = (uint8_t)d->n;
     x->mode = (uint8_t)d->mode;
@@ -335,14 +350,23 @@ static void track_fallback(qs_det_t *d, uint32_t healthy, uint64_t now_wall)
     else    note(d, QS_DN_FALLBACK, 0, 0, 0, h, now_wall, "dense mode restored: %d healthy >= k=%d", h, d->cfg.vote_k);
 }
 
+/* healthy stations whose current pick is not spike-vetoed: may decide and vote */
+static uint32_t eligible_mask(const qs_det_t *d, uint32_t healthy)
+{
+    uint32_t m = healthy;
+    for (int i = 0; i < d->n; i++) if (d->st[i].veto) m &= ~(1u << i);
+    return m;
+}
+
 static void evaluate(qs_det_t *d, uint64_t now_wall, uint64_t now_mono, uint64_t t_data)
 {
     uint32_t healthy = qs_det_healthy_mask(d, now_mono);
     d->last_healthy = healthy;
     track_fallback(d, healthy, now_wall);
     if (!d->ev_open) return;
+    uint32_t elig = eligible_mask(d, healthy);
     float est = 0.0f;
-    int src = best_estimate(d, healthy, &est);
+    int src = best_estimate(d, elig, &est);
     if (src < 0) return;
     int lvl = qs_level(est, &d->pol);
     if (lvl <= d->level) return;                       /* never down, never the same twice */
@@ -354,7 +378,7 @@ static void evaluate(qs_det_t *d, uint64_t now_wall, uint64_t now_mono, uint64_t
         /* the vote compares sample times: "now" is the newest sample (packets may be stamped on
          * arrival before their last sample's time) */
         uint64_t vnow = t_data > now_wall ? t_data : now_wall;
-        if (!qs_vote(trig, d->n, d->cfg.vote_k, qs_ns_from_s(d->cfg.vote_window_s), vnow, healthy)) return;
+        if (!qs_vote(trig, d->n, d->cfg.vote_k, qs_ns_from_s(d->cfg.vote_window_s), vnow, elig)) return;
         mode = QS_DMODE_VOTE; fb = 0;
     } else {
         mode = QS_DMODE_ONSITE; fb = dense;
@@ -372,6 +396,7 @@ static void clear_pick(qs_det_station_t *s)
     s->trig_ns = 0;
     s->window = 0;
     s->has_est = 0;
+    s->veto = 0;
     s->pd_cm = s->tau_c_s = s->est_mmi = 0.0f;
 }
 
@@ -387,17 +412,21 @@ static void close_event(qs_det_t *d, uint64_t now_wall, const char *why)
     for (int i = 0; i < d->n; i++) clear_pick(&d->st[i]);
 }
 
+/* A pick must stay usable while a later pick can still join it in a vote (vote window) and
+ * that later pick's on-site window completes: vote_window + on-site window + margin. */
 static uint64_t pick_life_ns(const qs_det_t *d)
 {
-    float life_s = d->cfg.vote_window_s > QS_ONSITE_WINDOW_S ? d->cfg.vote_window_s : QS_ONSITE_WINDOW_S;
-    return qs_ns_from_s(life_s + 0.5f);
+    return qs_ns_from_s(d->cfg.vote_window_s + QS_ONSITE_WINDOW_S + QS_DET_PICK_MARGIN_S);
 }
 
-/* Before anything is decided, a pick only matters while it can still join a vote (vote window)
- * or finish its on-site window: after that (+0.5 s) it expires, so the station can pick the next
- * arrival afresh (e.g. a small foreshock/aftershock just before a mainshock). An undecided event
- * left with no live pick closes ("no consensus"). Picks of a decided event never expire. */
-static void expire_picks(qs_det_t *d, uint64_t t_now, uint64_t now_wall)
+/* Before anything is decided, a pick expires once it is older than the pick life, measured in its
+ * own station's data time (that station's newest sample - the pick), so a station with a skewed
+ * clock or extra latency cannot age the others' picks. A station that has gone silent (nothing for
+ * > QS_STALE_NS) is aged on the monotonic clock instead (pick processed + life). Expiry re-arms the station so it can
+ * pick the next arrival afresh (e.g. the mainshock after a foreshock or a noise trigger). An
+ * undecided event left with no live pick closes ("no consensus"). Picks of a decided event never
+ * expire. */
+static void expire_picks(qs_det_t *d, uint64_t now_mono, uint64_t now_wall)
 {
     if (!d->ev_open || d->level > 0) return;
     uint64_t life = pick_life_ns(d);
@@ -405,7 +434,11 @@ static void expire_picks(qs_det_t *d, uint64_t t_now, uint64_t now_wall)
     for (int i = 0; i < d->n; i++) {
         qs_det_station_t *s = &d->st[i];
         if (!s->trig_ns) continue;
-        if (t_now > s->trig_ns && t_now - s->trig_ns > life) {
+        int old_data = s->last_sample_ns > s->trig_ns && s->last_sample_ns - s->trig_ns > life;
+        /* silent station (nothing for > QS_STALE_NS): its data time stopped, so age on mono */
+        int silent = now_mono > s->last_rx_mono && now_mono - s->last_rx_mono > QS_STALE_NS;
+        int old_mono = silent && now_mono > s->pick_mono && now_mono - s->pick_mono > life;
+        if (old_data || old_mono) {
             clear_pick(s);
             s->triggered = 0;   /* re-arm: the next ratio > trig_ratio is a new pick (e.g. the P
                                  * after a noise trigger whose ratio never fell below detrig) */
@@ -414,7 +447,17 @@ static void expire_picks(qs_det_t *d, uint64_t t_now, uint64_t now_wall)
     if (!live) close_event(d, now_wall, "no consensus");
 }
 
-static void on_trigger(qs_det_t *d, int i, uint64_t t_s, float ratio, uint64_t now_mono)
+static void spike_veto(qs_det_t *d, int i, uint64_t now_wall)
+{
+    qs_det_station_t *s = &d->st[i];
+    if (!d->cfg.spike_veto || s->veto) return;
+    s->veto = 1;
+    d->vetoes++;
+    note(d, QS_DN_SPIKE_VETO, (uint16_t)i, 0, 1, 0, now_wall,
+         "station %d pick vetoed: QS_H_SPIKE within [pick - 0.5 s, pick + 3 s]", i);
+}
+
+static void on_trigger(qs_det_t *d, int i, uint64_t t_s, float ratio, uint64_t now_wall, uint64_t now_mono)
 {
     qs_det_station_t *s = &d->st[i];
     /* an excluded station's trigger (e.g. the step after a data gap) is not a pick */
@@ -435,6 +478,7 @@ static void on_trigger(qs_det_t *d, int i, uint64_t t_s, float ratio, uint64_t n
     if (s->trig_ns && !(t_s > s->trig_ns && t_s - s->trig_ns > pick_life_ns(d))) return;
     clear_pick(s);
     s->trig_ns = t_s;
+    s->pick_mono = now_mono;
     s->window = qs_onsite_trigger(&s->on);
     qs_det_msg_t *m = push(d);
     m->t.type = QS_ST_TRIGGER;
@@ -446,6 +490,7 @@ static void on_trigger(qs_det_t *d, int i, uint64_t t_s, float ratio, uint64_t n
     m->t.flags = s->flags;
     m->t.first = (uint8_t)first;
     m->t.onsite_armed = (uint8_t)s->window;
+    if (s->spike_end_ns && s->spike_end_ns + QS_DET_SPIKE_PRE_NS >= t_s) spike_veto(d, i, now_wall);
 }
 
 void qs_det_packet(qs_det_t *d, int i, const qs_pkt_t *p, uint64_t now_wall, uint64_t now_mono)
@@ -456,6 +501,14 @@ void qs_det_packet(qs_det_t *d, int i, const qs_pkt_t *p, uint64_t now_wall, uin
     s->last_rx_mono = now_mono;
     s->flags = p->flags;
     if (p->flags & QS_H_EXCLUDE_MASK) s->bad_until_mono = now_mono + QS_DET_HEALTH_HOLD_NS;
+    if (p->flags & QS_H_SPIKE) {
+        uint64_t p_end = p->t_origin_ns + (uint64_t)(p->n - 1) * SAMPLE_NS;
+        s->spike_end_ns = p_end;
+        /* a spike inside an existing pick's on-site window vetoes that pick */
+        if (s->trig_ns && p_end + QS_DET_SPIKE_PRE_NS >= s->trig_ns &&
+            p->t_origin_ns <= s->trig_ns + qs_ns_from_s(QS_ONSITE_WINDOW_S))
+            spike_veto(d, i, now_wall);
+    }
     for (uint16_t j = 0; j < p->n; j++) {
         float z = p->z[j];
         if (!isfinite(z)) continue;                    /* station_rm rejects these; belt and braces */
@@ -470,12 +523,12 @@ void qs_det_packet(qs_det_t *d, int i, const qs_pkt_t *p, uint64_t now_wall, uin
             s->has_est = 1;
             s->pd_cm = out.pd_cm;
             s->tau_c_s = out.tau_c_s;
-            s->est_mmi = qs_det_mmi_from_pd(out.pd_cm);
+            s->est_mmi = qs_det_onsite_mmi_offset(out.pd_cm, d->pgv_log10_offset);
             changed = 1;
         }
         if (!s->triggered && r > d->cfg.trig_ratio) {
             s->triggered = 1;
-            on_trigger(d, i, t_s, r, now_mono);
+            on_trigger(d, i, t_s, r, now_wall, now_mono);
             changed = 1;
         } else if (s->triggered && r < d->cfg.detrig_ratio) {
             s->triggered = 0;
@@ -483,17 +536,18 @@ void qs_det_packet(qs_det_t *d, int i, const qs_pkt_t *p, uint64_t now_wall, uin
         if (s->triggered) d->ev_active_mono = now_mono;
         if (changed) evaluate(d, now_wall, now_mono, t_s);
     }
-    uint64_t t_now = 0;
-    for (int k = 0; k < d->n; k++) if (d->st[k].last_sample_ns > t_now) t_now = d->st[k].last_sample_ns;
-    expire_picks(d, t_now, now_wall);
+    expire_picks(d, now_mono, now_wall);
 }
 
 void qs_det_tick(qs_det_t *d, uint64_t now_wall, uint64_t now_mono)
 {
+    /* newest sample of a HEALTHY station (a skewed, excluded clock must not set "now") */
+    uint32_t h0 = qs_det_healthy_mask(d, now_mono);
     uint64_t t_data = 0;
-    for (int i = 0; i < d->n; i++) if (d->st[i].last_sample_ns > t_data) t_data = d->st[i].last_sample_ns;
+    for (int i = 0; i < d->n; i++)
+        if (((h0 >> i) & 1u) && d->st[i].last_sample_ns > t_data) t_data = d->st[i].last_sample_ns;
     evaluate(d, now_wall, now_mono, t_data);           /* health changes can enable a fallback decision */
-    expire_picks(d, t_data, now_wall);
+    expire_picks(d, now_mono, now_wall);
     if (!d->ev_open) return;
     uint32_t healthy = qs_det_healthy_mask(d, now_mono);
     int active = 0;
@@ -534,8 +588,9 @@ int qs_det_escalate(qs_det_t *d, int32_t value, uint64_t now_wall)
     uint32_t healthy = d->last_healthy;              /* as of the last evaluation (<= 100 ms old) */
     float est = 0.0f;
     uint64_t t_data = 0;
-    for (int i = 0; i < d->n; i++) if (d->st[i].last_sample_ns > t_data) t_data = d->st[i].last_sample_ns;
-    int src = best_estimate(d, healthy, &est);       /* the deterministic estimate, for the record */
+    for (int i = 0; i < d->n; i++)
+        if (((healthy >> i) & 1u) && d->st[i].last_sample_ns > t_data) t_data = d->st[i].last_sample_ns;
+    int src = best_estimate(d, eligible_mask(d, healthy), &est);       /* the deterministic estimate, for the record */
     emit_decision(d, prev, src, est, healthy, now_wall, t_data);
     return QS_ESC_OK;
 }

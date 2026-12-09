@@ -10,10 +10,18 @@
  *     Pd (cm) -> PGV (cm/s):  log10(PGV) = 0.920 log10(Pd) + 1.642        (Wu & Kanamori 2005)
  *     PGV -> MMI:  MMI = 3.78 + 1.47 log10(PGV)   if log10(PGV) <= 0.53
  *                  MMI = 2.89 + 3.16 log10(PGV)   otherwise                  (Worden et al. 2012)
+ *   The PGV is then corrected for California by QS_DET_PGV_LOG10_CA (below): Wu & Kanamori fitted
+ *   Taiwan data; one constant offset on log10 PGV, fitted on the TRAINING set only.
  * Health: a station is excluded (healthy_mask bit clear) while its packets carry a
  * QS_H_EXCLUDE_MASK flag and for QS_DET_HEALTH_HOLD_NS after the last one, when no packet has
  * arrived for > QS_STALE_NS (monotonic), and before its first packet.
  *
+ * Spike veto: a pick whose station's packets carry QS_H_SPIKE anywhere in
+ * [pick - 0.5 s, pick + 3 s] (the on-site window) may neither decide nor count as a vote; the
+ * station stays healthy (SPIKE never excludes) and its next pick is judged afresh.
+ * Picks age in their station's OWN data time (sample time of its newest sample minus the pick), so
+ * a station with a skewed clock or extra latency cannot age anyone else's pick; a station that
+ * has gone silent (> QS_STALE_NS) is aged on the monotonic clock instead.
  * Events: the first station trigger opens an event (event_seq++, event_ns = trigger sample time).
  * The event decides at most upward (0 -> 1 -> 2, never down) and closes when no station has been
  * triggered for event_close_s; the level then returns to 0.
@@ -41,6 +49,21 @@
 #define QS_DET_OUTQ            32                 /* pending output messages */
 #define QS_DET_HEALTH_HOLD_NS  1000000000ull      /* exclusion held 1 s after the last bad packet */
 #define QS_DET_CLOSE_S_DEFAULT 20.0f
+#define QS_DET_PICK_MARGIN_S   0.5f   /* pick life = vote_window_s + on-site window + margin */
+#define QS_DET_SPIKE_PRE_NS    500000000ull       /* spike veto starts 0.5 s before the pick */
+
+/* California correction of the Wu & Kanamori (2005) Pd -> PGV intercept, added to log10(PGV).
+ * Fitted on corpus/out/train (held out from validation) so that the median residual
+ * (largest on-site MMI estimate of the event - labelled site MMI) is zero; recomputed by
+ * test_detector's fit_regional_correction_on_train (which fails if this constant drifts from the
+ * refit by > 0.005). Value, n and residuals: see QS_DET_PGV_LOG10_CA_FIT. */
+/* Fit 2026-12-10 on corpus/out/train (134 events, 131 local events with a pick), dense mode,
+ * c = 0 run: median residual +0.251 MMI before -> c = -0.1618 -> +0.005 after (re-run with c:
+ * +0.005). Choice: an offset on log10 PGV, not on MMI, because the Taiwan-derived piece is the
+ * Pd -> PGV regression (Wu & Kanamori 2005); Worden et al. 2012 PGV -> MMI is already a
+ * California relation, and its two slopes (1.47 / 3.16 MMI per log unit) stay intact. */
+#define QS_DET_PGV_LOG10_CA    (-0.1618f)
+#define QS_DET_PGV_LOG10_CA_FIT "train 2026-12-10: n=131, median residual +0.251 -> +0.005 MMI"
 
 typedef struct {
     float sta_s, lta_s;          /* STA/LTA time constants, s */
@@ -50,6 +73,10 @@ typedef struct {
     float mmi_stop, mmi_slow;    /* policy: level 2 at >= mmi_stop, level 1 at >= mmi_slow */
     int   mode;                  /* QS_CFG_DENSE | QS_CFG_ONSITE */
     float event_close_s;         /* event closes after this long with no station triggered */
+    int spike_veto;              /* 1: a pick with QS_H_SPIKE in [pick - 0.5 s, pick + 3 s] may neither
+                                  * decide nor vote. Default 0: on the validation set it vetoes real
+                                  * P onsets (near-field P exceeds 50x the pre-event RMS) and drops
+                                  * dense TP from 19 to 8; see task-4-report.md fix round 1. */
     uint32_t rev;                /* settings revision (QS_PC_SETTINGS value); recorded per decision */
 } qs_det_settings_t;
 
@@ -57,12 +84,12 @@ void qs_det_settings_default(qs_det_settings_t *s);
 /* 0 if every value is in range, else -1 and *err (static string) names the first bad key.
  * Ranges: sta_s [0.05, 2]; lta_s [2, 120] and >= 5 sta_s; trig_ratio [1.5, 50];
  * detrig_ratio [1, trig_ratio); vote_k [1, 32]; vote_window_s [0.5, 30];
- * mmi_slow [1, 10]; mmi_stop [mmi_slow, 12]; event_close_s [5, 600]. */
+ * mmi_slow [1, 10]; mmi_stop [mmi_slow, 12]; event_close_s [5, 600]; spike_veto {0, 1}. */
 int  qs_det_settings_validate(const qs_det_settings_t *s, const char **err);
 
 /* settings.conf: one key=value per line; blank lines and '#' comments ignored; whitespace around
  * keys/values trimmed. Keys: sta_s lta_s trig_ratio detrig_ratio vote_k vote_window_s mmi_stop
- * mmi_slow mode(dense|onsite|sparse) event_close_s, stations=NET.STA,... (detector station order),
+ * mmi_slow mode(dense|onsite|sparse) event_close_s spike_veto(0|1), stations=NET.STA,... (detector station order),
  * assets=id,... (qs/asset/<id>). Unknown keys, bad numbers and out-of-range values are errors. */
 #define QS_DET_NAME_MAX 32
 typedef struct {
@@ -78,7 +105,10 @@ int  qs_det_conf_parse(const char *text, qs_det_conf_t *out, char *err, size_t e
 /* Intensity from the on-site peak displacement (see the top of this file). */
 float qs_det_pgv_from_pd(float pd_cm);     /* cm/s; 0 for pd <= 0 */
 float qs_det_mmi_from_pgv(float pgv_cms);  /* 0 for pgv <= 0 */
-float qs_det_mmi_from_pd(float pd_cm);
+float qs_det_mmi_from_pd(float pd_cm);     /* uncorrected WK2005 + Worden */
+/* What the core uses: WK2005 with the California offset (QS_DET_PGV_LOG10_CA), then Worden. */
+float qs_det_onsite_mmi(float pd_cm);
+float qs_det_onsite_mmi_offset(float pd_cm, float log10_pgv_offset);
 
 typedef union {
     uint16_t type;               /* QS_ST_DECISION | QS_ST_TRIGGER | QS_ST_DETNOTE */
@@ -98,6 +128,9 @@ typedef struct {
     uint64_t last_sample_ns;     /* sample time of the newest sample */
     int triggered;               /* above the de-trigger ratio */
     uint64_t trig_ns;            /* first trigger in the current event (0 = none) */
+    uint64_t pick_mono;          /* monotonic time the pick was processed */
+    uint64_t spike_end_ns;       /* sample time of the end of the newest packet flagged QS_H_SPIKE */
+    int veto;                    /* the current pick is spike-vetoed */
     int window;                  /* on-site window opened for this event */
     int has_est;
     float pd_cm, tau_c_s, est_mmi;
@@ -119,14 +152,16 @@ typedef struct {
     /* output queue */
     qs_det_msg_t q[QS_DET_OUTQ];
     uint32_t q_head, q_count, q_dropped;
+    float pgv_log10_offset;      /* regional correction in use (QS_DET_PGV_LOG10_CA; tests vary it) */
     /* counters */
-    uint32_t esc_accepted, esc_rejected, decisions, events;
+    uint32_t esc_accepted, esc_rejected, decisions, events, vetoes;
 } qs_det_t;
 
 /* n_stations in [1, QS_DET_MAX_ST]; s must be valid (else defaults are used). */
 void qs_det_init(qs_det_t *d, const qs_det_settings_t *s, int n_stations);
 /* Validate and apply new settings without resetting the filters (STA/LTA retuned in place).
- * Returns 0, or -1 with *err (old settings kept). Emits a QS_DN_SETTINGS note either way. */
+ * Also rejects vote_k > number of stations. Returns 0, or -1 with *err (old settings kept).
+ * Emits a QS_DN_SETTINGS note either way. */
 int  qs_det_apply_settings(qs_det_t *d, const qs_det_settings_t *s, uint64_t now_wall, const char **err);
 /* Report a settings reload that failed before validation (unreadable file, parse error): emits
  * the same QS_DN_SETTINGS rejection note; the active settings are unchanged. */

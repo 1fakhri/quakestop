@@ -20,9 +20,11 @@
  *       QS_PC_TRIGGER pulses, and the detector's status messages: QS_ST_DECISION (st_dec=,
  *       st_max_level=, and for the first level-2 decision st_lat_ms= (t_decision - first
  *       trigger), st_mode=, st_fallback=, st_ai=), QS_ST_TRIGGER (st_trig=), QS_ST_DETNOTE
- *       (esc_acc=, esc_rej_r<reason>=, fb_on=, settings_ok=, settings_rej=).
- *   qs_probe pulse <name> <code> <value>        name_open(<name>) and send one pulse (e.g.
- *       QS_PC_ESCALATE=5 or QS_PC_SETTINGS=7 to qs/detector).
+ *       (esc_acc=, esc_rej_r<reason>=, fb_on=, settings_ok=, settings_rej=, pulse_dropped=,
+ *       spike_veto=, st_lost=, st_opened=).
+ *   qs_probe pulse <name> <code> <value> [uid]  name_open(<name>) and send one pulse (e.g.
+ *       QS_PC_ESCALATE=5 or QS_PC_SETTINGS=7 to qs/detector); with uid, as that uid (root
+ *       keeps PROCMGR_AID_CONNECTION for it, then setuid), to test the detector's sender check.
  *   qs_probe health <dev>                         print DCMD_QS_HEALTH
  *   qs_probe write <dev> [--as-uid N] [--origin-ms OFF] <seq> [<seq> ...]
  *       write one crafted packet per seq (origin = now + OFF ms), print the flags after each.
@@ -45,6 +47,7 @@
 #include <sys/dispatch.h>
 #include <sys/iomsg.h>
 #include <sys/neutrino.h>
+#include <sys/procmgr.h>
 #include <sys/time.h>
 
 #include "qs_proto.h"
@@ -350,6 +353,7 @@ static int cmd_listen(int argc, char **argv)
     if (!att) { printf("FAIL name_attach %s: %s\n", name, strerror(errno)); return 2; }
     uint32_t ticks = 0, rstart = 0, rend = 0, rabort = 0, health = 0, other = 0, held = 0;
     uint32_t hb = 0, decp = 0, trigp = 0, st_dec = 0, st_trig = 0, esc_acc = 0, fb_on = 0, set_ok = 0, set_rej = 0;
+    uint32_t p_drop = 0, s_veto = 0, st_lost = 0, st_open = 0;
     uint32_t esc_rej[8] = { 0 };
     int dec_max = -1, dec_last = -1, st_max = -1, st_mode = -1, st_fb = -1, st_ai = -1;
     long long st_lat_ms = -1;
@@ -398,6 +402,9 @@ static int cmd_listen(int argc, char **argv)
             else if (m.dn.kind == QS_DN_ESC_REJECTED && m.dn.reason < 8) esc_rej[m.dn.reason]++;
             else if (m.dn.kind == QS_DN_FALLBACK && m.dn.a == 1) fb_on++;
             else if (m.dn.kind == QS_DN_SETTINGS) { if (m.dn.a) set_ok++; else set_rej++; }
+            else if (m.dn.kind == QS_DN_PULSE_DROPPED) p_drop++;
+            else if (m.dn.kind == QS_DN_SPIKE_VETO) s_veto++;
+            else if (m.dn.kind == QS_DN_STATION) { if (m.dn.a) st_open++; else st_lost++; }
         }
         else if (m.type > _IO_MAX) other++;
         else { MsgError(rcvid, ENOSYS); continue; }
@@ -408,21 +415,27 @@ static int cmd_listen(int argc, char **argv)
            " hb=%u hb_max_gap_ms=%.1f dec_pulses=%u dec_max=%d dec_last=%d trig_pulses=%u"
            " st_dec=%u st_max_level=%d st_lat_ms=%lld st_mode=%d st_fallback=%d st_ai=%d st_trig=%u"
            " esc_acc=%u esc_rej_r1=%u esc_rej_r2=%u esc_rej_r3=%u esc_rej_r4=%u esc_rej_r5=%u fb_on=%u"
-           " settings_ok=%u settings_rej=%u\n",
+           " settings_ok=%u settings_rej=%u pulse_dropped=%u spike_veto=%u st_lost=%u st_opened=%u\n",
            ticks, rstart, rend, rabort, health, other, held, hb, (double)hb_gap / 1e6, decp, dec_max, dec_last,
            trigp, st_dec, st_max, st_lat_ms, st_mode, st_fb, st_ai, st_trig, esc_acc, esc_rej[1], esc_rej[2],
-           esc_rej[3], esc_rej[4], esc_rej[5], fb_on, set_ok, set_rej);
+           esc_rej[3], esc_rej[4], esc_rej[5], fb_on, set_ok, set_rej, p_drop, s_veto, st_lost, st_open);
     return 0;
 }
 
 static int cmd_pulse(int argc, char **argv)
 {
     if (argc < 5) return 2;
+    if (argc > 5) {
+        uid_t uid = (uid_t)atol(argv[5]);
+        if (procmgr_ability(0, PROCMGR_ADN_NONROOT | PROCMGR_AOP_ALLOW | PROCMGR_AID_CONNECTION, PROCMGR_AID_EOL) != EOK)
+            printf("note procmgr_ability(CONNECTION) failed\n");
+        if (setuid(uid) == -1) { printf("FAIL setuid %u: %s\n", (unsigned)uid, strerror(errno)); return 1; }
+    }
     int coid = name_open(argv[2], 0);
     if (coid == -1) { printf("FAIL name_open %s: %s\n", argv[2], strerror(errno)); return 1; }
     int code = atoi(argv[3]), value = atoi(argv[4]);
     if (MsgSendPulse(coid, -1, code, value) == -1) { printf("FAIL MsgSendPulse: %s\n", strerror(errno)); name_close(coid); return 1; }
-    printf("pulse sent name=%s code=%d value=%d\n", argv[2], code, value);
+    printf("pulse sent name=%s code=%d value=%d euid=%u\n", argv[2], code, value, (unsigned)geteuid());
     name_close(coid);
     return 0;
 }

@@ -194,15 +194,19 @@ section1() {
 #     reaches the asset; heartbeats every 50 ms (max gap < 200 ms, the asset watchdog) and again
 #     after the asset restarts (re-opened by name); QS_PC_TRIGGER + DECISION reach the
 #     forecaster; QS_PC_ESCALATE before any event and a lower-level one after the stop are ignored
-#     and logged.
-#   B no-stop fixture (Napa at Oakland, label no_stop): no level 2 (KNOWN discrepancy: the host
-#     run gets level 2, est MMI 4.15, see the report).
+#     and logged; QS_PC_ESCALATE and QS_PC_SETTINGS sent as the (non-root) writer uid are dropped
+#     by the sender check (pulse_dropped notes).
+#   B no-stop fixture (Napa at Oakland, label no_stop): no level 2 (host: level 1, est MMI 3.92
+#     with the California correction fitted on the training set).
 #   C teleseism: no decision at all (Review Focus 3).
 #   D stop fixture, dense, one station flat-lined + one dropping every packet (stale): on-site
 #     fallback still decides (mode_fallback=1, level 2) (Review Focus 2).
 #   E settings reload (QS_PC_SETTINGS): an invalid file is rejected (old kept); mmi_stop=12 is
 #     applied, the stop fixture then decides level 1 and QS_PC_ESCALATE 2 is accepted (1 -> 2,
 #     escalated_by_ai, mode forecast, the asset gets DECISION 2).
+#   F stop fixture, station_rm killed (SIGKILL) 10 s into the replay (the replayer then fails),
+#     restarted, the event replayed again: the detector notes the stations lost, reopens them,
+#     still stops (level 2), and the asset's heartbeat never gaps >= 200 ms meanwhile.
 # --------------------------------------------------------------------------------------------
 event_stations() { # event_stations <dir>: NET.STA list from the .qsr headers (sorted file order)
     out=""
@@ -264,7 +268,9 @@ det_case() {
 hook_none() { :; }
 hook_A() {
     case $1 in
-        pre) "$BIN/qs_probe" pulse qs/detector 5 2 >/dev/null ;;          # escalate, no event yet
+        pre) "$BIN/qs_probe" pulse qs/detector 5 2 >/dev/null              # escalate, no event yet
+             "$BIN/qs_probe" pulse qs/detector 5 2 "$WUID" >"$TMP/A.uidpulse" 2>&1   # not root: dropped
+             "$BIN/qs_probe" pulse qs/detector 7 99 "$WUID" >>"$TMP/A.uidpulse" 2>&1 ;;
         during) sleep 45; "$BIN/qs_probe" pulse qs/detector 5 1 >/dev/null ;;   # lower than the stop
     esac
 }
@@ -316,6 +322,11 @@ section2() {
         [ "$(f2 esc_rej_r3 $S)" -ge 1 ] 2>/dev/null && grep -q 'kind=esc_rejected.*reason=3' "$TMP/A.det" \
             && ok "A: lower-level escalate after the stop ignored and logged (reason not higher)" || bad "A: lower escalate not rejected/logged"
         [ "$(f2 esc_acc $S)" = 0 ] && ok "A: no escalation accepted" || bad "A: an escalation was accepted"
+        if grep -q FAIL "$TMP/A.uidpulse"; then bad "A: could not send pulses as uid $WUID: $(cat "$TMP/A.uidpulse")"
+        elif [ "$(f2 pulse_dropped $S)" -ge 2 ] 2>/dev/null && grep -q 'kind=pulse_dropped' "$TMP/A.det" \
+            && [ "$(f2 settings_ok $S)" = 0 ] && [ "$(f2 settings_rej $S)" = 0 ]; then
+            ok "A: ESCALATE + SETTINGS from uid $WUID dropped by the sender check and logged"
+        else bad "A: non-root pulses: pulse_dropped=$(f2 pulse_dropped $S) settings_ok=$(f2 settings_ok $S) settings_rej=$(f2 settings_rej $S)"; fi
         A2=$TMP/A.asset2
         [ "$(f2 dec_max $A2)" = 2 ] && ok "A: asset got QS_PC_DECISION 2 (after its restart)" || bad "A: asset dec_max=$(f2 dec_max $A2)"
         hb1=$(f2 hb $TMP/A.asset); g1=$(f2 hb_max_gap_ms $TMP/A.asset); hb2=$(f2 hb $A2); g2=$(f2 hb_max_gap_ms $A2)
@@ -337,7 +348,7 @@ section2() {
     if det_case B "$EV_NO" 70 hook_none; then
         lvl=$(f2 st_max_level $TMP/B.stat)
         if [ "$lvl" -lt 2 ] 2>/dev/null; then ok "B: no stop (max level $lvl)"
-        else known "B: Napa decided level $lvl (host: level 2, est MMI 4.15 at BK.BRK vs label 2.84)"; fi
+        else bad "B: Napa decided level $lvl (host: level 1, est MMI 3.92 at BK.BRK; label 2.84)"; fi
     fi
 
     # ---- C: teleseism
@@ -372,6 +383,49 @@ section2() {
             ok "E: escalation 1 -> 2 accepted (escalated_by_ai, mode forecast, asset got 2)"
         else bad "E: escalation: esc_acc=$(f2 esc_acc $S) ai=$(f2 st_ai $S) mode=$(f2 st_mode $S) asset=$(f2 dec_max $TMP/E.asset2)"; fi
     fi
+
+    # ---- F: station_rm killed and restarted mid-replay
+    write_conf "$CONF"
+    echo "  -- F: $EV_STOP, station_rm killed 10 s into the replay, restarted, replayed again"
+    case_F
+}
+
+case_F() {
+    ev=$EV_STOP
+    STS=$(event_stations "$CORPUS/$ev") || { bad "F: cannot read $CORPUS/$ev"; return; }
+    nst=$(echo $STS | wc -w)
+    "$BIN/station_rm" -u "$WUID" $STS >"$TMP/F.rm" 2>&1 & rm_pid=$!; bg $rm_pid
+    for id in $STS; do wait_dev "/dev/qs/station/$id" || { bad "F: station_rm did not attach $id"; return; }; done
+    "$BIN/qs_probe" listen qs/statusd 90 >"$TMP/F.stat" 2>&1 & st_pid=$!; bg $st_pid
+    "$BIN/qs_probe" listen qs/forecaster 90 >"$TMP/F.fcst" 2>&1 & fc_pid=$!; bg $fc_pid
+    "$BIN/qs_probe" listen qs/asset/probe 85 >"$TMP/F.asset" 2>&1 & as_pid=$!; bg $as_pid
+    "$BIN/detector" -c "$CONF" -a probe $STS >"$TMP/F.det" 2>&1 & det_pid=$!; bg $det_pid
+    sleep 1
+    kill -0 $det_pid 2>/dev/null || { bad "F: detector died at start"; sed 's/^/       /' "$TMP/F.det"; return; }
+    "$BIN/replayer" -e "$ev" -c "$CORPUS" --duration 60 --uid "$WUID" >"$TMP/F.replay1" 2>&1 & rp_pid=$!; bg $rp_pid
+    sleep 10
+    kill -KILL $rm_pid 2>/dev/null; wait $rm_pid 2>/dev/null
+    wait $rp_pid                       # fails its next write: station_rm is gone
+    sleep 2
+    kill -0 $det_pid 2>/dev/null && ok "F: detector survived station_rm's death" || { bad "F: detector died with station_rm"; return; }
+    "$BIN/station_rm" -u "$WUID" $STS >"$TMP/F.rm2" 2>&1 & rm_pid=$!; bg $rm_pid
+    for id in $STS; do wait_dev "/dev/qs/station/$id" || { bad "F: restarted station_rm did not attach $id"; return; }; done
+    sleep 2                            # the detector retries each lost device once per second
+    "$BIN/replayer" -e "$ev" -c "$CORPUS" --duration 60 --uid "$WUID" >"$TMP/F.replay2" 2>&1 & rp_pid=$!; bg $rp_pid
+    wait $rp_pid || bad "F: second replayer failed"
+    sleep 2
+    kill -TERM $det_pid 2>/dev/null; wait $det_pid
+    wait $as_pid; wait $st_pid; wait $fc_pid
+    kill $rm_pid 2>/dev/null; wait $rm_pid 2>/dev/null
+    grep -E 'detector: (decision|note kind=station|select|exit)' "$TMP/F.det" | sed 's/^/       /'
+    S=$TMP/F.stat
+    lost=$(f2 st_lost $S); opened=$(f2 st_opened $S)
+    if [ "${lost:-0}" -ge 1 ] && [ "${opened:-0}" -gt "$nst" ]; then ok "F: stations lost ($lost) and reopened ($opened opens for $nst stations)"
+    else bad "F: st_lost=$lost st_opened=$opened (want >= 1 and > $nst)"; fi
+    [ "$(f2 st_max_level $S)" = 2 ] && ok "F: still stops after the restart (level 2)" || bad "F: max level $(f2 st_max_level $S) after the restart"
+    g=$(f2 hb_max_gap_ms $TMP/F.asset)
+    if [ -n "$g" ] && [ "${g%.*}" -lt 200 ]; then ok "F: heartbeat max gap $g ms across the restart (< 200)"
+    else bad "F: heartbeat gap $g ms across the station_rm restart"; fi
 }
 
 SECTIONS=${*:-1 2}

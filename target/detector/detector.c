@@ -1,7 +1,7 @@
 /* detector: QuakeStop deterministic detector (QNX 8.0). Every decision is made by the portable
  * core (detector_core.h, host-tested on the real corpus); this file is only QNX glue.
  *
- *   detector [-c /data/quakestop/settings.conf] [-a asset,...] [-p 60] [-v] [NET.STA ...]
+ *   detector [-c /data/quakestop/settings.conf] [-a asset,...] [-p 60] [-u service_uid] [-v] [NET.STA ...]
  *
  * Stations (= detector station index order): the command line, else `stations=` in the conf, else
  * every NET.STA under /dev/qs/station/ sorted by name (the order replayer/station_rm use when
@@ -13,12 +13,22 @@
  *  - station thread (main): select() over every /dev/qs/station/<id> (O_NONBLOCK; station_rm's
  *    iofunc_notify), reads every packet that is ready and feeds the core; a 100 ms select timeout
  *    drives qs_det_tick() (staleness, fallback, event close) and reopens lost devices once per s.
+ *    Every loop pass stores a progress stamp (monotonic). A select() error other than EINTR
+ *    probes each fd (fcntl F_GETFL, then a zero-timeout select on that fd alone) and drops the
+ *    failing ones, so the reopen path runs.
  *  - control thread: name_attach("qs/detector") and MsgReceive: QS_PC_TICK (replayer) -> tick,
  *    QS_PC_ESCALATE -> the core's escalation fence, QS_PC_SETTINGS (statusd, value = settings_rev)
- *    -> re-read the conf, validate, apply in place or keep the old settings; _IO_CONNECT replies
+ *    -> re-read the conf, validate, apply in place or keep the old settings. ESCALATE and SETTINGS
+ *    are accepted only from a sender whose effective uid (ConnectClientInfo on the pulse's scoid)
+ *    is root or the -u service uid; others are dropped with a QS_DN_PULSE_DROPPED note. _IO_CONNECT replies
  *    for name_open(), disconnect pulses detach.
  *  - heartbeat thread: a CLOCK_MONOTONIC timer (timer_create, SIGEV_PULSE) every 50 ms into a
- *    private channel; on each pulse QS_PC_HEARTBEAT (value = current level) to every asset.
+ *    private channel; on each pulse QS_PC_HEARTBEAT (value = current level) to every asset, but
+ *    only while the station loop's progress stamp is <= 150 ms old: a wedged station/decision
+ *    loop stops the heartbeat, so the assets' 200 ms watchdogs trip (fail safe).
+ *  - log thread (SCHED_FIFO 10): drains a lock-free bounded ring (drop-newest when full, counted)
+ *    and writes each line to stdout and to slog2 (buffer set "quakestop_detector"). No other
+ *    thread does stdio after start-up, so a slow console never stalls the decision path.
  * Outputs of the core, dispatched under the core lock so levels reach the assets in order:
  *  - QS_ST_DECISION: QS_PC_DECISION (value = level) to every qs/asset/<id>, QS_PC_DECISION
  *    (QS_PV_PACK(event_seq, level)) to qs/forecaster, the qs_decision_status_t to qs/statusd.
@@ -30,7 +40,7 @@
  * queued to qs_link threads (SCHED_FIFO 10, bounded MsgSend, drop-oldest). The asset and
  * forecaster connections are also owned by qs_link threads (name_open retried once per second,
  * so a restarted asset is re-opened within ~1 s; a failed pulse reports the link broken).
- * Log lines (stdout, key=value) are printed after the lock is released.
+ * Log lines (key=value) are queued after the lock is released.
  * Exit: 0 on SIGINT/SIGTERM, 1 on a setup error. */
 #include <ctype.h>
 #include <dirent.h>
@@ -51,6 +61,8 @@
 #include <sys/dispatch.h>
 #include <sys/iomsg.h>
 #include <sys/neutrino.h>
+#include <sys/slog2.h>
+#include <stdarg.h>
 
 #include "qs_proto.h"
 #include "qs_time.h"
@@ -62,6 +74,9 @@
 #define LINK_PRIO     10
 #define LINK_TMO_MS   200
 #define HB_NS         50000000ull     /* heartbeat period (asset watchdog trips at 200 ms) */
+#define HB_STALL_NS   150000000ull    /* no heartbeat while the station loop is silent this long */
+#define LOG_PRIO      10
+#define LOGQ          256             /* log ring slots (power of two) */
 #define TICK_NS       100000000ull
 #define REOPEN_NS     1000000000ull
 #define MAX_READS     64              /* packets per station per select round (= station ring) */
@@ -91,7 +106,9 @@ static qs_det_conf_t g_start_conf;     /* stations/assets as started (reload com
 static int g_prio = 60;
 static int g_verbose;
 static volatile sig_atomic_t g_stop;
-static _Atomic uint32_t g_hb_sent, g_hb_late, g_pulse_fail;
+static _Atomic uint32_t g_hb_sent, g_hb_late, g_hb_withheld, g_pulse_fail, g_pulse_dropped;
+static _Atomic uint64_t g_progress;     /* station loop's last pass (qs_now_ns) */
+static long g_svc_uid = -1;             /* -u: the uid besides root allowed to ESCALATE / SETTINGS */
 
 static void on_signal(int sig) { (void)sig; g_stop = 1; }
 
@@ -146,32 +163,146 @@ static const char *note_kind(int k)
     case QS_DN_FALLBACK:     return "fallback";
     case QS_DN_SETTINGS:     return "settings";
     case QS_DN_STATION:      return "station";
+    case QS_DN_SPIKE_VETO:   return "spike_veto";
+    case QS_DN_PULSE_DROPPED: return "pulse_dropped";
     default:                 return "note";
     }
 }
 
-static void print_log(const logged_t *log, int n)
+static void format_msg(const logged_t *l, char *buf, size_t cap)
 {
     static const char *modes[] = { "vote", "onsite", "forecast" };
+    const qs_det_msg_t *m = &l->m;
+    if (m->type == QS_ST_DECISION) {
+        const qs_decision_status_t *d = &m->d;
+        snprintf(buf, cap, "detector: decision ev=%u level=%d prev=%d mode=%s fallback=%d ai=%d est_mmi=%.2f station=%s"
+                 " pd_cm=%.4f tau_c_s=%.2f picks=0x%x healthy=0x%x k=%u n=%u onset_to_decision_ms=%lld"
+                 " decision_to_cmd_us=%u assets=%d rev=%u",
+                 d->event_seq, d->level, d->prev_level, d->mode <= 2 ? modes[d->mode] : "?", d->mode_fallback,
+                 d->escalated_by_ai, (double)d->est_mmi, sname(d->source), (double)d->pd_cm, (double)d->tau_c_s,
+                 d->picks_mask, d->healthy_mask, d->vote_k, d->vote_n,
+                 (long long)((int64_t)(d->t_ns - d->event_ns) / 1000000), l->cmd_us, g_nas, d->settings_rev);
+    } else if (m->type == QS_ST_TRIGGER) {
+        snprintf(buf, cap, "detector: trigger ev=%u station=%s ratio=%.1f first=%u onsite=%u flags=0x%x", m->t.event_seq,
+                 sname(m->t.source), (double)m->t.ratio, m->t.first, m->t.onsite_armed, m->t.flags);
+    } else if (m->type == QS_ST_DETNOTE) {
+        snprintf(buf, cap, "detector: note kind=%s ev=%u reason=%u a=%d b=%d text=\"%s\"", note_kind(m->n.kind),
+                 m->n.event_seq, m->n.reason, m->n.a, m->n.b, m->n.text);
+    } else snprintf(buf, cap, "detector: message type %u", m->type);
+}
+
+/* ---- log ring: multi-producer / single-consumer, lock-free, bounded (D. Vyukov's scheme).
+ * A producer never waits: a full ring drops the line (counted in g_log_dropped). */
+typedef struct {
+    _Atomic uint32_t seq;
+    int is_text;
+    logged_t l;
+    char text[176];
+} logslot_t;
+static logslot_t g_logq[LOGQ];
+static _Atomic uint32_t g_logq_head;     /* next slot to claim (producers) */
+static uint32_t g_logq_tail;             /* next slot to read (log thread only) */
+static _Atomic uint32_t g_log_dropped;
+static slog2_buffer_t g_slog;
+
+static logslot_t *log_claim(uint32_t *pos_out)
+{
+    uint32_t pos = atomic_load_explicit(&g_logq_head, memory_order_relaxed);
+    for (;;) {
+        logslot_t *sl = &g_logq[pos & (LOGQ - 1)];
+        uint32_t seq = atomic_load_explicit(&sl->seq, memory_order_acquire);
+        int32_t dif = (int32_t)(seq - pos);
+        if (dif == 0) {
+            if (atomic_compare_exchange_weak_explicit(&g_logq_head, &pos, pos + 1, memory_order_relaxed,
+                                                      memory_order_relaxed)) { *pos_out = pos; return sl; }
+        } else if (dif < 0) {
+            atomic_fetch_add(&g_log_dropped, 1);   /* full */
+            return NULL;
+        } else pos = atomic_load_explicit(&g_logq_head, memory_order_relaxed);
+    }
+}
+
+static void log_publish(logslot_t *sl, uint32_t pos) { atomic_store_explicit(&sl->seq, pos + 1, memory_order_release); }
+
+static void log_msgs(const logged_t *log, int n)
+{
     for (int i = 0; i < n; i++) {
-        const qs_det_msg_t *m = &log[i].m;
-        if (m->type == QS_ST_DECISION) {
-            const qs_decision_status_t *d = &m->d;
-            printf("detector: decision ev=%u level=%d prev=%d mode=%s fallback=%d ai=%d est_mmi=%.2f station=%s"
-                   " pd_cm=%.4f tau_c_s=%.2f picks=0x%x healthy=0x%x k=%u n=%u onset_to_decision_ms=%lld"
-                   " decision_to_cmd_us=%u assets=%d rev=%u\n",
-                   d->event_seq, d->level, d->prev_level, d->mode <= 2 ? modes[d->mode] : "?", d->mode_fallback,
-                   d->escalated_by_ai, (double)d->est_mmi, sname(d->source), (double)d->pd_cm, (double)d->tau_c_s,
-                   d->picks_mask, d->healthy_mask, d->vote_k, d->vote_n,
-                   (long long)((int64_t)(d->t_ns - d->event_ns) / 1000000), log[i].cmd_us, g_nas, d->settings_rev);
-        } else if (m->type == QS_ST_TRIGGER) {
-            printf("detector: trigger ev=%u station=%s ratio=%.1f first=%u onsite=%u flags=0x%x\n", m->t.event_seq,
-                   sname(m->t.source), (double)m->t.ratio, m->t.first, m->t.onsite_armed, m->t.flags);
-        } else if (m->type == QS_ST_DETNOTE) {
-            printf("detector: note kind=%s ev=%u reason=%u a=%d b=%d text=\"%s\"\n", note_kind(m->n.kind),
-                   m->n.event_seq, m->n.reason, m->n.a, m->n.b, m->n.text);
+        uint32_t pos;
+        logslot_t *sl = log_claim(&pos);
+        if (!sl) return;
+        sl->is_text = 0;
+        sl->l = log[i];
+        log_publish(sl, pos);
+    }
+}
+
+static void log_text(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static void log_text(const char *fmt, ...)
+{
+    uint32_t pos;
+    logslot_t *sl = log_claim(&pos);
+    if (!sl) return;
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(sl->text, sizeof sl->text, fmt, ap);
+    va_end(ap);
+    sl->is_text = 1;
+    log_publish(sl, pos);
+}
+
+/* Writes every queued line; returns how many. Log thread only (and main after the loop). */
+static int log_drain(void)
+{
+    int n = 0;
+    char buf[400];
+    for (;;) {
+        uint32_t pos = g_logq_tail;
+        logslot_t *sl = &g_logq[pos & (LOGQ - 1)];
+        uint32_t seq = atomic_load_explicit(&sl->seq, memory_order_acquire);
+        if ((int32_t)(seq - (pos + 1)) < 0) break;   /* empty */
+        if (sl->is_text) snprintf(buf, sizeof buf, "%s", sl->text);
+        else format_msg(&sl->l, buf, sizeof buf);
+        atomic_store_explicit(&sl->seq, pos + LOGQ, memory_order_release);
+        g_logq_tail = pos + 1;
+        puts(buf);
+        if (g_slog) slog2c(g_slog, 0, SLOG2_INFO, buf);
+        n++;
+    }
+    static uint32_t reported;
+    uint32_t d = atomic_load(&g_log_dropped);
+    if (d != reported) { printf("detector: log ring full: %u lines dropped so far\n", d); reported = d; }
+    return n;
+}
+
+static _Atomic int g_log_final, g_log_done;
+
+static void *log_thread(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        int fin = atomic_load(&g_log_final);
+        if (!log_drain()) {
+            if (fin) break;                /* everything queued before the request is written */
+            struct timespec ts = { 0, 20000000L };
+            nanosleep(&ts, NULL);
         }
     }
+    fflush(stdout);
+    atomic_store(&g_log_done, 1);
+    return NULL;
+}
+
+static void log_init(void)
+{
+    for (uint32_t i = 0; i < LOGQ; i++) atomic_init(&g_logq[i].seq, i);
+    slog2_buffer_set_config_t c;
+    memset(&c, 0, sizeof c);
+    c.num_buffers = 1;
+    c.buffer_set_name = "quakestop_detector";
+    c.verbosity_level = SLOG2_INFO;
+    c.buffer_config[0].buffer_name = "detector";
+    c.buffer_config[0].num_pages = 8;
+    if (slog2_register(&c, &g_slog, 0) == -1) { perror("detector: slog2_register (stdout only)"); g_slog = NULL; }
 }
 
 /* ------------------------------------------------------------------ settings */
@@ -213,13 +344,42 @@ static void reload_settings(uint32_t rev)
     }
     int n = dispatch(log);
     pthread_mutex_unlock(&g_mu);
-    print_log(log, n);
+    log_msgs(log, n);
     if (rc == 0 && ((c.n_stations && !same_list(c.stations, c.n_stations, g_start_conf.stations, g_start_conf.n_stations)) ||
                     (c.n_assets && !same_list(c.assets, c.n_assets, g_start_conf.assets, g_start_conf.n_assets))))
-        printf("detector: note kind=settings text=\"stations/assets changed in %s: takes effect on restart\"\n", g_conf);
+        log_text("detector: note kind=settings text=\"stations/assets changed in %s: takes effect on restart\"", g_conf);
 }
 
 /* ------------------------------------------------------------------ control channel */
+/* ESCALATE / SETTINGS only from root or the -u service uid (the sender's effective uid). */
+static int pulse_sender_ok(const struct _pulse *p, uid_t *euid)
+{
+    struct _client_info info;
+    *euid = (uid_t)-1;
+    if (ConnectClientInfo(p->scoid, &info, 0) == -1) return 0;
+    *euid = info.cred.euid;
+    return info.cred.euid == 0 || (g_svc_uid >= 0 && info.cred.euid == (uid_t)g_svc_uid);
+}
+
+static void pulse_dropped(const struct _pulse *p, uid_t euid)
+{
+    atomic_fetch_add(&g_pulse_dropped, 1);
+    logged_t log[1];
+    qs_det_note_t n;
+    memset(&n, 0, sizeof n);
+    n.type = QS_ST_DETNOTE;
+    n.t_ns = qs_wall_ns();
+    n.kind = QS_DN_PULSE_DROPPED;
+    n.a = p->code;
+    n.b = (int32_t)euid;
+    snprintf(n.text, sizeof n.text, "pulse %d value %d from euid %d dropped (root or uid %ld only)", p->code,
+             p->value.sival_int, (int)euid, g_svc_uid);
+    qs_link_post(g_statusd, &n, sizeof n);
+    log[0].m.n = n;
+    log[0].cmd_us = 0;
+    log_msgs(log, 1);
+}
+
 static void *control_thread(void *arg)
 {
     name_attach_t *att = arg;
@@ -228,12 +388,18 @@ static void *control_thread(void *arg)
         rcvid_t rcvid = MsgReceive(att->chid, &msg, sizeof msg, NULL);
         if (rcvid == -1) {
             if (errno == EINTR) continue;
-            perror("detector: MsgReceive");
+            log_text("detector: MsgReceive: %s", strerror(errno));
             continue;
         }
         if (rcvid == 0) {
             logged_t log[LOG_MAX];
             int n = 0;
+            uid_t euid;
+            if ((msg.pulse.code == QS_PC_ESCALATE || msg.pulse.code == QS_PC_SETTINGS) &&
+                !pulse_sender_ok(&msg.pulse, &euid)) {
+                pulse_dropped(&msg.pulse, euid);
+                continue;
+            }
             switch (msg.pulse.code) {
             case _PULSE_CODE_DISCONNECT:
                 ConnectDetach(msg.pulse.scoid);
@@ -256,7 +422,7 @@ static void *control_thread(void *arg)
             default:
                 break;
             }
-            print_log(log, n);
+            log_msgs(log, n);
             continue;
         }
         if (msg.type == _IO_CONNECT) { MsgReply(rcvid, EOK, NULL, 0); continue; }   /* name_open() */
@@ -279,13 +445,28 @@ static void *heartbeat_thread(void *arg)
     struct itimerspec its = { { 0, (long)HB_NS }, { 0, (long)HB_NS } };
     if (timer_settime(t, 0, &its, NULL) == -1) { perror("detector: timer_settime"); exit(1); }
     uint64_t last = 0;
+    int withheld = 0;
     for (;;) {
         struct _pulse p;
-        if (MsgReceivePulse(chid, &p, sizeof p, NULL) == -1) { if (errno == EINTR) continue; perror("detector: heartbeat"); continue; }
+        if (MsgReceivePulse(chid, &p, sizeof p, NULL) == -1) {
+            if (errno != EINTR) log_text("detector: heartbeat: %s", strerror(errno));
+            continue;
+        }
         if (p.code != QS_PC_HEARTBEAT) continue;
         uint64_t now = qs_now_ns();
         if (last && now - last > HB_NS + HB_NS / 5) atomic_fetch_add(&g_hb_late, 1);   /* > 60 ms */
         last = now;
+        uint64_t prog = atomic_load(&g_progress);
+        uint64_t age = now > prog ? now - prog : 0;
+        if (age > HB_STALL_NS) {           /* the station/decision loop is wedged: let the watchdogs trip */
+            if (!withheld) log_text("detector: heartbeat withheld: station loop silent for %llu ms",
+                                    (unsigned long long)(age / 1000000ull));
+            withheld = 1;
+            atomic_fetch_add(&g_hb_withheld, 1);
+            continue;
+        }
+        if (withheld) log_text("detector: heartbeat resumed: station loop alive again");
+        withheld = 0;
         int level = atomic_load(&g_level);
         for (int i = 0; i < g_nas; i++) pulse(g_as[i].link, QS_PC_HEARTBEAT, level);
         atomic_fetch_add(&g_hb_sent, 1);
@@ -331,7 +512,7 @@ static void station_note(int i, int up)
     qs_link_post(g_statusd, &n, sizeof n);
     log[0].m.n = n;
     log[0].cmd_us = 0;
-    print_log(log, 1);
+    log_msgs(log, 1);
 }
 
 static void open_station(int i, uint64_t now_mono)
@@ -341,13 +522,13 @@ static void open_station(int i, uint64_t now_mono)
     g_st[i].fd = open(dev, O_RDONLY | O_NONBLOCK);
     if (g_st[i].fd >= 0) { station_note(i, 1); return; }
     if (g_st[i].retry_mono == 0)                /* first attempt: say so once, then retry each second */
-        fprintf(stderr, "detector: %s: %s; retrying every second\n", dev, strerror(errno));
+        log_text("detector: %s: %s; retrying every second", dev, strerror(errno));
     g_st[i].retry_mono = now_mono + REOPEN_NS;
 }
 
 static void lose_station(int i, int err, uint64_t now_mono)
 {
-    fprintf(stderr, "detector: %s: %s\n", g_st[i].name, strerror(err));
+    log_text("detector: %s: %s", g_st[i].name, strerror(err));
     close(g_st[i].fd);
     g_st[i].fd = -1;
     g_st[i].retry_mono = now_mono + REOPEN_NS;
@@ -365,7 +546,7 @@ static void read_station(int i)
             qs_det_packet(&g_det, i, &pkt, qs_wall_ns(), qs_now_ns());
             int n = dispatch(log);
             pthread_mutex_unlock(&g_mu);
-            if (n) print_log(log, n);
+            if (n) log_msgs(log, n);
             continue;
         }
         if (r == -1 && (errno == EAGAIN || errno == EINTR)) return;
@@ -374,15 +555,37 @@ static void read_station(int i)
     }
 }
 
+/* select() failed (not EINTR): find the fds that are bad and drop them (reopen follows).
+ * Returns how many were dropped. */
+static int probe_stations(uint64_t now_mono)
+{
+    int lost = 0;
+    for (int i = 0; i < g_nst; i++) {
+        int fd = g_st[i].fd;
+        if (fd < 0) continue;
+        int err = 0;
+        if (fcntl(fd, F_GETFL) == -1) err = errno;
+        else {
+            fd_set one;
+            FD_ZERO(&one);
+            FD_SET(fd, &one);
+            struct timeval z = { 0, 0 };
+            if (select(fd + 1, &one, NULL, NULL, &z) == -1 && errno != EINTR) err = errno;
+        }
+        if (err) { lose_station(i, err, now_mono); lost++; }
+    }
+    return lost;
+}
+
 /* ------------------------------------------------------------------ main */
-static int start_thread(void *(*fn)(void *), void *arg)
+static int start_thread(void *(*fn)(void *), void *arg, int prio)
 {
     pthread_attr_t a;
     pthread_attr_init(&a);
     pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
     pthread_attr_setinheritsched(&a, PTHREAD_EXPLICIT_SCHED);
     pthread_attr_setschedpolicy(&a, SCHED_FIFO);
-    struct sched_param sp = { .sched_priority = g_prio };
+    struct sched_param sp = { .sched_priority = prio };
     pthread_attr_setschedparam(&a, &sp);
     pthread_t t;
     int rc = pthread_create(&t, &a, fn, arg);
@@ -393,7 +596,7 @@ static int start_thread(void *(*fn)(void *), void *arg)
 
 static void usage(void)
 {
-    fprintf(stderr, "usage: detector [-c settings.conf] [-a asset,...] [-p prio] [-v] [NET.STA ...]\n");
+    fprintf(stderr, "usage: detector [-c settings.conf] [-a asset,...] [-p prio] [-u service_uid] [-v] [NET.STA ...]\n");
     exit(1);
 }
 
@@ -401,11 +604,12 @@ int main(int argc, char **argv)
 {
     const char *assets_arg = NULL;
     int opt;
-    while ((opt = getopt(argc, argv, "c:a:p:v")) != -1) {
+    while ((opt = getopt(argc, argv, "c:a:p:u:v")) != -1) {
         switch (opt) {
         case 'c': g_conf = optarg; break;
         case 'a': assets_arg = optarg; break;
         case 'p': g_prio = atoi(optarg); break;
+        case 'u': g_svc_uid = atol(optarg); if (g_svc_uid < 0) usage(); break;
         case 'v': g_verbose = 1; break;
         default: usage();
         }
@@ -498,7 +702,10 @@ int main(int argc, char **argv)
     name_attach_t *att = name_attach(NULL, QS_CH_DETECTOR, 0);
     if (!att) { perror("detector: name_attach " QS_CH_DETECTOR); return 1; }
 
-    if (start_thread(control_thread, att) != 0 || start_thread(heartbeat_thread, NULL) != 0) {
+    log_init();
+    atomic_store(&g_progress, qs_now_ns());
+    if (start_thread(log_thread, NULL, LOG_PRIO) != 0 || start_thread(control_thread, att, g_prio) != 0 ||
+        start_thread(heartbeat_thread, NULL, g_prio) != 0) {
         perror("detector: threads"); return 1;
     }
     pthread_sigmask(SIG_UNBLOCK, &blk, NULL);
@@ -508,12 +715,12 @@ int main(int argc, char **argv)
     char slist[QS_DET_MAX_ST * QS_DET_NAME_MAX] = "", alist[QS_DET_MAX_ST * QS_DET_NAME_MAX] = "";
     for (int i = 0; i < g_nst; i++) { if (i) strcat(slist, ","); strcat(slist, g_st[i].name); }
     for (int i = 0; i < g_nas; i++) { if (i) strcat(alist, ","); strcat(alist, g_as[i].id); }
-    printf("detector: start stations=%s assets=%s mode=%s k=%d window_s=%.1f sta_s=%.2f lta_s=%.1f trig=%.1f"
-           " detrig=%.1f mmi_slow=%.1f mmi_stop=%.1f settings=%s prio=%d hb_ms=%llu\n",
+    log_text("detector: start stations=%s assets=%s mode=%s k=%d window_s=%.1f sta_s=%.2f lta_s=%.1f trig=%.1f"
+           " detrig=%.1f mmi_slow=%.1f mmi_stop=%.1f spike_veto=%d settings=%s prio=%d hb_ms=%llu svc_uid=%ld",
            slist, g_nas ? alist : "-", conf.s.mode == QS_CFG_DENSE ? "dense" : "onsite", conf.s.vote_k,
            (double)conf.s.vote_window_s, (double)conf.s.sta_s, (double)conf.s.lta_s, (double)conf.s.trig_ratio,
-           (double)conf.s.detrig_ratio, (double)conf.s.mmi_slow, (double)conf.s.mmi_stop, conf_status, g_prio,
-           (unsigned long long)(HB_NS / 1000000ull));
+           (double)conf.s.detrig_ratio, (double)conf.s.mmi_slow, (double)conf.s.mmi_stop, conf.s.spike_veto,
+           conf_status, g_prio, (unsigned long long)(HB_NS / 1000000ull), g_svc_uid);
 
     uint64_t next_tick = qs_now_ns() + TICK_NS, next_stat = qs_now_ns() + 10 * QS_NS_PER_S;
     while (!g_stop) {
@@ -524,7 +731,16 @@ int main(int argc, char **argv)
             if (g_st[i].fd >= 0) { FD_SET(g_st[i].fd, &rfds); if (g_st[i].fd > maxfd) maxfd = g_st[i].fd; }
         struct timeval tv = { 0, (long)(TICK_NS / 1000) };
         int n = select(maxfd + 1, &rfds, NULL, NULL, &tv);
-        if (n == -1 && errno != EINTR) { perror("detector: select"); tv.tv_usec = 100000; select(0, NULL, NULL, NULL, &tv); }
+        atomic_store(&g_progress, qs_now_ns());
+        if (n == -1 && errno != EINTR) {
+            int e = errno;
+            log_text("detector: select: %s; probing station fds", strerror(e));
+            if (!probe_stations(qs_now_ns())) {      /* nothing identifiably bad: back off one tick */
+                struct timespec ts = { 0, (long)TICK_NS };
+                nanosleep(&ts, NULL);
+            }
+            continue;
+        }
         if (n > 0)
             for (int i = 0; i < g_nst; i++)
                 if (g_st[i].fd >= 0 && FD_ISSET(g_st[i].fd, &rfds)) read_station(i);
@@ -536,23 +752,29 @@ int main(int argc, char **argv)
             qs_det_tick(&g_det, qs_wall_ns(), now_m);
             int k = dispatch(log);
             pthread_mutex_unlock(&g_mu);
-            print_log(log, k);
+            log_msgs(log, k);
             for (int i = 0; i < g_nst; i++)
                 if (g_st[i].fd < 0 && now_m >= g_st[i].retry_mono) open_station(i, now_m);
         }
         if (g_verbose && now_m >= next_stat) {
             next_stat = now_m + 10 * QS_NS_PER_S;
-            printf("detector: stats level=%d hb_sent=%u hb_late=%u pulse_fail=%u statusd_dropped=%u\n",
-                   atomic_load(&g_level), atomic_load(&g_hb_sent), atomic_load(&g_hb_late),
-                   atomic_load(&g_pulse_fail), qs_link_dropped(g_statusd));
+            log_text("detector: stats level=%d hb_sent=%u hb_late=%u hb_withheld=%u pulse_fail=%u statusd_dropped=%u",
+                     atomic_load(&g_level), atomic_load(&g_hb_sent), atomic_load(&g_hb_late),
+                     atomic_load(&g_hb_withheld), atomic_load(&g_pulse_fail), qs_link_dropped(g_statusd));
         }
     }
     pthread_mutex_lock(&g_mu);
-    printf("detector: exit events=%u decisions=%u esc_accepted=%u esc_rejected=%u hb_sent=%u hb_late=%u"
-           " pulse_fail=%u statusd_dropped=%u outq_dropped=%u\n", g_det.events, g_det.decisions,
-           g_det.esc_accepted, g_det.esc_rejected, atomic_load(&g_hb_sent), atomic_load(&g_hb_late),
-           atomic_load(&g_pulse_fail), qs_link_dropped(g_statusd), g_det.q_dropped);
+    log_text("detector: exit events=%u decisions=%u esc_accepted=%u esc_rejected=%u spike_vetoes=%u hb_sent=%u"
+             " hb_late=%u hb_withheld=%u pulse_fail=%u pulse_dropped=%u statusd_dropped=%u outq_dropped=%u log_dropped=%u",
+             g_det.events, g_det.decisions, g_det.esc_accepted, g_det.esc_rejected, g_det.vetoes,
+             atomic_load(&g_hb_sent), atomic_load(&g_hb_late), atomic_load(&g_hb_withheld), atomic_load(&g_pulse_fail),
+             atomic_load(&g_pulse_dropped), qs_link_dropped(g_statusd), g_det.q_dropped, atomic_load(&g_log_dropped));
     pthread_mutex_unlock(&g_mu);
+    atomic_store(&g_log_final, 1);         /* the log thread writes the rest and stops */
+    for (int i = 0; i < 50 && !atomic_load(&g_log_done); i++) {
+        struct timespec ts = { 0, 10000000L };
+        nanosleep(&ts, NULL);
+    }
     qs_link_flush(g_statusd, 300);
     return 0;
 }
