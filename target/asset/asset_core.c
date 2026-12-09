@@ -17,6 +17,8 @@
 #include "physics.h"
 
 #define END_EPS_M   0.01      /* a train within 1 cm of a line end is at it */
+#define OVERRUN_M   0.05      /* passing a line end by more than 5 cm is an overrun */
+#define OVERRUN_MS  0.5       /* so is reaching it faster than 0.5 m/s (the terminal curve arrives ~0) */
 #define LINE_TEXT_MAX 160
 #define T_EPS_S     1e-9      /* an in-step event within 1 ns of the step end happens in this step */
 
@@ -195,6 +197,10 @@ int qs_asset_policy_parse(const char *text, qs_asset_policy_t *out, char *err, s
         snprintf(err, errlen, "train.slow_kmh and train.restricted_kmh must not exceed train.cruise_kmh");
         return -1;
     }
+    if (p.train_stop_decel < p.train_service_decel) {   /* the stop must never be gentler than service */
+        snprintf(err, errlen, "train.stop_decel_ms2 must be >= train.service_decel_ms2");
+        return -1;
+    }
     *out = p;
     return 0;
 }
@@ -354,6 +360,33 @@ int qs_line_parse(const char *text, qs_line_t *out, char *err, size_t errlen)
     return 0;
 }
 
+int qs_asset_cfg_check(const qs_asset_cfg_t *c, const qs_asset_policy_t *p, char *err, size_t errlen)
+{
+    if (c->kind == QS_AK_TRAIN) {
+        if (c->line_hi_km <= c->line_lo_km) { snprintf(err, errlen, "asset %s: empty line", c->id); return -1; }
+        if (c->pos_km < c->line_lo_km || c->pos_km > c->line_hi_km) {
+            snprintf(err, errlen, "asset %s: pos_km %.3f off the line [%.3f, %.3f]", c->id, c->pos_km, c->line_lo_km,
+                     c->line_hi_km);
+            return -1;
+        }
+        double cruise = c->cruise_kmh > 0.0 ? c->cruise_kmh : p->train_cruise_kmh;
+        double v = c->speed_kmh >= 0.0 ? c->speed_kmh : cruise;
+        double room = (c->dir < 0 ? c->pos_km - c->line_lo_km : c->line_hi_km - c->pos_km) * 1000.0;
+        double need = qs_train_distance_m(v, p->train_stop_decel);
+        if (need > room) {
+            snprintf(err, errlen, "asset %s: cannot stop before the terminal (%.0f m at %.0f km/h, %.0f m left)", c->id,
+                     need, v, room);
+            return -1;
+        }
+    }
+    if (c->kind == QS_AK_ELEVATOR && (c->height_m < 0.0 || c->height_m > (p->elev_floors - 1) * p->elev_floor_h + 1e-9)) {
+        snprintf(err, errlen, "asset %s: height %.2f m outside the shaft (%d floors of %.1f m)", c->id, c->height_m,
+                 p->elev_floors, p->elev_floor_h);
+        return -1;
+    }
+    return 0;
+}
+
 int qs_asset_cfg_from_line(const qs_line_t *l, const char *id, const qs_asset_policy_t *p, qs_asset_cfg_t *c,
                            char *err, size_t errlen)
 {
@@ -372,12 +405,7 @@ int qs_asset_cfg_from_line(const qs_line_t *l, const char *id, const qs_asset_po
     c->speed_kmh = a->has_speed ? a->speed_kmh : -1.0;
     c->cruise_kmh = a->has_cruise ? a->cruise_kmh : 0.0;
     c->height_m = a->has_height == 2 ? a->floor * p->elev_floor_h : a->has_height ? a->height_m : 0.0;
-    if (a->kind == QS_AK_ELEVATOR && c->height_m > (p->elev_floors - 1) * p->elev_floor_h + 1e-9) {
-        snprintf(err, errlen, "asset %s: height %.2f m above the top floor (%d floors of %.1f m)", a->id, c->height_m,
-                 p->elev_floors, p->elev_floor_h);
-        return -1;
-    }
-    return 0;
+    return qs_asset_cfg_check(c, p, err, errlen);
 }
 
 /* ==================================================================== asset */
@@ -398,15 +426,30 @@ static int safe_cmd(const qs_asset_t *a)
 /* -------- train */
 static void train_move(qs_asset_t *a, double d) { a->x_m += a->dir * d; }
 
-/* Clamp to the line; 1 if the train is at (or was pushed back to) the end it is heading for. */
+static void latch_fault(qs_asset_t *a, int why)
+{
+    if (a->fault) return;
+    a->fault = 1;
+    a->fault_why = why;
+    a->n_faults++;
+}
+
+/* Clamp to the line. At (or past) the end the train is heading for: stopped there, and an
+ * overrun (passed it by more than OVERRUN_M, or reached it faster than OVERRUN_MS) latches
+ * QS_FAULT_OVERRUN. Returns 1 at that end. */
 static int train_clamp(qs_asset_t *a)
 {
     double lo = a->cfg.line_lo_km * 1000.0, hi = a->cfg.line_hi_km * 1000.0;
-    if (a->x_m >= hi - END_EPS_M && a->dir > 0) { a->x_m = hi; return 1; }
-    if (a->x_m <= lo + END_EPS_M && a->dir < 0) { a->x_m = lo; return 1; }
-    if (a->x_m > hi) a->x_m = hi;
-    if (a->x_m < lo) a->x_m = lo;
-    return 0;
+    double past = a->dir > 0 ? a->x_m - hi : lo - a->x_m;
+    if (past < -END_EPS_M) {                   /* not at the end it heads for */
+        if (a->x_m > hi) a->x_m = hi;
+        if (a->x_m < lo) a->x_m = lo;
+        return 0;
+    }
+    if (past > OVERRUN_M || a->v_ms > OVERRUN_MS) latch_fault(a, QS_FAULT_OVERRUN);
+    a->x_m = a->dir > 0 ? hi : lo;
+    a->v_ms = 0.0;
+    return 1;
 }
 
 /* Move dt toward speed cap: brake at b above it, accelerate at acc (0 = never) below it. */
@@ -442,7 +485,7 @@ static double train_adv(qs_asset_t *a, double dt)
             train_move(a, a->v_ms * dt - 0.5 * b * dt * dt);
             a->v_ms -= b * dt;
         }
-        if (train_clamp(a) && a->v_ms > 0.0) { a->v_ms = 0.0; reached = dt; }   /* the line end */
+        if (train_clamp(a) && reached < 0.0) reached = dt;   /* stopped by the line end: an overrun fault */
         return reached;
     }
     double hi = a->cfg.line_hi_km * 1000.0, lo = a->cfg.line_lo_km * 1000.0;
@@ -459,8 +502,11 @@ static double train_adv(qs_asset_t *a, double dt)
     if (a->wd && p->train_restricted_kmh / 3.6 < cap) cap = p->train_restricted_kmh / 3.6;
     double term = sqrt(2.0 * p->train_service_decel * d_end);   /* brake for the line end */
     if (term < cap) cap = term;
-    train_speed_to(a, cap, dt, p->train_service_decel, event ? 0.0 : p->train_accel);
-    if (train_clamp(a)) a->v_ms = 0.0;
+    /* already behind the service curve (a start close to the end): brake at the stop rate, which
+     * qs_asset_cfg_check guaranteed is enough */
+    double b = a->v_ms > term * 1.001 + 0.01 ? p->train_stop_decel : p->train_service_decel;
+    train_speed_to(a, cap, dt, b, event ? 0.0 : p->train_accel);
+    train_clamp(a);
     return -1.0;
 }
 
@@ -618,7 +664,7 @@ static void advance(qs_asset_t *a, uint64_t wall_ns, uint64_t mono_ns)
         double r = physics(a, dt);
         if (r >= 0.0) mark_safe(a, dt - r);
     }
-    if (!a->fault && dt > a->pol.fault_gap_s) { a->fault = 1; a->n_faults++; }   /* missed control deadline */
+    if (dt > a->pol.fault_gap_s) latch_fault(a, QS_FAULT_DEADLINE);   /* missed control deadline */
     wd_eval(a);
     settle(a);
 }
@@ -634,6 +680,7 @@ void qs_asset_init(qs_asset_t *a, const qs_asset_cfg_t *c, const qs_asset_policy
     a->last_hb_mono = mono_ns;                 /* the watchdog is armed from the start */
     a->hb_streak_mono = mono_ns;
     a->door = QS_DOOR_NA;
+    a->hb_level = -1;
     switch (c->kind) {
     case QS_AK_TRAIN: {
         if (c->cruise_kmh > 0.0) a->pol.train_cruise_kmh = c->cruise_kmh;
@@ -703,17 +750,20 @@ int qs_asset_heartbeat(qs_asset_t *a, int level, uint64_t wall_ns, uint64_t mono
     if (!a->hb_seen || m - a->last_hb_mono >= QS_WD_TIMEOUT_NS) a->hb_streak_mono = m;   /* new streak */
     a->last_hb_mono = m;
     a->hb_seen = 1;
+    if (level >= 0 && level <= 2) a->hb_level = level;
     wd_eval(a);
     int r = level < 0 || level > 2 ? -1 : raise_level(a, level, QS_CMD_HEARTBEAT);
     settle(a);
     return r;
 }
 
-void qs_asset_reset(qs_asset_t *a, uint64_t wall_ns, uint64_t mono_ns)
+int qs_asset_reset(qs_asset_t *a, uint64_t wall_ns, uint64_t mono_ns)
 {
     advance(a, wall_ns, mono_ns);
+    if (!a->wd && a->hb_level >= 1) return 0;  /* the detector still reports the event: refused */
     a->level = 0;
     a->fault = 0;
+    a->fault_why = QS_FAULT_NONE;
     a->safe_reached = 0;
     a->t_cmd_ns = a->t_safe_ns = 0;
     a->cmd_level = 0;
@@ -721,13 +771,128 @@ void qs_asset_reset(qs_asset_t *a, uint64_t wall_ns, uint64_t mono_ns)
     if (a->cfg.kind == QS_AK_ELEVATOR && a->edir == 0) { a->door = QS_DOOR_OPEN; a->dwell_s = 0.0; }
     if (a->cfg.kind == QS_AK_TRAIN) a->turn_s = 0.0;
     settle(a);
+    return 1;
 }
 
-void qs_asset_fault(qs_asset_t *a, uint64_t wall_ns, uint64_t mono_ns)
+void qs_asset_fault(qs_asset_t *a, int why, uint64_t wall_ns, uint64_t mono_ns)
 {
     advance(a, wall_ns, mono_ns);
-    if (!a->fault) { a->fault = 1; a->n_faults++; }
+    latch_fault(a, why);
     settle(a);
+}
+
+/* -------- restart snapshot */
+static uint32_t fnv1a(const void *p, size_t n)
+{
+    const unsigned char *b = p;
+    uint32_t h = 2166136261u;
+    for (size_t i = 0; i < n; i++) { h ^= b[i]; h *= 16777619u; }
+    return h;
+}
+
+static uint32_t snap_sum(const qs_asset_snap_t *s)
+{
+    qs_asset_snap_t t = *s;
+    t.check = 0;
+    return fnv1a(&t, sizeof t);
+}
+
+void qs_asset_snapshot(const qs_asset_t *a, qs_asset_snap_t *s, uint32_t seq)
+{
+    memset(s, 0, sizeof *s);
+    s->magic = QS_SNAP_MAGIC;
+    s->version = QS_SNAP_VERSION;
+    s->seq = seq;
+    memcpy(s->id, a->cfg.id, sizeof s->id);
+    s->kind = a->cfg.kind;
+    s->level = a->level;
+    s->fault = a->fault;
+    s->fault_why = a->fault_why;
+    s->wd = a->wd;
+    s->safe_reached = a->safe_reached;
+    s->cmd_level = a->cmd_level;
+    s->cmd_src = a->cmd_src;
+    s->dir = a->dir;
+    s->edir = a->edir;
+    s->last_edir = a->last_edir;
+    s->door = a->door;
+    s->hb_level = a->hb_level;
+    s->mono_ns = a->mono_ns;
+    s->wall_ns = a->wall_ns;
+    s->t_cmd_ns = a->t_cmd_ns;
+    s->t_safe_ns = a->t_safe_ns;
+    s->v_ms = a->v_ms;
+    s->x_m = a->x_m;
+    s->turn_s = a->turn_s;
+    s->h_m = a->h_m;
+    s->target_h = a->target_h;
+    s->dwell_s = a->dwell_s;
+    s->door_t = a->door_t;
+    s->act_s = a->act_s;
+    s->check = snap_sum(s);
+}
+
+int qs_asset_snap_valid(const qs_asset_snap_t *s)
+{
+    return s->magic == QS_SNAP_MAGIC && s->version == QS_SNAP_VERSION && s->check == snap_sum(s);
+}
+
+int qs_asset_resume(qs_asset_t *a, const qs_asset_snap_t *s, uint64_t wall_ns, uint64_t mono_ns, char *why,
+                    size_t whylen)
+{
+    if (s->magic != QS_SNAP_MAGIC || s->version != QS_SNAP_VERSION) { snprintf(why, whylen, "no snapshot"); return -1; }
+    if (s->check != snap_sum(s)) { snprintf(why, whylen, "checksum mismatch (torn or corrupt)"); return -1; }
+    if (strncmp(s->id, a->cfg.id, sizeof s->id) || s->kind != a->cfg.kind) {
+        snprintf(why, whylen, "snapshot of another asset or kind"); return -1;
+    }
+    if (s->mono_ns > mono_ns) { snprintf(why, whylen, "snapshot from the future (another boot)"); return -1; }
+    if (mono_ns - s->mono_ns > QS_SNAP_MAX_AGE_NS) {
+        snprintf(why, whylen, "snapshot %.1f s old", (double)(mono_ns - s->mono_ns) / 1e9); return -1;
+    }
+    if (s->level < 0 || s->level > 2 || s->door < QS_DOOR_NA || s->door > QS_DOOR_LOCKED || s->edir < -1 || s->edir > 1) {
+        snprintf(why, whylen, "snapshot out of range"); return -1;
+    }
+    a->level = s->level;
+    a->fault = s->fault != 0;
+    a->fault_why = s->fault_why;
+    a->wd = s->wd != 0;
+    a->safe_reached = s->safe_reached != 0;
+    a->cmd_level = s->cmd_level;
+    a->cmd_src = s->cmd_src;
+    a->t_cmd_ns = s->t_cmd_ns;
+    a->t_safe_ns = s->t_safe_ns;
+    a->v_ms = s->v_ms < 0.0 ? 0.0 : s->v_ms;
+    a->x_m = s->x_m;
+    a->dir = s->dir < 0 ? -1 : 1;
+    a->turn_s = s->turn_s;
+    a->h_m = elev_clamp_h(a, s->h_m);
+    a->target_h = elev_clamp_h(a, s->target_h);
+    a->edir = s->edir;
+    a->last_edir = s->last_edir;
+    a->dwell_s = s->dwell_s;
+    a->door_t = s->door_t;
+    a->door = s->door;
+    a->act_s = s->act_s;
+    if (a->cfg.kind == QS_AK_TRAIN) {
+        double lo = a->cfg.line_lo_km * 1000.0, hi = a->cfg.line_hi_km * 1000.0;
+        if (a->x_m < lo) a->x_m = lo;
+        if (a->x_m > hi) a->x_m = hi;
+    }
+    /* the world went on while the controller was down: integrate that time in the latched mode
+     * (it is not a missed deadline of this process) */
+    a->mono_ns = mono_ns;
+    a->wall_ns = wall_ns;
+    double gap = (double)(mono_ns - s->mono_ns) / 1e9;
+    if (gap > 0.0) {
+        double r = physics(a, gap);
+        if (r >= 0.0) mark_safe(a, gap - r);
+    }
+    a->last_hb_mono = a->hb_streak_mono = mono_ns;   /* the watchdog re-arms from now */
+    a->hb_seen = 0;
+    a->hb_level = s->hb_level >= 0 && s->hb_level <= 2 ? s->hb_level : -1;   /* until the next heartbeat */
+    a->sig = -1;
+    settle(a);
+    return 0;
 }
 
 int qs_asset_take_dirty(qs_asset_t *a)
@@ -782,6 +947,7 @@ void qs_asset_status(const qs_asset_t *a, qs_status_t *st, uint64_t wall_ns)
     st->u.asset.door = (uint8_t)a->door;
     st->u.asset.wd = (uint8_t)a->wd;
     st->u.asset.fault = (uint8_t)a->fault;
+    st->u.asset.fault_why = (uint8_t)a->fault_why;
     st->u.asset.dir = (int8_t)(a->cfg.kind == QS_AK_TRAIN ? a->dir : a->cfg.kind == QS_AK_ELEVATOR ? a->edir : 0);
     st->u.asset.floor = (int8_t)qs_asset_floor(a);
 }

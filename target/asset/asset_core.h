@@ -17,11 +17,21 @@
  * Heartbeats continuous for watchdog.recover_s (default 0.5 s) clear wd; a train then resumes
  * cruise only if the latched level is 0 (the detector is alive and reports no event): during an
  * event (level >= 1) and while degraded a train never accelerates.
- * Fault: the core's own step gap exceeding fault.tick_gap_ms (the controller missed its control
- * deadline), or qs_asset_fault() from the glue: latched, fail-safe (safe state), cleared by reset.
+ * Fault (fault_why = QS_FAULT_*): the core's own step gap exceeding fault.tick_gap_ms (the
+ * controller missed its control deadline), a train overrunning a line end, or qs_asset_fault() from
+ * the glue: latched, fail-safe (safe state), cleared by reset. A fault is never reported as a clean
+ * safe state.
+ * Reset (QS_PC_RESET) is refused while the last heartbeat reported an event (level >= 1) and the
+ * watchdog has not tripped: a safe state is never released, not even for one heartbeat, during an
+ * event. Once heartbeats report level 0 (event closed), or the detector is gone (watchdog), it applies.
  * Trains: pos along [line_lo_km, line_hi_km]; normal running brakes for the terminal at the service
- * rate, waits train.turnaround_s and reverses. During an event a train that reaches a line end
- * stays there. */
+ * rate (at the stop rate if it is already behind the service curve), waits train.turnaround_s and
+ * reverses. During an event a train that reaches a line end stays there. qs_asset_cfg_check() rejects
+ * a start from which the stop rate cannot stop before the terminal; qs_asset_init() does not check.
+ * Restart: qs_asset_snapshot() fills a checksummed snapshot of the physical and command state (the
+ * glue keeps it in shared memory, updated every tick); qs_asset_resume() validates one (magic,
+ * version, checksum, id, kind, age <= QS_SNAP_MAX_AGE_NS) and continues from it, integrating the
+ * physics over the time the controller was down in the latched mode. */
 #ifndef QS_ASSET_CORE_H
 #define QS_ASSET_CORE_H
 #include <stddef.h>
@@ -112,7 +122,13 @@ typedef struct {
     double height_m;               /* elevator initial height */
 } qs_asset_cfg_t;
 
-/* Fill *c for asset `id` from the line (station km, ends, initial state). -1 if absent. */
+/* Validate a configuration against the policy: train position on the line and able to stop before
+ * the terminal it heads for at train.stop_decel_ms2 from its initial speed; elevator height within
+ * the shaft. 0 ok, -1 with err. */
+int qs_asset_cfg_check(const qs_asset_cfg_t *c, const qs_asset_policy_t *p, char *err, size_t errlen);
+
+/* Fill *c for asset `id` from the line (station km, ends, initial state), then qs_asset_cfg_check.
+ * -1 if absent or invalid. */
 int qs_asset_cfg_from_line(const qs_line_t *l, const char *id, const qs_asset_policy_t *p, qs_asset_cfg_t *c,
                            char *err, size_t errlen);
 
@@ -128,6 +144,8 @@ typedef struct {
     uint64_t last_hb_mono, hb_streak_mono;
     int      hb_seen;
     int      dirty, sig;          /* sig: reported fields at the last change (dirty detection) */
+    int      fault_why;           /* QS_FAULT_* */
+    int      hb_level;            /* level carried by the last valid heartbeat, -1 = none yet */
     uint32_t n_wd_trips, n_faults, n_raises;
     /* physics */
     double   v_ms;                /* train / escalator */
@@ -150,15 +168,43 @@ void qs_asset_step(qs_asset_t *a, uint64_t wall_ns, uint64_t mono_ns);
  * A heartbeat also feeds the watchdog (even when its level is invalid: the detector is alive). */
 int  qs_asset_decision(qs_asset_t *a, int level, uint64_t wall_ns, uint64_t mono_ns);
 int  qs_asset_heartbeat(qs_asset_t *a, int level, uint64_t wall_ns, uint64_t mono_ns);
-/* QS_PC_RESET: release the safe state, clear level / fault / t_cmd / t_safe (not the watchdog). */
-void qs_asset_reset(qs_asset_t *a, uint64_t wall_ns, uint64_t mono_ns);
-/* Glue-declared controller fault (latched, fail-safe). */
-void qs_asset_fault(qs_asset_t *a, uint64_t wall_ns, uint64_t mono_ns);
+/* QS_PC_RESET: release the safe state, clear level / fault / t_cmd / t_safe (not the watchdog).
+ * Returns 1 if applied, 0 if refused (event in progress: last heartbeat level >= 1, watchdog not
+ * tripped; nothing changes). */
+int  qs_asset_reset(qs_asset_t *a, uint64_t wall_ns, uint64_t mono_ns);
+/* Glue-declared controller fault (latched, fail-safe); why = QS_FAULT_*. */
+void qs_asset_fault(qs_asset_t *a, int why, uint64_t wall_ns, uint64_t mono_ns);
 /* 1 if the reported state changed (state, level, wd, fault, safe, cmd) since the last call. */
 int  qs_asset_take_dirty(qs_asset_t *a);
 /* Fill a QS_ST_ASSET status (t_ns = wall_ns). */
 void qs_asset_status(const qs_asset_t *a, qs_status_t *st, uint64_t wall_ns);
 const char *qs_asset_state_str(const qs_asset_t *a);
+/* ---- restart snapshot ---- */
+#define QS_SNAP_MAGIC       0x53415351u   /* "QSAS" */
+#define QS_SNAP_VERSION     2u
+#define QS_SNAP_MAX_AGE_NS  2000000000ull /* resume only from a snapshot younger than 2 s */
+typedef struct {                          /* 200 B, no padding; bytes checksummed */
+    uint32_t magic, version;
+    uint32_t seq;                         /* writer's update counter (diagnostics) */
+    uint32_t check;                       /* FNV-1a over the struct with check = 0 */
+    char     id[QS_ASSET_ID_MAX];
+    int32_t  kind;
+    int32_t  level, fault, fault_why, wd, safe_reached, cmd_level, cmd_src;
+    int32_t  dir, edir, last_edir, door;
+    int32_t  hb_level;                    /* last heartbeat level (-1 none): a reset stays refused */
+    int32_t  spare;                       /* 0 */
+    uint64_t mono_ns, wall_ns;            /* when written (CLOCK_MONOTONIC is system-wide) */
+    uint64_t t_cmd_ns, t_safe_ns;
+    double   v_ms, x_m, turn_s, h_m, target_h, dwell_s, door_t, act_s;
+} qs_asset_snap_t;
+
+void qs_asset_snapshot(const qs_asset_t *a, qs_asset_snap_t *s, uint32_t seq);
+int  qs_asset_snap_valid(const qs_asset_snap_t *s);   /* magic, version, checksum */
+/* Continue *a (already qs_asset_init()ed from its configuration) from snapshot *s. 0 resumed;
+ * -1 (why set, *a unchanged) if invalid, of another asset or kind, from the future, or too old. */
+int  qs_asset_resume(qs_asset_t *a, const qs_asset_snap_t *s, uint64_t wall_ns, uint64_t mono_ns, char *why,
+                     size_t whylen);
+
 double qs_asset_speed_kmh(const qs_asset_t *a);
 double qs_asset_pos_km(const qs_asset_t *a);
 int    qs_asset_floor(const qs_asset_t *a);   /* elevator nearest floor, -1 otherwise */

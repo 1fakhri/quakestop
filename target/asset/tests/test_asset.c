@@ -402,26 +402,48 @@ static void reset_returns_to_normal(void)
     sim_hb(&s, 1, 0);                               /* event over */
     sim_run(&s, 5.0);
     qs_asset_take_dirty(&s.a);
-    qs_asset_reset(&s.a, W(&s), M(&s));
+    CHECK(qs_asset_reset(&s.a, W(&s), M(&s)) == 1);
     CHECK(qs_asset_take_dirty(&s.a) == 1);
     CHECK(s.a.state == QS_AS_NORMAL && s.a.level == 0 && s.a.t_cmd_ns == 0 && s.a.t_safe_ns == 0);
     CHECK(s.a.cmd_level == 0 && s.a.cmd_src == QS_CMD_NONE && s.a.safe_reached == 0);
     sim_run(&s, 10.0);
     CHECK_NEAR(qs_asset_speed_kmh(&s.a), 0.8 * 10.0 * 3.6, 0.05);   /* restarts at the service accel */
-    /* reset while the event is still on: the next heartbeat re-latches the stop */
+    /* a reset while the detector still reports the event is refused: no blip, nothing re-stamped */
     decide(&s, 2);
     sim_hb(&s, 1, 2);
     CHECK(sim_until(&s, QS_AS_SAFE, 30.0));
-    qs_asset_reset(&s.a, W(&s), M(&s));
-    CHECK(s.a.state == QS_AS_NORMAL);
-    sim_run(&s, 0.06);
-    CHECK(s.a.level == 2 && s.a.cmd_src == QS_CMD_HEARTBEAT);
-    CHECK(sim_until(&s, QS_AS_SAFE, 1.0));
-    /* reset keeps the watchdog */
+    uint64_t tc = s.a.t_cmd_ns, ts = s.a.t_safe_ns;
+    double x = s.a.x_m;
+    qs_asset_take_dirty(&s.a);
+    CHECK(qs_asset_reset(&s.a, W(&s), M(&s)) == 0);
+    CHECK(s.a.state == QS_AS_SAFE && s.a.level == 2 && s.a.t_cmd_ns == tc && s.a.t_safe_ns == ts);
+    CHECK(s.a.cmd_src == QS_CMD_DECISION && qs_asset_take_dirty(&s.a) == 0);
+    int blip = 0;
+    for (int i = 0; i < 100; i++) {                 /* 1 s: never leaves the safe state, never moves */
+        sim_run(&s, 0.01);
+        if (s.a.state != QS_AS_SAFE || s.a.x_m != x || s.a.t_safe_ns != ts || qs_asset_take_dirty(&s.a)) blip = 1;
+    }
+    CHECK(!blip);
+    /* the same for doors (they would need 0.5 s to re-lock) */
+    qs_asset_cfg_t dc = cfg_of(QS_AK_DOORS, "D-CEN");
+    sim_t d;
+    sim_init(&d, &dc, &p);
+    sim_hb(&d, 1, 2);
+    CHECK(sim_until(&d, QS_AS_SAFE, 2.0));
+    CHECK(qs_asset_reset(&d.a, W(&d), M(&d)) == 0 && d.a.door == QS_DOOR_LOCKED && d.a.state == QS_AS_SAFE);
+    /* once the heartbeat falls to 0 (event closed) the reset applies */
+    sim_hb(&s, 1, 0);
+    sim_run(&s, 0.1);
+    CHECK(qs_asset_reset(&s.a, W(&s), M(&s)) == 1 && s.a.state == QS_AS_NORMAL && s.a.level == 0);
+    /* with the detector gone (watchdog tripped) the reset applies even after a level-2 heartbeat */
+    decide(&s, 2);
+    sim_hb(&s, 1, 2);
+    CHECK(sim_until(&s, QS_AS_SAFE, 30.0));
     sim_hb(&s, 0, 0);
     sim_run(&s, 0.3);
-    qs_asset_reset(&s.a, W(&s), M(&s));
-    CHECK(s.a.wd == 1 && s.a.state == QS_AS_DEGRADED);
+    CHECK(s.a.wd == 1);
+    CHECK(qs_asset_reset(&s.a, W(&s), M(&s)) == 1);
+    CHECK(s.a.wd == 1 && s.a.state == QS_AS_DEGRADED);   /* reset keeps the watchdog */
 }
 
 static void restart_adopts_level_from_heartbeat(void)
@@ -476,25 +498,147 @@ static void train_line_ends(void)
     }
     CHECK(xmax <= 12000.0 + 1e-6);
     CHECK(vend < 5.0);                               /* braked for the terminal (service rate) */
+    CHECK(s.a.fault == 0 && s.a.fault_why == QS_FAULT_NONE);
     CHECK(reversed && s.a.dir == -1 && s.a.x_m < 11900.0);
     CHECK(s.a.state == QS_AS_NORMAL);
     qs_status_t st;
     qs_asset_status(&s.a, &st, W(&s));
     CHECK(st.u.asset.dir == -1 && st.u.asset.pos_km < 11.9f);
+    /* behind the service curve (280 m at 80 km/h needs 309 m at 0.8 m/s^2): the stop rate (247 m) */
+    c = train_cfg(11.72, 1);
+    char err[128];
+    CHECK(qs_asset_cfg_check(&c, &p, err, sizeof err) == 0);
+    sim_init(&s, &c, &p);
+    sim_run(&s, 40.0);
+    CHECK(s.a.fault == 0 && s.a.x_m <= 12000.0 + 1e-6 && qs_asset_speed_kmh(&s.a) == 0.0);
     /* during an event a train that reaches the end stays there */
-    c = train_cfg(11.97, 1);
+    c = train_cfg(11.6, 1);
+    c.speed_kmh = 40.0;
     sim_init(&s, &c, &p);
     decide(&s, 1);
     sim_hb(&s, 1, 1);
     sim_run(&s, 60.0);
-    CHECK(s.a.x_m <= 12000.0 + 1e-6 && s.a.dir == 1 && qs_asset_speed_kmh(&s.a) == 0.0 && s.a.state == QS_AS_SLOWING);
-    /* the stop near the end clamps at the end */
+    CHECK(s.a.x_m <= 12000.0 + 1e-6 && s.a.x_m > 11999.0 && s.a.dir == 1 && qs_asset_speed_kmh(&s.a) == 0.0);
+    CHECK(s.a.state == QS_AS_SLOWING && s.a.fault == 0);
+    /* a start the stop rate cannot stop from is rejected by the configuration check ... */
+    c = train_cfg(11.9, 1);
+    CHECK(qs_asset_cfg_check(&c, &p, err, sizeof err) == -1 && strstr(err, "terminal") != NULL);
+    c.speed_kmh = 40.0;                              /* 61.7 m at 1.0 m/s^2: fine */
+    CHECK(qs_asset_cfg_check(&c, &p, err, sizeof err) == 0);
+    c.dir = -1;
+    c.speed_kmh = -1;                                /* heading back: 11.9 km of room */
+    CHECK(qs_asset_cfg_check(&c, &p, err, sizeof err) == 0);
+    /* ... and if an overrun happens anyway it is a fault, never a clean `stopped` */
     c = train_cfg(11.9, 1);
     sim_init(&s, &c, &p);
     sim_run(&s, 0.02);
     decide(&s, 2);
-    CHECK(sim_until(&s, QS_AS_SAFE, 30.0));
-    CHECK(s.a.x_m <= 12000.0 + 1e-6);
+    int clean = 0;
+    for (int i = 0; i < 3000; i++) { sim_run(&s, 0.01); if (s.a.state == QS_AS_SAFE) clean = 1; }
+    CHECK(!clean);
+    CHECK(s.a.fault == 1 && s.a.fault_why == QS_FAULT_OVERRUN && s.a.state == QS_AS_FAULT);
+    CHECK(s.a.x_m <= 12000.0 + 1e-6 && qs_asset_speed_kmh(&s.a) == 0.0);
+    qs_status_t so;
+    qs_asset_status(&s.a, &so, W(&s));
+    CHECK(so.u.asset.fault == 1 && so.u.asset.fault_why == QS_FAULT_OVERRUN && so.u.asset.state == QS_AS_FAULT);
+    c = train_cfg(11.97, 1);                         /* level 1 at line speed 30 m from the end */
+    sim_init(&s, &c, &p);
+    decide(&s, 1);
+    sim_run(&s, 10.0);
+    CHECK(s.a.fault == 1 && s.a.fault_why == QS_FAULT_OVERRUN && s.a.state == QS_AS_FAULT);
+}
+
+/* ------------------------------------------------------------------ restart snapshot */
+static void resume_mid_braking_from_snapshot(void)
+{
+    qs_asset_policy_t p = pol();
+    qs_asset_cfg_t c = train_cfg(3.0, 1);
+    sim_t s;
+    sim_init(&s, &c, &p);
+    sim_run(&s, 1.0);
+    decide(&s, 2);
+    uint64_t tc = s.a.t_cmd_ns;
+    double x0 = s.a.x_m;
+    sim_hb(&s, 1, 2);
+    sim_run(&s, 5.0);                               /* braking, 5 s in */
+    qs_asset_snap_t snap;
+    qs_asset_snapshot(&s.a, &snap, 7);
+    CHECK(snap.magic == QS_SNAP_MAGIC && snap.seq == 7 && qs_asset_snap_valid(&snap) && sizeof snap == 200);
+    double v_snap = s.a.v_ms, x_snap = s.a.x_m;
+    /* the process dies; a new one starts 300 ms later from line.conf, then resumes */
+    sim_t r;
+    memset(&r, 0, sizeof r);
+    r.t = s.t + 300 * MS;
+    qs_asset_init(&r.a, &c, &p, W(&r), M(&r));
+    char why[96];
+    CHECK(qs_asset_resume(&r.a, &snap, W(&r), M(&r), why, sizeof why) == 0);
+    /* the train kept braking at the stop rate while its controller was down */
+    CHECK_NEAR(r.a.v_ms, v_snap - 1.0 * 0.3, 1e-9);
+    CHECK_NEAR(r.a.x_m, x_snap + v_snap * 0.3 - 0.5 * 0.3 * 0.3, 1e-6);
+    CHECK(r.a.level == 2 && r.a.cmd_src == QS_CMD_DECISION && r.a.t_cmd_ns == tc && r.a.state == QS_AS_COMMANDED);
+    CHECK(r.a.fault == 0 && r.a.wd == 0 && qs_asset_take_dirty(&r.a) == 1);
+    /* before its first heartbeat the resumed asset still knows the event is on: reset refused */
+    CHECK(qs_asset_reset(&r.a, W(&r), M(&r)) == 0 && r.a.level == 2 && r.a.t_cmd_ns == tc);
+    r.next_tick = r.t + QS_ASSET_TICK_NS;
+    r.next_hb = r.t + 30 * MS;
+    r.hb_on = 1;
+    r.hb_level = 2;
+    CHECK(sim_until(&r, QS_AS_SAFE, 30.0));
+    /* same stop as if never interrupted */
+    CHECK_NEAR(since_s(r.a.t_safe_ns, tc), qs_train_stop_time_s(80.0, 1.0), 1e-3);
+    CHECK_NEAR(r.a.x_m - x0, qs_train_distance_m(80.0, 1.0), 0.01);
+    /* a parked elevator resumes parked, t_safe kept */
+    qs_asset_cfg_t e = elev_cfg(6.0, 1);
+    sim_init(&s, &e, &p);
+    decide(&s, 2);
+    CHECK(sim_until(&s, QS_AS_SAFE, 10.0));
+    qs_asset_snapshot(&s.a, &snap, 1);
+    qs_asset_init(&r.a, &e, &p, W(&s) + 100 * MS, M(&s) + 100 * MS);
+    CHECK(qs_asset_resume(&r.a, &snap, W(&s) + 100 * MS, M(&s) + 100 * MS, why, sizeof why) == 0);
+    CHECK(r.a.state == QS_AS_SAFE && r.a.h_m == 8.0 && r.a.door == QS_DOOR_OPEN && r.a.t_safe_ns == s.a.t_safe_ns);
+}
+
+static void resume_rejects_bad_snapshots(void)
+{
+    qs_asset_policy_t p = pol();
+    qs_asset_cfg_t c = train_cfg(3.0, 1);
+    sim_t s;
+    sim_init(&s, &c, &p);
+    sim_run(&s, 1.0);
+    decide(&s, 2);
+    sim_run(&s, 1.0);
+    qs_asset_snap_t good, bad;
+    qs_asset_snapshot(&s.a, &good, 1);
+    char why[96];
+    qs_asset_t fresh, r;
+    uint64_t w = W(&s) + 100 * MS, m = M(&s) + 100 * MS;
+    qs_asset_init(&fresh, &c, &p, w, m);
+    /* torn write / corruption: checksum */
+    bad = good; bad.x_m += 1.0;
+    r = fresh; CHECK(!qs_asset_snap_valid(&bad) && qs_asset_resume(&r, &bad, w, m, why, sizeof why) == -1);
+    CHECK(r.x_m == fresh.x_m && r.level == 0 && strstr(why, "checksum") != NULL);
+    bad = good; ((unsigned char *)&bad)[100] ^= 0x40;
+    r = fresh; CHECK(qs_asset_resume(&r, &bad, w, m, why, sizeof why) == -1);
+    bad = good; bad.magic = 0;
+    r = fresh; CHECK(qs_asset_resume(&r, &bad, w, m, why, sizeof why) == -1);
+    memset(&bad, 0, sizeof bad);                    /* a fresh (all-zero) shm object */
+    r = fresh; CHECK(qs_asset_resume(&r, &bad, w, m, why, sizeof why) == -1);
+    /* another asset / kind */
+    qs_asset_cfg_t c2 = train_cfg(3.0, 1);
+    snprintf(c2.id, sizeof c2.id, "T2");
+    qs_asset_init(&r, &c2, &p, w, m);
+    CHECK(qs_asset_resume(&r, &good, w, m, why, sizeof why) == -1 && r.level == 0);
+    qs_asset_cfg_t c3 = cfg_of(QS_AK_DOORS, "T1");
+    qs_asset_init(&r, &c3, &p, w, m);
+    CHECK(qs_asset_resume(&r, &good, w, m, why, sizeof why) == -1 && r.level == 0);
+    /* too old (2.5 s), from the future (another boot) */
+    r = fresh;
+    CHECK(qs_asset_resume(&r, &good, W(&s) + 2500 * MS, M(&s) + 2500 * MS, why, sizeof why) == -1 && r.level == 0);
+    r = fresh;
+    CHECK(qs_asset_resume(&r, &good, W(&s), M(&s) - 1, why, sizeof why) == -1 && r.level == 0);
+    /* the good one at 1.9 s is accepted */
+    r = fresh;
+    CHECK(qs_asset_resume(&r, &good, W(&s) + 1900 * MS, M(&s) + 1900 * MS, why, sizeof why) == 0 && r.level == 2);
 }
 
 /* ------------------------------------------------------------------ elevator */
@@ -661,7 +805,7 @@ static void missed_deadline_faults_fail_safe(void)
     s.next_hb = s.t;
     sim_run(&s, 0.0);
     CHECK(s.a.fault == 1 && s.a.state == QS_AS_FAULT && !strcmp(qs_asset_state_str(&s.a), "fault"));
-    CHECK(s.a.n_faults == 1);
+    CHECK(s.a.n_faults == 1 && s.a.fault_why == QS_FAULT_DEADLINE);
     uint64_t t0 = W(&s);
     double v0 = qs_asset_speed_kmh(&s.a);
     CHECK(v0 > 70.0);
@@ -673,8 +817,8 @@ static void missed_deadline_faults_fail_safe(void)
     /* a fault declared by the glue */
     qs_asset_cfg_t d = cfg_of(QS_AK_DOORS, "D-CEN");
     sim_init(&s, &d, &p);
-    qs_asset_fault(&s.a, W(&s), M(&s));
-    CHECK(s.a.state == QS_AS_FAULT);
+    qs_asset_fault(&s.a, QS_FAULT_RECV, W(&s), M(&s));
+    CHECK(s.a.state == QS_AS_FAULT && s.a.fault_why == QS_FAULT_RECV);
     sim_run(&s, 1.0);
     CHECK(s.a.door == QS_DOOR_LOCKED && s.a.state == QS_AS_FAULT);
 }
@@ -699,7 +843,7 @@ static void policy_defaults_and_parse(void)
     const char *bad[] = { "bogus=1\n", "train.stop_decel_ms2=0\n", "level1.doors=maybe\n", "train.slow_kmh=abc\n",
                           "train.slow_kmh=100\n", "train.restricted_kmh=90\n", "escalator.stop_decel_ms2=1.5\n",
                           "elevator.floors=2.5\n", "train.slow_kmh\n", "fault.tick_gap_ms=50\n",
-                          "train.cruise_kmh=20\n" };
+                          "train.cruise_kmh=20\n", "train.stop_decel_ms2=0.5\n" };
     for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
         err[0] = 0;
         int rc = qs_asset_policy_parse(bad[i], &p, err, sizeof err);
@@ -744,6 +888,9 @@ static void line_parse_and_cfg(void)
     CHECK(c.kind == QS_AK_ELEVATOR && c.index == 2 && c.station_km == 4.4 && c.height_m == 6.0 && c.dir == 1);
     CHECK(qs_asset_cfg_from_line(&l, "D-CEN", &p, &c, err, sizeof err) == 0 && c.index == 4 && c.kind == QS_AK_DOORS);
     CHECK(qs_asset_cfg_from_line(&l, "nope", &p, &c, err, sizeof err) == -1);
+    static qs_line_t l2;                            /* parses, but the train cannot stop before B */
+    CHECK(qs_line_parse("station=A,Alpha,0\nstation=B,Beta,1\nasset=T1,train,pos_km=0.9,dir=1\n", &l2, err, sizeof err) == 0);
+    CHECK(qs_asset_cfg_from_line(&l2, "T1", &p, &c, err, sizeof err) == -1 && strstr(err, "terminal") != NULL);
     const char *bad[] = {
         "station=A,Alpha,0\nstation=B,Beta,1\nasset=T1,train,station=Z\n",          /* unknown station */
         "station=A,Alpha,0\nstation=B,Beta,1\nasset=T1,train,pos_km=0.5\nasset=T1,doors,station=A\n", /* dup id */
@@ -830,6 +977,8 @@ int main(int argc, char **argv)
     TH_RUN(reset_returns_to_normal);
     TH_RUN(restart_adopts_level_from_heartbeat);
     TH_RUN(train_line_ends);
+    TH_RUN(resume_mid_braking_from_snapshot);
+    TH_RUN(resume_rejects_bad_snapshots);
     TH_RUN(elevator_parks_moving_up);
     TH_RUN(elevator_parks_moving_down);
     TH_RUN(elevator_stationary_at_floor_parks_at_once);

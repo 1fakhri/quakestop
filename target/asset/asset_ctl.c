@@ -4,18 +4,31 @@
  *
  *   asset_ctl --id <id> [--type train|elevator|escalator|doors] [--station <id|index>]
  *             [--policy file] [--line /data/quakestop/line.conf] [--pos-km X] [--dir D]
- *             [--speed KMH] [--cruise KMH] [--height-m H] [-p 55] [-u service_uid] [-v]
+ *             [--speed KMH] [--cruise KMH] [--height-m H] [--fresh] [-p 55] [-u service_uid] [-v]
  *
  * Configuration: the asset's own `asset=` entry in line.conf (by --id), then the CLI flags on top.
  * An id missing from line.conf needs --type (and --pos-km or --station for a train). Policy:
  * --policy <file> (must parse, else exit 1), else /data/quakestop/policy.conf if present (an
  * invalid default file is reported and the compiled defaults are used), else the defaults.
  *
+ * Restart: the physical and command state is kept in a shared-memory snapshot
+ * (shm_open("/qs_asset_<id>"), 200 B, rewritten after every event and tick, checksummed so a write
+ * torn by SIGKILL is detected). A restarted controller whose snapshot is valid, of the same id and
+ * kind and younger than 2 s resumes from it (log resumed=1): the kill_asset drill restarts a train
+ * where it was, still braking, with its latched level, t_cmd and t_safe. Otherwise (or --fresh) it
+ * starts from line.conf in its normal state and adopts the level from the next heartbeat.
+ *
  * Structure (main thread SCHED_FIFO -p, default 55, mlockall):
- *  - name_attach("qs/asset/<id>") and one MsgReceive loop on its channel. Pulses:
+ *  - ChannelCreate(_NTO_CHF_FIXED_PRIORITY | _NTO_CHF_DISCONNECT), name_attach("qs/asset/<id>") on
+ *    it (through dispatch_create_channel), one MsgReceive loop. FIXED_PRIORITY: the receive thread
+ *    keeps its FIFO priority instead of taking each pulse's priority (heartbeats arrive at the
+ *    detector's 60, RESET from statusd's link thread at 10). The controller runs at one known
+ *    priority whatever the sender, so a low-priority sender can never drop it below other FIFO
+ *    work, and the scheduling analysis has one number per process. Pulses:
  *      QS_PC_DECISION  (detector; value = level)   -> qs_asset_decision (t_cmd = receipt wall time)
  *      QS_PC_HEARTBEAT (detector every 50 ms; value = current level) -> qs_asset_heartbeat (watchdog)
- *      QS_PC_RESET     (statusd / supervisor)      -> qs_asset_reset
+ *      QS_PC_RESET     (statusd / supervisor)      -> qs_asset_reset (refused, logged reset_refused
+ *                      reason=RESET_REFUSED_EVENT_ACTIVE, while heartbeats report an event)
  *    DECISION / HEARTBEAT / RESET are accepted only from a sender whose effective uid
  *    (ConnectClientInfo on the pulse's scoid) is root or the -u service uid; others are dropped
  *    and logged (pulse_dropped). The receipt times (wall + monotonic) are read right after
@@ -30,8 +43,10 @@
  *  - Log: key=value lines (asset: start|state|watchdog|pulse_dropped|stats|exit ...) into a
  *    single-producer ring drained by a SCHED_FIFO 10 thread to stdout and slog2 (buffer set
  *    "quakestop_asset"); the control loop does no stdio after start-up.
- *  - A MsgReceive that keeps failing (10 in a row, not EINTR) declares a controller fault: the
- *    core takes the fail-safe action (safe state) and reports `fault` until QS_PC_RESET.
+ *  - A MsgReceive that keeps failing (10 in a row, not EINTR) declares a controller fault
+ *    (QS_FAULT_RECV): the core takes the fail-safe action (safe state) and reports `fault` until
+ *    QS_PC_RESET. From then on each failure backs off 10 ms, so the FIFO 10 link thread gets the CPU
+ *    to carry the fault status to statusd.
  * Exit: 0 on SIGINT/SIGTERM, 1 on a setup error. */
 #include <errno.h>
 #include <pthread.h>
@@ -42,7 +57,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <fcntl.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 #include <sys/dispatch.h>
@@ -64,6 +81,7 @@
 #define STATUS_NS       100000000ull      /* periodic status to statusd */
 #define STATS_NS        10000000000ull    /* -v stats line */
 #define RECV_FAIL_MAX   10
+#define RECV_BACKOFF_NS 10000000L         /* after the receive fault: 10 ms per failure */
 #define LOGQ            128               /* log ring slots (power of two) */
 #define LOG_LINE        224
 
@@ -73,7 +91,9 @@ static int g_prio = 55;
 static long g_svc_uid = -1;
 static int g_verbose;
 static volatile sig_atomic_t g_stop;
-static uint32_t g_n_hb, g_n_dec, g_n_reset, g_n_tick, g_n_drop, g_n_bad, g_n_status;
+static uint32_t g_n_hb, g_n_dec, g_n_reset, g_n_refused, g_n_tick, g_n_drop, g_n_bad, g_n_status;
+static qs_asset_snap_t *g_snap;           /* shared-memory restart snapshot (NULL: none) */
+static uint32_t g_snap_seq;
 
 static void on_signal(int sig) { (void)sig; g_stop = 1; }
 
@@ -171,10 +191,10 @@ static void report(uint64_t wall)
     g_last_safe = a->safe_reached;
     g_last_fault = a->fault;
     log_text("asset: state id=%s kind=%s state=%s level=%d cmd_level=%d cmd_src=%s t_cmd=%llu t_safe=%llu"
-             " speed_kmh=%.1f pos_km=%.3f floor=%d wd=%d fault=%d%s",
+             " speed_kmh=%.1f pos_km=%.3f floor=%d wd=%d fault=%d fault_why=%d%s",
              a->cfg.id, qs_asset_kind_name(a->cfg.kind), qs_asset_state_str(a), a->level, a->cmd_level,
              src_name(a->cmd_src), (unsigned long long)a->t_cmd_ns, (unsigned long long)a->t_safe_ns,
-             qs_asset_speed_kmh(a), qs_asset_pos_km(a), qs_asset_floor(a), a->wd, a->fault, extra);
+             qs_asset_speed_kmh(a), qs_asset_pos_km(a), qs_asset_floor(a), a->wd, a->fault, a->fault_why, extra);
 }
 
 /* ------------------------------------------------------------------ pulses */
@@ -219,9 +239,14 @@ static void handle_pulse(const struct _pulse *p, uint64_t wall, uint64_t mono)
         if (rc >= 0) log_text("asset: decision id=%s level=%d raised=%d latched=%d", g_a.cfg.id, value, rc, g_a.level);
         break;
     case QS_PC_RESET:
-        g_n_reset++;
-        qs_asset_reset(&g_a, wall, mono);
-        log_text("asset: reset id=%s state=%s", g_a.cfg.id, qs_asset_state_str(&g_a));
+        if (qs_asset_reset(&g_a, wall, mono)) {
+            g_n_reset++;
+            log_text("asset: reset id=%s state=%s", g_a.cfg.id, qs_asset_state_str(&g_a));
+        } else {
+            g_n_refused++;
+            log_text("asset: reset_refused id=%s reason=RESET_REFUSED_EVENT_ACTIVE hb_level=%d state=%s level=%d",
+                     g_a.cfg.id, g_a.hb_level, qs_asset_state_str(&g_a), g_a.level);
+        }
         break;
     case _PULSE_CODE_DISCONNECT:
         ConnectDetach(p->scoid);
@@ -234,6 +259,39 @@ static void handle_pulse(const struct _pulse *p, uint64_t wall, uint64_t mono)
         if (g_n_bad <= 5 || g_n_bad % 100 == 0)
             log_text("asset: bad_level id=%s code=%d value=%d (want 0/1/2) count=%u", g_a.cfg.id, code, value, g_n_bad);
     }
+}
+
+/* ------------------------------------------------------------------ restart snapshot */
+/* Maps /qs_asset_<id> (created 0600 if absent) and copies out what it held. 1 if it held a
+ * snapshot-sized object, 0 if new, -1 on error (the controller then runs without one). */
+static int snap_open(const char *id, qs_asset_snap_t *prev)
+{
+    char nm[64];
+    snprintf(nm, sizeof nm, "/qs_asset_%s", id);
+    int fd = shm_open(nm, O_RDWR | O_CREAT, 0600);
+    if (fd == -1) { fprintf(stderr, "asset_ctl: shm_open %s: %s (no restart snapshot)\n", nm, strerror(errno)); return -1; }
+    struct stat st;
+    int had = fstat(fd, &st) == 0 && st.st_size >= (off_t)sizeof *prev;
+    if (!had && ftruncate(fd, sizeof *prev) == -1) {
+        fprintf(stderr, "asset_ctl: ftruncate %s: %s (no restart snapshot)\n", nm, strerror(errno));
+        close(fd);
+        return -1;
+    }
+    void *p = mmap(NULL, sizeof *prev, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    close(fd);
+    if (p == MAP_FAILED) { fprintf(stderr, "asset_ctl: mmap %s: %s (no restart snapshot)\n", nm, strerror(errno)); return -1; }
+    g_snap = p;
+    if (had) memcpy(prev, g_snap, sizeof *prev);
+    return had;
+}
+
+/* After every event and tick: a torn copy (SIGKILL mid-memcpy) fails the checksum on resume. */
+static void snap_write(void)
+{
+    if (!g_snap) return;
+    qs_asset_snap_t s;
+    qs_asset_snapshot(&g_a, &s, ++g_snap_seq);
+    memcpy(g_snap, &s, sizeof s);
 }
 
 /* ------------------------------------------------------------------ configuration */
@@ -252,7 +310,7 @@ static void usage(void)
 {
     fprintf(stderr, "usage: asset_ctl --id <id> [--type train|elevator|escalator|doors] [--station <id|index>]\n"
                     "                 [--policy file] [--line file] [--pos-km X] [--dir D] [--speed KMH]\n"
-                    "                 [--cruise KMH] [--height-m H] [-p prio] [-u service_uid] [-v]\n");
+                    "                 [--cruise KMH] [--height-m H] [--fresh] [-p prio] [-u service_uid] [-v]\n");
     exit(1);
 }
 
@@ -283,13 +341,14 @@ static int start_thread(void *(*fn)(void *), void *arg, int prio)
 int main(int argc, char **argv)
 {
     const char *id = NULL, *type = NULL, *station = NULL, *policy = NULL, *line_path = LINE_DEFAULT;
-    int has_pos = 0, has_dir = 0, has_speed = 0, has_cruise = 0, has_height = 0;
+    int has_pos = 0, has_dir = 0, has_speed = 0, has_cruise = 0, has_height = 0, fresh = 0;
     double pos_km = 0, speed = 0, cruise = 0, height = 0;
     int dir = 0;
     for (int i = 1; i < argc; i++) {
         const char *o = argv[i];
         const char *v = i + 1 < argc ? argv[i + 1] : NULL;
         if (!strcmp(o, "-v")) { g_verbose = 1; continue; }
+        if (!strcmp(o, "--fresh")) { fresh = 1; continue; }
         if (!v) usage();
         i++;
         if (!strcmp(o, "--id")) id = v;
@@ -369,16 +428,9 @@ int main(int argc, char **argv)
     if (has_height) c.height_m = height;
     if (c.kind == QS_AK_TRAIN) {
         if (!in_line && !has_pos && !station) { fprintf(stderr, "asset_ctl: train %s: give --pos-km or --station\n", id); return 1; }
-        if (c.pos_km < c.line_lo_km || c.pos_km > c.line_hi_km) {
-            fprintf(stderr, "asset_ctl: pos_km %.3f off the line [%.3f, %.3f]\n", c.pos_km, c.line_lo_km, c.line_hi_km);
-            return 1;
-        }
         if (c.dir == 0) c.dir = 1;
     }
-    if (c.kind == QS_AK_ELEVATOR && c.height_m > (pol.elev_floors - 1) * pol.elev_floor_h + 1e-9) {
-        fprintf(stderr, "asset_ctl: height %.2f m above the top floor\n", c.height_m);
-        return 1;
-    }
+    if (qs_asset_cfg_check(&c, &pol, err, sizeof err)) { fprintf(stderr, "asset_ctl: %s\n", err); return 1; }
 
     if (mlockall(MCL_CURRENT | MCL_FUTURE) == -1) perror("asset_ctl: mlockall (continuing)");
     struct sched_param sp = { .sched_priority = g_prio };
@@ -401,10 +453,16 @@ int main(int argc, char **argv)
 
     char name[64];
     snprintf(name, sizeof name, "%s%s", QS_CH_ASSET_PREFIX, id);
-    name_attach_t *att = name_attach(NULL, name, 0);
+    /* fixed-priority channel (see the header), then the name on it */
+    int chid = ChannelCreate(_NTO_CHF_FIXED_PRIORITY | _NTO_CHF_DISCONNECT);
+    if (chid == -1) { perror("asset_ctl: ChannelCreate"); return 1; }
+    dispatch_t *dpp = dispatch_create_channel(chid, DISPATCH_FLAG_NOLOCK);
+    if (!dpp) { perror("asset_ctl: dispatch_create_channel"); return 1; }
+    name_attach_t *att = name_attach(dpp, name, 0);
     if (!att) { perror("asset_ctl: name_attach"); return 1; }
+    if (att->chid != chid) { fprintf(stderr, "asset_ctl: name_attach used channel %d, not %d\n", att->chid, chid); return 1; }
     /* physics tick: a periodic CLOCK_MONOTONIC timer pulse into our own channel */
-    int tcoid = ConnectAttach(0, 0, att->chid, _NTO_SIDE_CHANNEL, 0);
+    int tcoid = ConnectAttach(0, 0, chid, _NTO_SIDE_CHANNEL, 0);
     if (tcoid == -1) { perror("asset_ctl: ConnectAttach (tick)"); return 1; }
     struct sigevent ev;
     SIGEV_PULSE_INIT(&ev, tcoid, g_prio, QS_PC_TICK, 0);
@@ -412,33 +470,60 @@ int main(int argc, char **argv)
     if (timer_create(CLOCK_MONOTONIC, &ev, &timer) == -1) { perror("asset_ctl: timer_create"); return 1; }
     struct itimerspec its = { { 0, (long)QS_ASSET_TICK_NS }, { 0, (long)QS_ASSET_TICK_NS } };
 
+    qs_asset_snap_t prev;
+    memset(&prev, 0, sizeof prev);
+    int had = snap_open(id, &prev);
     uint64_t wall = qs_wall_ns(), mono = qs_now_ns();
     qs_asset_init(&g_a, &c, &pol, wall, mono);
+    char resume_why[96] = "no snapshot";
+    int resumed = 0;
+    if (fresh) snprintf(resume_why, sizeof resume_why, "--fresh");
+    else if (had == 1) resumed = qs_asset_resume(&g_a, &prev, wall, mono, resume_why, sizeof resume_why) == 0;
+    if (resumed) {                           /* log transitions relative to the snapshot, not to a fresh start */
+        g_last_wd = prev.wd;
+        g_last_safe = prev.safe_reached;
+        g_last_fault = prev.fault;
+    }
+    snap_write();
     if (timer_settime(timer, 0, &its, NULL) == -1) { perror("asset_ctl: timer_settime"); return 1; }
     struct sched_param got;
     int policy_got = 0;
     pthread_getschedparam(pthread_self(), &policy_got, &got);
+    if (resumed)
+        log_text("asset: resume id=%s age_ms=%.1f seq=%u level=%d state=%s pos_km=%.3f speed_kmh=%.1f t_cmd=%llu t_safe=%llu",
+                 c.id, (double)(mono - prev.mono_ns) / 1e6, prev.seq, g_a.level, qs_asset_state_str(&g_a),
+                 qs_asset_pos_km(&g_a), qs_asset_speed_kmh(&g_a), (unsigned long long)g_a.t_cmd_ns,
+                 (unsigned long long)g_a.t_safe_ns);
     log_text("asset: start id=%s kind=%s index=%d name=%s station_km=%.3f pos_km=%.3f dir=%d speed_kmh=%.1f cruise_kmh=%.1f"
-             " line=%s policy=%s prio=%d sched=%s tick_ms=%llu wd_ms=%llu svc_uid=%ld state=%s",
+             " line=%s policy=%s prio=%d sched=%s chan=fixed_priority tick_ms=%llu wd_ms=%llu svc_uid=%ld resumed=%d%s%s%s"
+             " state=%s",
              c.id, qs_asset_kind_name(c.kind), c.index, name, c.station_km, qs_asset_pos_km(&g_a), c.dir,
              qs_asset_speed_kmh(&g_a), g_a.pol.train_cruise_kmh, line_ok ? line_path : "-", pol_src, got.sched_priority,
              policy_got == SCHED_FIFO ? "FIFO" : "other", (unsigned long long)(QS_ASSET_TICK_NS / 1000000ull),
-             (unsigned long long)(QS_WD_TIMEOUT_NS / 1000000ull), g_svc_uid, qs_asset_state_str(&g_a));
+             (unsigned long long)(QS_WD_TIMEOUT_NS / 1000000ull), g_svc_uid, resumed, resumed ? "" : " (",
+             resumed ? "" : resume_why, resumed ? "" : ")", qs_asset_state_str(&g_a));
     report(wall);
     uint64_t next_status = mono + STATUS_NS, next_stats = mono + STATS_NS;
     int recv_fail = 0;
 
     union { struct _pulse pulse; uint16_t type; char buf[256]; } msg;
     while (!g_stop) {
-        rcvid_t rcvid = MsgReceive(att->chid, &msg, sizeof msg, NULL);
+        rcvid_t rcvid = MsgReceive(chid, &msg, sizeof msg, NULL);
         wall = qs_wall_ns();                   /* receipt time: first, before anything else */
         mono = qs_now_ns();
         if (rcvid == -1) {
             if (errno == EINTR) continue;
-            log_text("asset: MsgReceive: %s (failure %d in a row)", strerror(errno), recv_fail + 1);
+            int e = errno;
+            if (recv_fail < RECV_FAIL_MAX || recv_fail % 1000 == 0)
+                log_text("asset: MsgReceive: %s (failure %d in a row)", strerror(e), recv_fail + 1);
             if (++recv_fail == RECV_FAIL_MAX) {
-                qs_asset_fault(&g_a, wall, mono);
+                qs_asset_fault(&g_a, QS_FAULT_RECV, wall, mono);
                 report(wall);
+                snap_write();
+            }
+            if (recv_fail >= RECV_FAIL_MAX) {     /* let the FIFO 10 link thread carry the fault status */
+                struct timespec bo = { 0, RECV_BACKOFF_NS };
+                nanosleep(&bo, NULL);
             }
             continue;
         }
@@ -447,22 +532,24 @@ int main(int argc, char **argv)
         else if (msg.type == _IO_CONNECT) MsgReply(rcvid, EOK, NULL, 0);   /* name_open() */
         else MsgError(rcvid, ENOSYS);          /* an asset takes pulses only */
         report(wall);
+        snap_write();
         if (mono >= next_status) {
             next_status = mono + STATUS_NS;
             send_status(wall);
         }
         if (g_verbose && mono >= next_stats) {
             next_stats = mono + STATS_NS;
-            log_text("asset: stats id=%s state=%s level=%d hb=%u decisions=%u resets=%u ticks=%u dropped=%u bad=%u"
-                     " wd_trips=%u faults=%u statusd_dropped=%u", g_a.cfg.id, qs_asset_state_str(&g_a), g_a.level, g_n_hb,
-                     g_n_dec, g_n_reset, g_n_tick, g_n_drop, g_n_bad, g_a.n_wd_trips, g_a.n_faults, qs_link_dropped(g_statusd));
+            log_text("asset: stats id=%s state=%s level=%d hb=%u decisions=%u resets=%u reset_refused=%u ticks=%u dropped=%u"
+                     " bad=%u wd_trips=%u faults=%u statusd_dropped=%u", g_a.cfg.id, qs_asset_state_str(&g_a), g_a.level,
+                     g_n_hb, g_n_dec, g_n_reset, g_n_refused, g_n_tick, g_n_drop, g_n_bad, g_a.n_wd_trips, g_a.n_faults,
+                     qs_link_dropped(g_statusd));
         }
     }
     timer_delete(timer);
-    log_text("asset: exit id=%s state=%s level=%d hb=%u decisions=%u resets=%u ticks=%u pulse_dropped=%u bad_level=%u"
-             " wd_trips=%u faults=%u status=%u statusd_dropped=%u log_dropped=%u", g_a.cfg.id, qs_asset_state_str(&g_a),
-             g_a.level, g_n_hb, g_n_dec, g_n_reset, g_n_tick, g_n_drop, g_n_bad, g_a.n_wd_trips, g_a.n_faults, g_n_status,
-             qs_link_dropped(g_statusd), atomic_load(&g_ldrop));
+    log_text("asset: exit id=%s state=%s level=%d hb=%u decisions=%u resets=%u reset_refused=%u ticks=%u pulse_dropped=%u"
+             " bad_level=%u wd_trips=%u faults=%u status=%u statusd_dropped=%u log_dropped=%u", g_a.cfg.id,
+             qs_asset_state_str(&g_a), g_a.level, g_n_hb, g_n_dec, g_n_reset, g_n_refused, g_n_tick, g_n_drop, g_n_bad,
+             g_a.n_wd_trips, g_a.n_faults, g_n_status, qs_link_dropped(g_statusd), atomic_load(&g_ldrop));
     atomic_store(&g_log_final, 1);
     for (int i = 0; i < 50 && !atomic_load(&g_log_done); i++) {
         struct timespec ts = { 0, 10000000L };

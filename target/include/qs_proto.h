@@ -26,8 +26,10 @@ typedef struct {
 #define QS_PC_SETTINGS   7   /* statusd -> detector: re-read settings.conf; value = statusd's settings_rev */
 #define QS_PC_RESET      8   /* statusd / supervisor -> qs/asset/<id>: release a held safe state (operator
                               * "reset line", or the start of the next replay). value ignored (send 0).
-                              * Clears the latched level and a latched fault; it does not override an
-                              * event still in progress: the next heartbeat at level 1/2 re-latches it. */
+                              * Clears the latched level and a latched fault. REFUSED (logged
+                              * reset_refused, state untouched) while the detector's last heartbeat
+                              * reports an event in progress (level >= 1) and the watchdog has not
+                              * tripped: a safe state is never released during an event. */
 
 /* Pulse values that carry an event: QS_PC_TRIGGER (detector -> forecaster, lo = trigger station
  * index), QS_PC_DECISION to the forecaster (lo = level) and QS_PC_ESCALATE (forecaster -> detector,
@@ -75,6 +77,11 @@ typedef struct {
 #define QS_CMD_DECISION  1   /* QS_PC_DECISION (the detector's command) */
 #define QS_CMD_HEARTBEAT 2   /* QS_PC_HEARTBEAT carried a higher level (restarted asset, or the heartbeat
                               * overtook the decision pulse) */
+/* Why a fault is latched (status fault_why) */
+#define QS_FAULT_NONE     0
+#define QS_FAULT_DEADLINE 1  /* the controller's own physics step was later than fault.tick_gap_ms */
+#define QS_FAULT_RECV     2  /* the receive loop kept failing */
+#define QS_FAULT_OVERRUN  3  /* a train passed a line end (could not stop before the terminal) */
 
 static inline const char *qs_asset_kind_name(int kind)
 {
@@ -139,6 +146,7 @@ typedef struct {
             uint8_t  door;        /* QS_DOOR_* */
             uint8_t  wd;          /* 1: watchdog tripped (no heartbeat for >= 200 ms) */
             uint8_t  fault;       /* 1: controller fault latched (fail-safe action taken) */
+            uint8_t  fault_why;   /* QS_FAULT_* */
             int8_t   dir;         /* train: 1 toward the last station, -1 back; elevator: 1 up, -1 down, 0 */
             int8_t   floor;       /* elevator floor index (nearest); -1 for other kinds */
         } asset;
@@ -245,6 +253,14 @@ typedef struct {
     int32_t  a, b;
     char     text[68];
 } qs_det_note_t;
+
+/* Every message to qs/statusd fits the receive buffer (QS_ST_MSG_MAX) and a qs_link queue slot
+ * (QS_MSGQ_MAX, also 128 in common/qs_msgq.h); test_msgq checks the same at run time. */
+_Static_assert(sizeof(qs_status_t) <= QS_ST_MSG_MAX, "qs_status_t exceeds QS_ST_MSG_MAX");
+_Static_assert(sizeof(qs_replay_status_t) <= QS_ST_MSG_MAX, "qs_replay_status_t exceeds QS_ST_MSG_MAX");
+_Static_assert(sizeof(qs_decision_status_t) <= QS_ST_MSG_MAX, "qs_decision_status_t exceeds QS_ST_MSG_MAX");
+_Static_assert(sizeof(qs_trigger_status_t) <= QS_ST_MSG_MAX, "qs_trigger_status_t exceeds QS_ST_MSG_MAX");
+_Static_assert(sizeof(qs_det_note_t) <= QS_ST_MSG_MAX, "qs_det_note_t exceeds QS_ST_MSG_MAX");
 
 /* Names */
 #define QS_DEV_STATION_PREFIX  "/dev/qs/station/"   /* + "<NET>.<STA>" */

@@ -26,7 +26,7 @@ Ids follow `[A-Za-z0-9_-]`: stations up to 15 characters, assets up to 31. Names
 | field | kinds | default | meaning |
 |---|---|---|---|
 | `station=<id>` | all (required for elevator, escalator, doors) | | The station the asset belongs to. A train's initial position is this station's km unless `pos_km` is given. |
-| `pos_km=<km>` | train | the station's km | Initial position. Must lie within the line ends. A train needs `station` or `pos_km`. |
+| `pos_km=<km>` | train | the station's km | Initial position. Must lie within the line ends. A train needs `station` or `pos_km`. From it, at its initial speed, the train must be able to stop before the terminal it heads for at `train.stop_decel_ms2`, or the asset is rejected (`cannot stop before the terminal`). |
 | `dir=<d>` | train: `1` or `-1`; elevator: `1`, `-1` or `0` | train `1`, elevator `0` | Train: `1` heads toward the last station, `-1` back. This is the protocol's `dir`. Elevator: travel direction, where `0` means stopped at a floor with its doors open. |
 | `speed_kmh=<v>` | train | the cruise speed | Initial speed, 0 to 160. |
 | `cruise_kmh=<v>` | train | policy `train.cruise_kmh` (80) | This train's line speed, 20 to 160. |
@@ -53,7 +53,7 @@ The line is fictional and carries no operator branding.
 | `train.cruise_kmh` | 80 | 20–160 |
 | `train.slow_kmh` (level 1 target) | 40 | 5–120, ≤ cruise |
 | `train.restricted_kmh` (watchdog) | 25 | 5–60, ≤ cruise |
-| `train.stop_decel_ms2` (level 2, fault) | 1.0 | 0.3–3 |
+| `train.stop_decel_ms2` (level 2, fault) | 1.0 | 0.3–3, and ≥ `train.service_decel_ms2` |
 | `train.service_decel_ms2` (level 1, watchdog, terminal approach) | 0.8 | 0.3–2 |
 | `train.accel_ms2` | 0.8 | 0.1–2 |
 | `train.turnaround_s` | 20 | 0–600 |
