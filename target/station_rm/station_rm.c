@@ -224,7 +224,9 @@ static int st_read(resmgr_context_t *ctp, io_read_t *msg, station_ocb_t *ocb)
 static int st_unblock(resmgr_context_t *ctp, io_pulse_t *msg, station_ocb_t *ocb)
 {
     int rc = iofunc_unblock_default(ctp, msg, &ocb->hdr);
-    if (rc != _RESMGR_DEFAULT) return rc;
+    if (rc != _RESMGR_DEFAULT && rc != _RESMGR_NOREPLY) return rc;   /* released from an iofunc lock */
+    /* Not (or not only) a lock waiter: check our parked reader regardless of how the default
+     * reports "not mine", so the EINTR path never depends on that detail. */
     station_t *st = ocb->st;
     pthread_mutex_lock(&st->mu);
     struct _msg_info bi;
