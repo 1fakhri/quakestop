@@ -29,7 +29,7 @@ MSGQ_OBJ    := $(OUT)/port/qs_msgq.o
 DETECT_OBJ  := $(OUT)/port/detector_core.o
 LINK_OBJ    := $(OUT)/qnx-only/qs_link.o $(MSGQ_OBJ)
 TESTS       := $(OUT)/test_dsp $(OUT)/test_station $(OUT)/test_replay $(OUT)/test_msgq $(OUT)/test_detector
-QNX_BINS    := $(OUT)/station_rm $(OUT)/replayer $(OUT)/qs_probe
+QNX_BINS    := $(OUT)/station_rm $(OUT)/replayer $(OUT)/qs_probe $(OUT)/detector
 # A real corpus record for test_replay (gitignored corpus; the test skips it when absent).
 QSR_SAMPLE  := $(HERE)../corpus/out/hero/hero-ridgecrest-38457511/CI.LRL.qsr
 # The corpus root for test_detector (hero events + validation manifest); tests SKIP when absent.

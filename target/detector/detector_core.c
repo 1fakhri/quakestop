@@ -242,13 +242,18 @@ void qs_det_init(qs_det_t *d, const qs_det_settings_t *s, int n_stations)
     d->fallback_state = 1;    /* nothing heard yet: dense not possible (first change is noted) */
 }
 
+void qs_det_settings_rejected(qs_det_t *d, uint32_t rev, const char *why, uint64_t now_wall)
+{
+    note(d, QS_DN_SETTINGS, 0, 0, 0, (int32_t)rev, now_wall, "settings rev %u rejected: %s (kept rev %u)",
+         rev, why, d->cfg.rev);
+}
+
 int qs_det_apply_settings(qs_det_t *d, const qs_det_settings_t *s, uint64_t now_wall, const char **err)
 {
     const char *e = NULL;
     if (qs_det_settings_validate(s, &e) != 0) {
         if (err) *err = e;
-        note(d, QS_DN_SETTINGS, 0, 0, 0, (int32_t)s->rev, now_wall, "settings rev %u rejected: %s (kept rev %u)",
-             s->rev, e, d->cfg.rev);
+        qs_det_settings_rejected(d, s->rev, e, now_wall);
         return -1;
     }
     if (s->sta_s != d->cfg.sta_s || s->lta_s != d->cfg.lta_s)

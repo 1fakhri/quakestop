@@ -1,0 +1,558 @@
+/* detector: QuakeStop deterministic detector (QNX 8.0). Every decision is made by the portable
+ * core (detector_core.h, host-tested on the real corpus); this file is only QNX glue.
+ *
+ *   detector [-c /data/quakestop/settings.conf] [-a asset,...] [-p 60] [-v] [NET.STA ...]
+ *
+ * Stations (= detector station index order): the command line, else `stations=` in the conf, else
+ * every NET.STA under /dev/qs/station/ sorted by name (the order replayer/station_rm use when
+ * started from a sorted `ls *.qsr`). Assets: -a, else `assets=` in the conf (qs/asset/<id>).
+ * The station and asset lists are read at start only; a reload that changes them is logged as
+ * needing a restart (the supervisor restarts the detector with station_rm for another event).
+ *
+ * Threads (all SCHED_FIFO at -p, default 60; one PTHREAD_PRIO_INHERIT mutex guards the core):
+ *  - station thread (main): select() over every /dev/qs/station/<id> (O_NONBLOCK; station_rm's
+ *    iofunc_notify), reads every packet that is ready and feeds the core; a 100 ms select timeout
+ *    drives qs_det_tick() (staleness, fallback, event close) and reopens lost devices once per s.
+ *  - control thread: name_attach("qs/detector") and MsgReceive: QS_PC_TICK (replayer) -> tick,
+ *    QS_PC_ESCALATE -> the core's escalation fence, QS_PC_SETTINGS (statusd, value = settings_rev)
+ *    -> re-read the conf, validate, apply in place or keep the old settings; _IO_CONNECT replies
+ *    for name_open(), disconnect pulses detach.
+ *  - heartbeat thread: a CLOCK_MONOTONIC timer (timer_create, SIGEV_PULSE) every 50 ms into a
+ *    private channel; on each pulse QS_PC_HEARTBEAT (value = current level) to every asset.
+ * Outputs of the core, dispatched under the core lock so levels reach the assets in order:
+ *  - QS_ST_DECISION: QS_PC_DECISION (value = level) to every qs/asset/<id>, QS_PC_DECISION
+ *    (QS_PV_PACK(event_seq, level)) to qs/forecaster, the qs_decision_status_t to qs/statusd.
+ *  - QS_ST_TRIGGER: the first trigger of an event sends QS_PC_TRIGGER
+ *    (QS_PV_PACK(event_seq, station)) to qs/forecaster; every trigger goes to qs/statusd.
+ *  - QS_ST_DETNOTE (escalation accepted/rejected, fallback, event end, settings, station lost/
+ *    opened): qs/statusd, and the log.
+ * Nothing on the decision path can block on a peer: pulses never block, and status messages are
+ * queued to qs_link threads (SCHED_FIFO 10, bounded MsgSend, drop-oldest). The asset and
+ * forecaster connections are also owned by qs_link threads (name_open retried once per second,
+ * so a restarted asset is re-opened within ~1 s; a failed pulse reports the link broken).
+ * Log lines (stdout, key=value) are printed after the lock is released.
+ * Exit: 0 on SIGINT/SIGTERM, 1 on a setup error. */
+#include <ctype.h>
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <getopt.h>
+#include <pthread.h>
+#include <sched.h>
+#include <signal.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/select.h>
+#include <time.h>
+#include <unistd.h>
+#include <sys/dispatch.h>
+#include <sys/iomsg.h>
+#include <sys/neutrino.h>
+
+#include "qs_proto.h"
+#include "qs_time.h"
+#include "qs_link.h"
+#include "detector_core.h"
+
+#define CONF_DEFAULT  "/data/quakestop/settings.conf"
+#define STATION_DIR   "/dev/qs/station"
+#define LINK_PRIO     10
+#define LINK_TMO_MS   200
+#define HB_NS         50000000ull     /* heartbeat period (asset watchdog trips at 200 ms) */
+#define TICK_NS       100000000ull
+#define REOPEN_NS     1000000000ull
+#define MAX_READS     64              /* packets per station per select round (= station ring) */
+#define CONF_MAX      8192
+
+typedef struct {
+    char name[QS_DET_NAME_MAX];
+    int fd;
+    uint64_t retry_mono;
+} dstation_t;
+
+typedef struct {
+    char id[QS_DET_NAME_MAX];
+    qs_link_t *link;
+} dasset_t;
+
+static qs_det_t g_det;
+static pthread_mutex_t g_mu;
+static _Atomic int g_level;
+static dstation_t g_st[QS_DET_MAX_ST];
+static int g_nst;
+static dasset_t g_as[QS_DET_MAX_ST];
+static int g_nas;
+static qs_link_t *g_statusd, *g_fcst;
+static const char *g_conf = CONF_DEFAULT;
+static qs_det_conf_t g_start_conf;     /* stations/assets as started (reload compares) */
+static int g_prio = 60;
+static int g_verbose;
+static volatile sig_atomic_t g_stop;
+static _Atomic uint32_t g_hb_sent, g_hb_late, g_pulse_fail;
+
+static void on_signal(int sig) { (void)sig; g_stop = 1; }
+
+/* ------------------------------------------------------------------ dispatch */
+static void pulse(qs_link_t *l, int code, int value)
+{
+    int coid = qs_link_coid(l);
+    if (coid < 0) { atomic_fetch_add(&g_pulse_fail, 1); return; }
+    if (MsgSendPulse(coid, -1, code, value) == -1) {
+        atomic_fetch_add(&g_pulse_fail, 1);
+        qs_link_broken(l, errno);
+    }
+}
+
+typedef struct { qs_det_msg_t m; uint32_t cmd_us; } logged_t;
+#define LOG_MAX QS_DET_OUTQ
+
+/* Call with g_mu held. Sends everything the core produced; copies it for the log. */
+static int dispatch(logged_t *log)
+{
+    int n = 0;
+    qs_det_msg_t m;
+    while (qs_det_pop(&g_det, &m)) {
+        uint32_t cmd_us = 0;
+        if (m.type == QS_ST_DECISION) {
+            atomic_store(&g_level, m.d.level);
+            for (int i = 0; i < g_nas; i++) pulse(g_as[i].link, QS_PC_DECISION, m.d.level);
+            uint64_t sent = qs_wall_ns();
+            cmd_us = sent > m.d.t_ns ? (uint32_t)((sent - m.d.t_ns) / 1000u) : 0;
+            pulse(g_fcst, QS_PC_DECISION, QS_PV_PACK(m.d.event_seq, m.d.level));
+            qs_link_post(g_statusd, &m.d, sizeof m.d);
+        } else if (m.type == QS_ST_TRIGGER) {
+            if (m.t.first) pulse(g_fcst, QS_PC_TRIGGER, QS_PV_PACK(m.t.event_seq, m.t.source));
+            qs_link_post(g_statusd, &m.t, sizeof m.t);
+        } else if (m.type == QS_ST_DETNOTE) {
+            if (m.n.kind == QS_DN_EVENT_END) atomic_store(&g_level, 0);
+            qs_link_post(g_statusd, &m.n, sizeof m.n);
+        }
+        if (n < LOG_MAX) { log[n].m = m; log[n].cmd_us = cmd_us; n++; }
+    }
+    return n;
+}
+
+static const char *sname(int i) { return i >= 0 && i < g_nst ? g_st[i].name : "?"; }
+
+static const char *note_kind(int k)
+{
+    switch (k) {
+    case QS_DN_ESC_ACCEPTED: return "esc_accepted";
+    case QS_DN_ESC_REJECTED: return "esc_rejected";
+    case QS_DN_EVENT_END:    return "event_end";
+    case QS_DN_FALLBACK:     return "fallback";
+    case QS_DN_SETTINGS:     return "settings";
+    case QS_DN_STATION:      return "station";
+    default:                 return "note";
+    }
+}
+
+static void print_log(const logged_t *log, int n)
+{
+    static const char *modes[] = { "vote", "onsite", "forecast" };
+    for (int i = 0; i < n; i++) {
+        const qs_det_msg_t *m = &log[i].m;
+        if (m->type == QS_ST_DECISION) {
+            const qs_decision_status_t *d = &m->d;
+            printf("detector: decision ev=%u level=%d prev=%d mode=%s fallback=%d ai=%d est_mmi=%.2f station=%s"
+                   " pd_cm=%.4f tau_c_s=%.2f picks=0x%x healthy=0x%x k=%u n=%u onset_to_decision_ms=%lld"
+                   " decision_to_cmd_us=%u assets=%d rev=%u\n",
+                   d->event_seq, d->level, d->prev_level, d->mode <= 2 ? modes[d->mode] : "?", d->mode_fallback,
+                   d->escalated_by_ai, (double)d->est_mmi, sname(d->source), (double)d->pd_cm, (double)d->tau_c_s,
+                   d->picks_mask, d->healthy_mask, d->vote_k, d->vote_n,
+                   (long long)((int64_t)(d->t_ns - d->event_ns) / 1000000), log[i].cmd_us, g_nas, d->settings_rev);
+        } else if (m->type == QS_ST_TRIGGER) {
+            printf("detector: trigger ev=%u station=%s ratio=%.1f first=%u onsite=%u flags=0x%x\n", m->t.event_seq,
+                   sname(m->t.source), (double)m->t.ratio, m->t.first, m->t.onsite_armed, m->t.flags);
+        } else if (m->type == QS_ST_DETNOTE) {
+            printf("detector: note kind=%s ev=%u reason=%u a=%d b=%d text=\"%s\"\n", note_kind(m->n.kind),
+                   m->n.event_seq, m->n.reason, m->n.a, m->n.b, m->n.text);
+        }
+    }
+}
+
+/* ------------------------------------------------------------------ settings */
+static int read_conf(const char *path, qs_det_conf_t *c, char *err, size_t errlen)
+{
+    FILE *f = fopen(path, "r");
+    if (!f) { snprintf(err, errlen, "%s: %s", path, strerror(errno)); return -1; }
+    static char buf[CONF_MAX + 1];
+    size_t n = fread(buf, 1, CONF_MAX + 1, f);
+    fclose(f);
+    if (n > CONF_MAX) { snprintf(err, errlen, "%s: larger than %d bytes", path, CONF_MAX); return -1; }
+    buf[n] = 0;
+    return qs_det_conf_parse(buf, c, err, errlen);
+}
+
+static int same_list(char a[][QS_DET_NAME_MAX], int na, char b[][QS_DET_NAME_MAX], int nb)
+{
+    if (na != nb) return 0;
+    for (int i = 0; i < na; i++) if (strcmp(a[i], b[i])) return 0;
+    return 1;
+}
+
+static void reload_settings(uint32_t rev)
+{
+    qs_det_conf_t c;
+    memset(&c, 0, sizeof c);
+    pthread_mutex_lock(&g_mu);
+    c.s = g_det.cfg;                     /* keys absent from the file keep their current value */
+    pthread_mutex_unlock(&g_mu);
+    char err[128];
+    int rc = read_conf(g_conf, &c, err, sizeof err);   /* file I/O outside the core lock */
+    logged_t log[LOG_MAX];
+    pthread_mutex_lock(&g_mu);
+    if (rc == 0) {
+        c.s.rev = rev;
+        qs_det_apply_settings(&g_det, &c.s, qs_wall_ns(), NULL);
+    } else {
+        qs_det_settings_rejected(&g_det, rev, err, qs_wall_ns());
+    }
+    int n = dispatch(log);
+    pthread_mutex_unlock(&g_mu);
+    print_log(log, n);
+    if (rc == 0 && ((c.n_stations && !same_list(c.stations, c.n_stations, g_start_conf.stations, g_start_conf.n_stations)) ||
+                    (c.n_assets && !same_list(c.assets, c.n_assets, g_start_conf.assets, g_start_conf.n_assets))))
+        printf("detector: note kind=settings text=\"stations/assets changed in %s: takes effect on restart\"\n", g_conf);
+}
+
+/* ------------------------------------------------------------------ control channel */
+static void *control_thread(void *arg)
+{
+    name_attach_t *att = arg;
+    union { struct _pulse pulse; uint16_t type; char buf[256]; } msg;
+    for (;;) {
+        rcvid_t rcvid = MsgReceive(att->chid, &msg, sizeof msg, NULL);
+        if (rcvid == -1) {
+            if (errno == EINTR) continue;
+            perror("detector: MsgReceive");
+            continue;
+        }
+        if (rcvid == 0) {
+            logged_t log[LOG_MAX];
+            int n = 0;
+            switch (msg.pulse.code) {
+            case _PULSE_CODE_DISCONNECT:
+                ConnectDetach(msg.pulse.scoid);
+                break;
+            case QS_PC_TICK:
+                pthread_mutex_lock(&g_mu);
+                qs_det_tick(&g_det, qs_wall_ns(), qs_now_ns());
+                n = dispatch(log);
+                pthread_mutex_unlock(&g_mu);
+                break;
+            case QS_PC_ESCALATE:
+                pthread_mutex_lock(&g_mu);
+                qs_det_escalate(&g_det, msg.pulse.value.sival_int, qs_wall_ns());
+                n = dispatch(log);
+                pthread_mutex_unlock(&g_mu);
+                break;
+            case QS_PC_SETTINGS:
+                reload_settings((uint32_t)msg.pulse.value.sival_int);
+                break;
+            default:
+                break;
+            }
+            print_log(log, n);
+            continue;
+        }
+        if (msg.type == _IO_CONNECT) { MsgReply(rcvid, EOK, NULL, 0); continue; }   /* name_open() */
+        MsgError(rcvid, ENOSYS);           /* the detector takes pulses only */
+    }
+    return NULL;
+}
+
+/* ------------------------------------------------------------------ heartbeat */
+static void *heartbeat_thread(void *arg)
+{
+    (void)arg;
+    int chid = ChannelCreate(_NTO_CHF_PRIVATE);
+    int coid = chid == -1 ? -1 : ConnectAttach(0, 0, chid, _NTO_SIDE_CHANNEL, 0);
+    if (coid == -1) { perror("detector: heartbeat channel"); exit(1); }
+    struct sigevent ev;
+    SIGEV_PULSE_INIT(&ev, coid, g_prio, QS_PC_HEARTBEAT, 0);
+    timer_t t;
+    if (timer_create(CLOCK_MONOTONIC, &ev, &t) == -1) { perror("detector: timer_create"); exit(1); }
+    struct itimerspec its = { { 0, (long)HB_NS }, { 0, (long)HB_NS } };
+    if (timer_settime(t, 0, &its, NULL) == -1) { perror("detector: timer_settime"); exit(1); }
+    uint64_t last = 0;
+    for (;;) {
+        struct _pulse p;
+        if (MsgReceivePulse(chid, &p, sizeof p, NULL) == -1) { if (errno == EINTR) continue; perror("detector: heartbeat"); continue; }
+        if (p.code != QS_PC_HEARTBEAT) continue;
+        uint64_t now = qs_now_ns();
+        if (last && now - last > HB_NS + HB_NS / 5) atomic_fetch_add(&g_hb_late, 1);   /* > 60 ms */
+        last = now;
+        int level = atomic_load(&g_level);
+        for (int i = 0; i < g_nas; i++) pulse(g_as[i].link, QS_PC_HEARTBEAT, level);
+        atomic_fetch_add(&g_hb_sent, 1);
+    }
+    return NULL;
+}
+
+/* ------------------------------------------------------------------ stations */
+static int cmp_name(const void *a, const void *b) { return strcmp((const char *)a, (const char *)b); }
+
+static int scan_stations(void)
+{
+    DIR *d = opendir(STATION_DIR);
+    if (!d) return 0;
+    struct dirent *de;
+    g_nst = 0;
+    qs_det_conf_t probe;
+    char err[64];
+    while ((de = readdir(d)) != NULL && g_nst < QS_DET_MAX_ST) {
+        char line[64];
+        snprintf(line, sizeof line, "stations=%.40s\n", de->d_name);
+        memset(&probe, 0, sizeof probe);
+        qs_det_settings_default(&probe.s);
+        if (qs_det_conf_parse(line, &probe, err, sizeof err) == 0)   /* valid NET.STA only */
+            snprintf(g_st[g_nst++].name, QS_DET_NAME_MAX, "%s", de->d_name);
+    }
+    closedir(d);
+    qsort(g_st, (size_t)g_nst, sizeof g_st[0], cmp_name);
+    return g_nst;
+}
+
+static void station_note(int i, int up)
+{
+    logged_t log[1];
+    qs_det_note_t n;
+    memset(&n, 0, sizeof n);
+    n.type = QS_ST_DETNOTE;
+    n.source = (uint16_t)i;
+    n.t_ns = qs_wall_ns();
+    n.kind = QS_DN_STATION;
+    n.a = up;
+    snprintf(n.text, sizeof n.text, "station %s %s", g_st[i].name, up ? "opened" : "lost (reopening)");
+    qs_link_post(g_statusd, &n, sizeof n);
+    log[0].m.n = n;
+    log[0].cmd_us = 0;
+    print_log(log, 1);
+}
+
+static void open_station(int i, uint64_t now_mono)
+{
+    char dev[96];
+    snprintf(dev, sizeof dev, "%s%s", QS_DEV_STATION_PREFIX, g_st[i].name);
+    g_st[i].fd = open(dev, O_RDONLY | O_NONBLOCK);
+    if (g_st[i].fd >= 0) { station_note(i, 1); return; }
+    if (g_st[i].retry_mono == 0)                /* first attempt: say so once, then retry each second */
+        fprintf(stderr, "detector: %s: %s; retrying every second\n", dev, strerror(errno));
+    g_st[i].retry_mono = now_mono + REOPEN_NS;
+}
+
+static void lose_station(int i, int err, uint64_t now_mono)
+{
+    fprintf(stderr, "detector: %s: %s\n", g_st[i].name, strerror(err));
+    close(g_st[i].fd);
+    g_st[i].fd = -1;
+    g_st[i].retry_mono = now_mono + REOPEN_NS;
+    station_note(i, 0);
+}
+
+static void read_station(int i)
+{
+    logged_t log[LOG_MAX];
+    for (int k = 0; k < MAX_READS; k++) {
+        qs_pkt_t pkt;
+        ssize_t r = read(g_st[i].fd, &pkt, sizeof pkt);
+        if (r == (ssize_t)sizeof pkt) {
+            pthread_mutex_lock(&g_mu);
+            qs_det_packet(&g_det, i, &pkt, qs_wall_ns(), qs_now_ns());
+            int n = dispatch(log);
+            pthread_mutex_unlock(&g_mu);
+            if (n) print_log(log, n);
+            continue;
+        }
+        if (r == -1 && (errno == EAGAIN || errno == EINTR)) return;
+        lose_station(i, r == -1 ? errno : EIO, qs_now_ns());   /* station_rm gone or short read */
+        return;
+    }
+}
+
+/* ------------------------------------------------------------------ main */
+static int start_thread(void *(*fn)(void *), void *arg)
+{
+    pthread_attr_t a;
+    pthread_attr_init(&a);
+    pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
+    pthread_attr_setinheritsched(&a, PTHREAD_EXPLICIT_SCHED);
+    pthread_attr_setschedpolicy(&a, SCHED_FIFO);
+    struct sched_param sp = { .sched_priority = g_prio };
+    pthread_attr_setschedparam(&a, &sp);
+    pthread_t t;
+    int rc = pthread_create(&t, &a, fn, arg);
+    pthread_attr_destroy(&a);
+    if (rc != EOK) { errno = rc; return -1; }
+    return 0;
+}
+
+static void usage(void)
+{
+    fprintf(stderr, "usage: detector [-c settings.conf] [-a asset,...] [-p prio] [-v] [NET.STA ...]\n");
+    exit(1);
+}
+
+int main(int argc, char **argv)
+{
+    const char *assets_arg = NULL;
+    int opt;
+    while ((opt = getopt(argc, argv, "c:a:p:v")) != -1) {
+        switch (opt) {
+        case 'c': g_conf = optarg; break;
+        case 'a': assets_arg = optarg; break;
+        case 'p': g_prio = atoi(optarg); break;
+        case 'v': g_verbose = 1; break;
+        default: usage();
+        }
+    }
+    if (g_prio < 1 || g_prio > 254) usage();
+    setvbuf(stdout, NULL, _IOLBF, 0);
+
+    /* settings: a missing or invalid file at start means defaults (the detector must run) */
+    qs_det_conf_t conf;
+    memset(&conf, 0, sizeof conf);
+    qs_det_settings_default(&conf.s);
+    char err[128];
+    const char *conf_status = "ok";
+    if (read_conf(g_conf, &conf, err, sizeof err) != 0) {
+        fprintf(stderr, "detector: settings %s: %s; using defaults\n", g_conf, err);
+        memset(&conf, 0, sizeof conf);
+        qs_det_settings_default(&conf.s);
+        conf_status = "defaults";
+    }
+    if (assets_arg) {
+        char line[512];
+        snprintf(line, sizeof line, "assets=%s\n", assets_arg);
+        qs_det_conf_t a;
+        memset(&a, 0, sizeof a);
+        qs_det_settings_default(&a.s);
+        if (qs_det_conf_parse(line, &a, err, sizeof err) != 0) { fprintf(stderr, "detector: -a: %s\n", err); return 1; }
+        memcpy(conf.assets, a.assets, sizeof conf.assets);
+        conf.n_assets = a.n_assets;
+    }
+    if (optind < argc) {
+        char line[1100] = "stations=";
+        for (int i = optind; i < argc; i++) {
+            strncat(line, argv[i], sizeof line - strlen(line) - 3);
+            strncat(line, ",", sizeof line - strlen(line) - 2);
+        }
+        strncat(line, "\n", sizeof line - strlen(line) - 1);
+        qs_det_conf_t s;
+        memset(&s, 0, sizeof s);
+        qs_det_settings_default(&s.s);
+        if (qs_det_conf_parse(line, &s, err, sizeof err) != 0) { fprintf(stderr, "detector: stations: %s\n", err); return 1; }
+        memcpy(conf.stations, s.stations, sizeof conf.stations);
+        conf.n_stations = s.n_stations;
+    }
+    g_start_conf = conf;
+    if (conf.n_stations) {
+        g_nst = conf.n_stations;
+        for (int i = 0; i < g_nst; i++) snprintf(g_st[i].name, QS_DET_NAME_MAX, "%s", conf.stations[i]);
+    } else {
+        while (!scan_stations() && !g_stop) {
+            fprintf(stderr, "detector: no stations under %s yet; waiting\n", STATION_DIR);
+            sleep(1);
+        }
+    }
+    for (int i = 0; i < g_nst; i++) g_st[i].fd = -1;
+    g_nas = conf.n_assets;
+    for (int i = 0; i < g_nas; i++) snprintf(g_as[i].id, QS_DET_NAME_MAX, "%s", conf.assets[i]);
+    if (!g_nas) fprintf(stderr, "detector: no assets configured (-a or assets=): decisions reach statusd only\n");
+
+    if (mlockall(MCL_CURRENT | MCL_FUTURE) == -1) perror("detector: mlockall (continuing)");
+    struct sched_param sp = { .sched_priority = g_prio };
+    if ((errno = pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp)) != EOK) perror("detector: SCHED_FIFO");
+
+    pthread_mutexattr_t ma;
+    if (pthread_mutexattr_init(&ma) != EOK || pthread_mutexattr_setprotocol(&ma, PTHREAD_PRIO_INHERIT) != EOK ||
+        pthread_mutex_init(&g_mu, &ma) != EOK) { fprintf(stderr, "detector: core mutex\n"); return 1; }
+    pthread_mutexattr_destroy(&ma);
+    qs_det_init(&g_det, &conf.s, g_nst);
+
+    /* SIGINT/SIGTERM: only the station thread takes them (every other thread is created with
+     * them blocked), so select() returns EINTR and the loop exits. */
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_handler = on_signal;
+    sigaction(SIGINT, &sa, NULL);
+    sigaction(SIGTERM, &sa, NULL);
+    sigset_t blk;
+    sigemptyset(&blk); sigaddset(&blk, SIGINT); sigaddset(&blk, SIGTERM);
+    pthread_sigmask(SIG_BLOCK, &blk, NULL);
+
+    g_statusd = qs_link_start(QS_CH_STATUSD, LINK_PRIO, LINK_TMO_MS);
+    g_fcst = qs_link_start(QS_CH_FORECASTER, LINK_PRIO, LINK_TMO_MS);
+    if (!g_statusd || !g_fcst) { perror("detector: link threads"); return 1; }
+    for (int i = 0; i < g_nas; i++) {
+        char name[64];
+        snprintf(name, sizeof name, "%s%.31s", QS_CH_ASSET_PREFIX, g_as[i].id);
+        g_as[i].link = qs_link_start(name, LINK_PRIO, LINK_TMO_MS);
+        if (!g_as[i].link) { perror("detector: asset link"); return 1; }
+    }
+
+    name_attach_t *att = name_attach(NULL, QS_CH_DETECTOR, 0);
+    if (!att) { perror("detector: name_attach " QS_CH_DETECTOR); return 1; }
+
+    if (start_thread(control_thread, att) != 0 || start_thread(heartbeat_thread, NULL) != 0) {
+        perror("detector: threads"); return 1;
+    }
+    pthread_sigmask(SIG_UNBLOCK, &blk, NULL);
+
+    uint64_t now_m = qs_now_ns();
+    for (int i = 0; i < g_nst; i++) open_station(i, now_m);
+    char slist[QS_DET_MAX_ST * QS_DET_NAME_MAX] = "", alist[QS_DET_MAX_ST * QS_DET_NAME_MAX] = "";
+    for (int i = 0; i < g_nst; i++) { if (i) strcat(slist, ","); strcat(slist, g_st[i].name); }
+    for (int i = 0; i < g_nas; i++) { if (i) strcat(alist, ","); strcat(alist, g_as[i].id); }
+    printf("detector: start stations=%s assets=%s mode=%s k=%d window_s=%.1f sta_s=%.2f lta_s=%.1f trig=%.1f"
+           " detrig=%.1f mmi_slow=%.1f mmi_stop=%.1f settings=%s prio=%d hb_ms=%llu\n",
+           slist, g_nas ? alist : "-", conf.s.mode == QS_CFG_DENSE ? "dense" : "onsite", conf.s.vote_k,
+           (double)conf.s.vote_window_s, (double)conf.s.sta_s, (double)conf.s.lta_s, (double)conf.s.trig_ratio,
+           (double)conf.s.detrig_ratio, (double)conf.s.mmi_slow, (double)conf.s.mmi_stop, conf_status, g_prio,
+           (unsigned long long)(HB_NS / 1000000ull));
+
+    uint64_t next_tick = qs_now_ns() + TICK_NS, next_stat = qs_now_ns() + 10 * QS_NS_PER_S;
+    while (!g_stop) {
+        fd_set rfds;
+        FD_ZERO(&rfds);
+        int maxfd = -1;
+        for (int i = 0; i < g_nst; i++)
+            if (g_st[i].fd >= 0) { FD_SET(g_st[i].fd, &rfds); if (g_st[i].fd > maxfd) maxfd = g_st[i].fd; }
+        struct timeval tv = { 0, (long)(TICK_NS / 1000) };
+        int n = select(maxfd + 1, &rfds, NULL, NULL, &tv);
+        if (n == -1 && errno != EINTR) { perror("detector: select"); tv.tv_usec = 100000; select(0, NULL, NULL, NULL, &tv); }
+        if (n > 0)
+            for (int i = 0; i < g_nst; i++)
+                if (g_st[i].fd >= 0 && FD_ISSET(g_st[i].fd, &rfds)) read_station(i);
+        now_m = qs_now_ns();
+        if (now_m >= next_tick) {          /* live mode has no replayer TICK: tick ourselves */
+            next_tick = now_m + TICK_NS;
+            logged_t log[LOG_MAX];
+            pthread_mutex_lock(&g_mu);
+            qs_det_tick(&g_det, qs_wall_ns(), now_m);
+            int k = dispatch(log);
+            pthread_mutex_unlock(&g_mu);
+            print_log(log, k);
+            for (int i = 0; i < g_nst; i++)
+                if (g_st[i].fd < 0 && now_m >= g_st[i].retry_mono) open_station(i, now_m);
+        }
+        if (g_verbose && now_m >= next_stat) {
+            next_stat = now_m + 10 * QS_NS_PER_S;
+            printf("detector: stats level=%d hb_sent=%u hb_late=%u pulse_fail=%u statusd_dropped=%u\n",
+                   atomic_load(&g_level), atomic_load(&g_hb_sent), atomic_load(&g_hb_late),
+                   atomic_load(&g_pulse_fail), qs_link_dropped(g_statusd));
+        }
+    }
+    pthread_mutex_lock(&g_mu);
+    printf("detector: exit events=%u decisions=%u esc_accepted=%u esc_rejected=%u hb_sent=%u hb_late=%u"
+           " pulse_fail=%u statusd_dropped=%u outq_dropped=%u\n", g_det.events, g_det.decisions,
+           g_det.esc_accepted, g_det.esc_rejected, atomic_load(&g_hb_sent), atomic_load(&g_hb_late),
+           atomic_load(&g_pulse_fail), qs_link_dropped(g_statusd), g_det.q_dropped);
+    pthread_mutex_unlock(&g_mu);
+    qs_link_flush(g_statusd, 300);
+    return 0;
+}

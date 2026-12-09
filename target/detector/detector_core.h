@@ -128,6 +128,9 @@ void qs_det_init(qs_det_t *d, const qs_det_settings_t *s, int n_stations);
 /* Validate and apply new settings without resetting the filters (STA/LTA retuned in place).
  * Returns 0, or -1 with *err (old settings kept). Emits a QS_DN_SETTINGS note either way. */
 int  qs_det_apply_settings(qs_det_t *d, const qs_det_settings_t *s, uint64_t now_wall, const char **err);
+/* Report a settings reload that failed before validation (unreadable file, parse error): emits
+ * the same QS_DN_SETTINGS rejection note; the active settings are unchanged. */
+void qs_det_settings_rejected(qs_det_t *d, uint32_t rev, const char *why, uint64_t now_wall);
 /* Feed one station packet (flags = station_rm's health flags). */
 void qs_det_packet(qs_det_t *d, int station, const qs_pkt_t *p, uint64_t now_wall, uint64_t now_mono);
 /* Time-based checks without data (staleness, fallback, event close). Call at >= 10 Hz. */

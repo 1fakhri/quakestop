@@ -13,8 +13,16 @@
  *   qs_probe read-close <dev> [--dup]   a thread parks in read() (on a dup()ed fd with --dup);
  *       the main thread closes that fd after 300 ms; the read must fail with EBADF (exit 0).
  *   qs_probe listen <name> <seconds> [--hang]   name_attach(<name>) (e.g. qs/detector,
- *       qs/statusd) and count what arrives: QS_PC_TICK pulses, replay START/END/ABORT and
- *       QS_ST_HEALTH messages. --hang receives messages but never replies (a hung peer).
+ *       qs/statusd, qs/asset/probe) and count what arrives: QS_PC_TICK pulses, replay
+ *       START/END/ABORT and QS_ST_HEALTH messages. --hang receives messages but never replies
+ *       (a hung peer). Also (detector, Task 4): QS_PC_HEARTBEAT pulses (hb=, max gap between
+ *       two, hb_max_gap_ms=), QS_PC_DECISION pulses (dec_pulses=, dec_max=, dec_last=),
+ *       QS_PC_TRIGGER pulses, and the detector's status messages: QS_ST_DECISION (st_dec=,
+ *       st_max_level=, and for the first level-2 decision st_lat_ms= (t_decision - first
+ *       trigger), st_mode=, st_fallback=, st_ai=), QS_ST_TRIGGER (st_trig=), QS_ST_DETNOTE
+ *       (esc_acc=, esc_rej_r<reason>=, fb_on=, settings_ok=, settings_rej=).
+ *   qs_probe pulse <name> <code> <value>        name_open(<name>) and send one pulse (e.g.
+ *       QS_PC_ESCALATE=5 or QS_PC_SETTINGS=7 to qs/detector).
  *   qs_probe health <dev>                         print DCMD_QS_HEALTH
  *   qs_probe write <dev> [--as-uid N] [--origin-ms OFF] <seq> [<seq> ...]
  *       write one crafted packet per seq (origin = now + OFF ms), print the flags after each.
@@ -341,8 +349,14 @@ static int cmd_listen(int argc, char **argv)
     name_attach_t *att = name_attach(NULL, name, 0);
     if (!att) { printf("FAIL name_attach %s: %s\n", name, strerror(errno)); return 2; }
     uint32_t ticks = 0, rstart = 0, rend = 0, rabort = 0, health = 0, other = 0, held = 0;
+    uint32_t hb = 0, decp = 0, trigp = 0, st_dec = 0, st_trig = 0, esc_acc = 0, fb_on = 0, set_ok = 0, set_rej = 0;
+    uint32_t esc_rej[8] = { 0 };
+    int dec_max = -1, dec_last = -1, st_max = -1, st_mode = -1, st_fb = -1, st_ai = -1;
+    long long st_lat_ms = -1;
+    uint64_t hb_last = 0, hb_gap = 0;
     uint64_t end = qs_now_ns() + (uint64_t)(secs * 1e9);
-    union { struct _pulse pulse; uint16_t type; qs_status_t st; qs_replay_status_t rs; char buf[512]; } m;
+    union { struct _pulse pulse; uint16_t type; qs_status_t st; qs_replay_status_t rs;
+            qs_decision_status_t ds; qs_det_note_t dn; char buf[512]; } m;
     for (;;) {
         uint64_t now = qs_now_ns();
         if (now >= end) break;
@@ -352,6 +366,15 @@ static int cmd_listen(int argc, char **argv)
         if (rcvid == -1) { if (errno == ETIMEDOUT) break; if (errno == EINTR) continue; perror("qs_probe: MsgReceive"); break; }
         if (rcvid == 0) {
             if (m.pulse.code == QS_PC_TICK) ticks++;
+            else if (m.pulse.code == QS_PC_HEARTBEAT) {
+                uint64_t t = qs_now_ns();
+                if (hb_last && t - hb_last > hb_gap) hb_gap = t - hb_last;
+                hb_last = t;
+                hb++;
+            } else if (m.pulse.code == QS_PC_DECISION) {
+                int v = (int)QS_PV_LO(m.pulse.value.sival_int);   /* forecaster form packs a seq above */
+                decp++; dec_last = v; if (v > dec_max) dec_max = v;
+            } else if (m.pulse.code == QS_PC_TRIGGER) trigp++;
             else if (m.pulse.code == _PULSE_CODE_DISCONNECT) ConnectDetach(m.pulse.scoid);
             continue;
         }
@@ -361,13 +384,46 @@ static int cmd_listen(int argc, char **argv)
             else if (m.rs.phase == QS_REPLAY_END) rend++;
             else rabort++;
         } else if (m.type == QS_ST_HEALTH) health++;
+        else if (m.type == QS_ST_DECISION) {
+            st_dec++;
+            if (m.ds.level > st_max) st_max = m.ds.level;
+            if (m.ds.level == 2 && st_lat_ms < 0) {
+                st_lat_ms = (long long)((int64_t)(m.ds.t_ns - m.ds.event_ns) / 1000000);
+                st_mode = m.ds.mode; st_fb = m.ds.mode_fallback; st_ai = m.ds.escalated_by_ai;
+            }
+            if (st_mode < 0 && st_lat_ms < 0) { st_fb = m.ds.mode_fallback; }   /* level-1 only so far */
+        } else if (m.type == QS_ST_TRIGGER) st_trig++;
+        else if (m.type == QS_ST_DETNOTE) {
+            if (m.dn.kind == QS_DN_ESC_ACCEPTED) esc_acc++;
+            else if (m.dn.kind == QS_DN_ESC_REJECTED && m.dn.reason < 8) esc_rej[m.dn.reason]++;
+            else if (m.dn.kind == QS_DN_FALLBACK && m.dn.a == 1) fb_on++;
+            else if (m.dn.kind == QS_DN_SETTINGS) { if (m.dn.a) set_ok++; else set_rej++; }
+        }
         else if (m.type > _IO_MAX) other++;
         else { MsgError(rcvid, ENOSYS); continue; }
         if (hang) held++;                 /* never reply: the sender stays blocked */
         else MsgReply(rcvid, EOK, NULL, 0);
     }
-    printf("ticks=%u replay_start=%u replay_end=%u replay_abort=%u health=%u other=%u held=%u\n",
-           ticks, rstart, rend, rabort, health, other, held);
+    printf("ticks=%u replay_start=%u replay_end=%u replay_abort=%u health=%u other=%u held=%u"
+           " hb=%u hb_max_gap_ms=%.1f dec_pulses=%u dec_max=%d dec_last=%d trig_pulses=%u"
+           " st_dec=%u st_max_level=%d st_lat_ms=%lld st_mode=%d st_fallback=%d st_ai=%d st_trig=%u"
+           " esc_acc=%u esc_rej_r1=%u esc_rej_r2=%u esc_rej_r3=%u esc_rej_r4=%u esc_rej_r5=%u fb_on=%u"
+           " settings_ok=%u settings_rej=%u\n",
+           ticks, rstart, rend, rabort, health, other, held, hb, (double)hb_gap / 1e6, decp, dec_max, dec_last,
+           trigp, st_dec, st_max, st_lat_ms, st_mode, st_fb, st_ai, st_trig, esc_acc, esc_rej[1], esc_rej[2],
+           esc_rej[3], esc_rej[4], esc_rej[5], fb_on, set_ok, set_rej);
+    return 0;
+}
+
+static int cmd_pulse(int argc, char **argv)
+{
+    if (argc < 5) return 2;
+    int coid = name_open(argv[2], 0);
+    if (coid == -1) { printf("FAIL name_open %s: %s\n", argv[2], strerror(errno)); return 1; }
+    int code = atoi(argv[3]), value = atoi(argv[4]);
+    if (MsgSendPulse(coid, -1, code, value) == -1) { printf("FAIL MsgSendPulse: %s\n", strerror(errno)); name_close(coid); return 1; }
+    printf("pulse sent name=%s code=%d value=%d\n", argv[2], code, value);
+    name_close(coid);
     return 0;
 }
 
@@ -397,6 +453,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[1], "read-intr")) rc = cmd_read_intr(argc, argv);
         else if (!strcmp(argv[1], "read-close")) rc = cmd_read_close(argc, argv);
         else if (!strcmp(argv[1], "listen")) rc = cmd_listen(argc, argv);
+        else if (!strcmp(argv[1], "pulse")) rc = cmd_pulse(argc, argv);
     }
     if (rc == 2 && argc < 3) fprintf(stderr, "usage: see the header of tools/qs_probe.c\n");
     return rc;

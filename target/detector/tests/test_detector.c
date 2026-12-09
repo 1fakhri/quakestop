@@ -326,6 +326,9 @@ static void apply_settings_keeps_old_on_error(void)
     CHECK_NEAR(d.cfg.mmi_stop, 5.0, 1e-6); CHECK_NEAR(d.pol.mmi_stop, 5.0, 1e-6); CHECK(d.cfg.rev == 8);
     CHECK_NEAR(d.st[0].sl.a_sta, 1.0 / (0.3 * 100.0), 1e-6);     /* retuned in place */
     CHECK(qs_det_pop(&d, &m) && m.n.kind == QS_DN_SETTINGS && m.n.a == 1 && m.n.b == 8);
+    qs_det_settings_rejected(&d, 9, "line 3: unknown key 'x'", 3);
+    CHECK(qs_det_pop(&d, &m) && m.n.kind == QS_DN_SETTINGS && m.n.a == 0 && m.n.b == 9 && strstr(m.n.text, "kept rev 8"));
+    CHECK(d.cfg.rev == 8);
 }
 
 /* Synthetic: escalations with no event at all are ignored. */
