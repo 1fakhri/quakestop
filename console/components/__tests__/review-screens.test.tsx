@@ -176,6 +176,19 @@ describe("Validation screen", () => {
     expect(screen.getByText(/c0ffee111111/)).toBeInTheDocument();
   });
 
+  it("scores only the events that ran: errors and timeouts are out of the denominators and named", async () => {
+    const errRun: ValidationRunView = {
+      ...doneRun,
+      id: "run-e",
+      results: [...doneRun.results, { event_id: "ls-3", expected: "stop", got: "error", warning_s: null, decide_to_cmd_us: null, detail: "replay refused (E_ARG)" }],
+      summary: { ...SUMMARY, total: doneRun.results.length + 1, errors: 1 },
+    };
+    withStore(live({ corpus: CORPUS, runs: [errRun] }), <ValidationScreen />, (p) => (p.startsWith("/api/sets/") ? SET : undefined));
+    expect(await screen.findByTestId("hero-correct")).toHaveTextContent("1/2");
+    expect(screen.getByText(/1 error: this event is not scored/)).toBeInTheDocument();
+    expect(screen.queryByText(/0 timeouts/)).toBeNull();
+  });
+
   it("never shows dev-fixture runs as QNX runs", async () => {
     withStore(live({ corpus: CORPUS, runs: [{ ...doneRun, dev_fixture: true }] }), <ValidationScreen />, (p) => (p.startsWith("/api/sets/") ? SET : undefined));
     expect(await screen.findByText("No validation run yet")).toBeInTheDocument();

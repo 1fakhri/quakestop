@@ -167,3 +167,18 @@ describe("asset policy display", () => {
     for (const g of POLICY_GROUPS) for (const r of g.rows) expect(v[r.key], r.key).toBeDefined();
   });
 });
+
+describe("timeline label placement", () => {
+  it("keeps the decision label and moves or drops the ones that would overlap it", async () => {
+    const { placeLabels, ticksOf } = await import("../review");
+    const marks = [
+      { key: "decision", at: 30, label: "Stop · t+1.88 s", tone: "critical" as const },
+      { key: "trig", at: 25, label: "3 triggers", tone: "warning" as const },
+      { key: "origin", at: 18, label: "origin", tone: "muted" as const },
+    ];
+    expect(placeLabels(marks, 800)).toEqual({ decision: "right", trig: "left", origin: "none" });
+    expect(placeLabels(marks, 2000)).toEqual({ decision: "right", trig: "right", origin: "right" });
+    expect(ticksOf(-7, 28, 220).length).toBeLessThanOrEqual(4);
+    expect(ticksOf(-7, 28, 800).length).toBeGreaterThan(5);
+  });
+});

@@ -96,3 +96,49 @@ export const ZERO_LABEL: Record<Zero, string> = {
   origin: "s after the origin",
   recording: "s into the recording",
 };
+
+/** Axis ticks: at most one per ~64 px of plot width (8 when the width is not known yet). */
+export function ticksOf(from: number, to: number, widthPx?: number): number[] {
+  const span = to - from;
+  const max = widthPx ? Math.max(2, Math.floor(widthPx / 64)) : 8;
+  const step = [1, 2, 5, 10, 20, 30, 60].find((s) => span / s <= max) ?? 120;
+  const out: number[] = [];
+  for (let t = Math.ceil(from / step) * step; t <= to; t += step) out.push(t);
+  return out;
+}
+
+export interface LaneMark {
+  key: string;
+  at: number; // percent of the plot width
+  label: string;
+  tone: "muted" | "warning" | "critical" | "serious";
+  testId?: string;
+}
+/**
+ * Places mark labels without overlap, in priority order (the first mark wins): each label goes right of its bar,
+ * else left, else it is left out (the bar stays and carries the label as its accessible name). Widths are
+ * estimated at 7 px a character, which is close for Geist at the body size.
+ */
+export function placeLabels(marks: LaneMark[], widthPx: number | undefined): Record<string, "right" | "left" | "none"> {
+  const out: Record<string, "right" | "left" | "none"> = {};
+  if (!widthPx) {
+    for (const m of marks) out[m.key] = m.at > 70 ? "left" : "right";
+    return out;
+  }
+  const taken: [number, number][] = [];
+  const free = (a: number, b: number) => a >= 0 && b <= widthPx && taken.every(([x, y]) => b + 4 <= x || a >= y + 4);
+  for (const m of marks) {
+    const px = (m.at / 100) * widthPx;
+    const w = m.label.length * 7 + 8;
+    const right: [number, number] = [px + 4, px + 4 + w];
+    const left: [number, number] = [px - 4 - w, px - 4];
+    const order = m.at > 70 ? [left, right] : [right, left];
+    const pick = order.find(([a, b]) => free(a, b));
+    if (!pick) out[m.key] = "none";
+    else {
+      taken.push(pick, [px - 2, px + 2]);
+      out[m.key] = pick === right ? "right" : "left";
+    }
+  }
+  return out;
+}

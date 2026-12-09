@@ -4,7 +4,6 @@
 // with their source: the settings command carries no policy keys, so there is no control that would do nothing.
 import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
-import { FlaskIcon } from "@phosphor-icons/react";
 import { useConsole, useConsoleStore } from "../ConsoleProvider";
 import { isDevFixture, phaseOf } from "@/lib/derive";
 import { shortHash } from "@/lib/settings";
@@ -16,7 +15,6 @@ import type { HelloAsset, SetEventView, SettingsInfo } from "@/lib/types";
 import { SettingsForm } from "../SettingsForm";
 import { EmptyTarget } from "../EmptyTarget";
 import { Panel, Skel } from "../ui";
-import { iconWeight } from "../Status";
 import { SET_ID } from "./ValidationScreen";
 
 const MODE_LABEL = { dense: "Dense · k-of-n station vote", sparse: "Sparse · on-site estimate" } as const;
@@ -64,12 +62,6 @@ export function SettingsScreen({ policy }: { policy: PolicyInfo }) {
       </div>
       {info && (
         <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-body text-ink-3 sm:ml-auto">
-          {dev && (
-            <span className="inline-flex h-6 items-center gap-1.5 rounded-full border border-hairline px-2.5 text-ink-2">
-              <FlaskIcon size={14} weight={iconWeight(14)} aria-hidden />
-              Dev fixture · not from QNX
-            </span>
-          )}
           <span>
             Active revision <span className="font-mono text-ink">{info.rev ?? "–"}</span>
           </span>

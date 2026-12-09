@@ -5,7 +5,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ShieldIcon } from "@phosphor-icons/react";
 import type { EventWaves, HelloStation, ProcessLine, StoredEvent, WaveStation } from "@/lib/types";
-import { ZERO_LABEL, finalLevel, timelineOf, tracesExtent } from "@/lib/review";
+import { ZERO_LABEL, finalLevel, placeLabels, ticksOf, timelineOf, tracesExtent, type LaneMark } from "@/lib/review";
 import { LEVEL_LABEL } from "@/lib/status";
 import { fmtRel } from "@/lib/format";
 import { ns } from "@/lib/ws";
@@ -26,14 +26,21 @@ const LABEL_W = 104;
 const STRIP_H = 56;
 const MAX_STRIPS = 3;
 
-function ticksOf(from: number, to: number): number[] {
-  const span = to - from;
-  const step = [1, 2, 5, 10, 20, 30, 60].find((s) => span / s <= 8) ?? 120;
-  const out: number[] = [];
-  for (let t = Math.ceil(from / step) * step; t <= to; t += step) out.push(t);
-  return out;
-}
 const fmtTick = (t: number) => (t === 0 ? "0" : `${t > 0 ? "+" : "−"}${Math.abs(t)} s`);
+
+function useWidth<T extends HTMLElement>(): [React.RefObject<T | null>, number | undefined] {
+  const ref = useRef<T>(null);
+  const [w, setW] = useState<number | undefined>();
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => setW(el.clientWidth || undefined));
+    ro.observe(el);
+    setW(el.clientWidth || undefined);
+    return () => ro.disconnect();
+  }, []);
+  return [ref, w];
+}
 
 /** Restarts the supervisor reported inside the window (the latest one per process, from this session's table). */
 function restartsIn(processes: ProcessLine[] | undefined, anchor: string | undefined, win: [number, number]) {
@@ -56,6 +63,8 @@ export function EventTimeline({ event, waves, wavesStatus, onRetryWaves, station
   const [from, to] = win;
   const x = (t: number) => ((t - from) / (to - from)) * 100;
   const inWin = (t: number | undefined): t is number => typeof t === "number" && t >= from && t <= to;
+  const [axisRef, plotW] = useWidth<HTMLDivElement>();
+  const narrow = plotW !== undefined && plotW < 420;
 
   const anchor = useMemo(() => {
     const ts = (event.picks ?? []).map((p) => ns(p.t)).filter((t): t is string => !!t);
@@ -177,12 +186,23 @@ export function EventTimeline({ event, waves, wavesStatus, onRetryWaves, station
         <div className="mt-3 flex flex-col divide-y divide-divider border-y border-divider">
           <Lane title="Detector">
             <div className="relative h-7">
-              {inWin(m.origin) && <Mark at={x(m.origin)} label="origin" tone="muted" />}
-              {m.picks.length > 0 && inWin(0) && <Mark at={x(0)} label={`${m.picks.length} ${m.picks.length === 1 ? "trigger" : "triggers"}`} tone="warning" />}
-              {m.decision && inWin(m.decision.rel) && (
-                <Mark testId="mark-decision" at={x(m.decision.rel)} tone="critical" label={`${LEVEL_LABEL[m.decision.level]} · ${fmtRel(m.decision.rel)}`} />
+              {(() => {
+                const marks: LaneMark[] = [];
+                if (m.decision && inWin(m.decision.rel))
+                  marks.push({ key: "decision", testId: "mark-decision", at: x(m.decision.rel), tone: "critical", label: `${LEVEL_LABEL[m.decision.level]} · ${fmtRel(m.decision.rel)}` });
+                if (m.picks.length > 0 && inWin(0)) marks.push({ key: "trig", at: x(0), tone: "warning", label: `${m.picks.length} ${m.picks.length === 1 ? "trigger" : "triggers"}` });
+                if (inWin(m.origin)) marks.push({ key: "origin", at: x(m.origin), tone: "muted", label: "origin" });
+                // without a decision the lane says so in words (right-aligned, clear of the trigger bar); bar labels go to the sentence
+                const side = m.decision ? placeLabels(marks, plotW) : Object.fromEntries(marks.map((mk) => [mk.key, "none" as const]));
+                return marks.map((mk) => <Mark key={mk.key} testId={mk.testId} at={mk.at} label={mk.label} tone={mk.tone} side={side[mk.key]} />);
+              })()}
+              {!m.decision && (
+                <span className="relative z-[1] flex h-full items-center justify-end">
+                  <span className="rounded-[3px] bg-panel/85 pl-1 text-body text-ink-3">
+                    {m.picks.length > 0 ? `${m.picks.length} ${m.picks.length === 1 ? "trigger" : "triggers"} at t+0, ` : ""}no level: the detector did not reach slow or stop.
+                  </span>
+                </span>
               )}
-              {!m.decision && <span className="absolute inset-y-0 left-0 flex items-center text-body text-ink-3">Triggers only: the detector did not reach a level.</span>}
             </div>
           </Lane>
 
@@ -212,7 +232,7 @@ export function EventTimeline({ event, waves, wavesStatus, onRetryWaves, station
           </Lane>
 
           <Lane title="Commands">
-            <div className="relative h-7">
+            <div className={`relative h-7 ${narrow && cmds.length > 0 ? "mb-5" : ""}`}>
               {cmds.length > 0 ? (
                 <>
                   {cmdTimes.length > 0 && (
@@ -228,7 +248,7 @@ export function EventTimeline({ event, waves, wavesStatus, onRetryWaves, station
                   {safeTimes.filter(inWin).map((t, i) => (
                     <div key={i} aria-hidden className="absolute top-1/2 h-3 w-[2px] -translate-y-1/2 rounded-full bg-good" style={{ left: `${x(t)}%` }} />
                   ))}
-                  <span className="absolute right-0 top-1/2 -translate-y-1/2 rounded-[3px] bg-panel/85 pl-1 text-body text-ink-2">
+                  <span className={narrow ? "absolute left-0 top-full whitespace-nowrap text-body text-ink-2" : "absolute right-0 top-1/2 -translate-y-1/2 rounded-[3px] bg-panel/85 pl-1 text-body text-ink-2"}>
                     <span className="font-mono text-ink">{m.commands.length}</span> {m.commands.length === 1 ? "command" : "commands"}
                     {unconfirmed === 0 && lastSafe !== undefined ? (
                       <> · all safe by <span className="font-mono text-ink">{fmtRel(lastSafe, 1)}</span></>
@@ -246,17 +266,19 @@ export function EventTimeline({ event, waves, wavesStatus, onRetryWaves, station
           {restarts.length > 0 && (
             <Lane title="Restarts">
               <div className="relative h-7">
-                {restarts.map((r) => (
-                  <Mark key={r.name} at={x(r.rel)} tone="serious" label={`${r.name} restarted`} />
-                ))}
+                {(() => {
+                  const marks: LaneMark[] = restarts.map((r) => ({ key: r.name, at: x(r.rel), tone: "serious", label: `${r.name} restarted` }));
+                  const side = placeLabels(marks, plotW);
+                  return marks.map((mk) => <Mark key={mk.key} at={mk.at} tone={mk.tone} label={mk.label} side={side[mk.key]} />);
+                })()}
               </div>
             </Lane>
           )}
         </div>
 
-        <div className="relative mt-1 h-4" style={{ marginLeft: LABEL_W + 12 }} aria-hidden>
-          {ticksOf(from, to).map((t) => (
-            <span key={t} className="absolute -translate-x-1/2 font-mono text-micro text-ink-3" style={{ left: `${x(t)}%` }}>
+        <div ref={axisRef} className="relative mt-1 h-4" style={{ marginLeft: LABEL_W + 12 }} aria-hidden>
+          {ticksOf(from, to, plotW).map((t) => (
+            <span key={t} className="absolute -translate-x-1/2 whitespace-nowrap font-mono text-micro text-ink-3" style={{ left: `${x(t)}%` }}>
               {fmtTick(t)}
             </span>
           ))}
@@ -282,15 +304,19 @@ function Lane({ title, children }: { title: string; children: React.ReactNode })
   );
 }
 
-function Mark({ at, label, tone, testId }: { at: number; label: string; tone: "muted" | "warning" | "critical" | "serious"; testId?: string }) {
+function Mark({ at, label, tone, testId, side }: LaneMark & { side?: "right" | "left" | "none" }) {
   const bar = { muted: "bg-ink-3", warning: "bg-warning", critical: "bg-critical", serious: "bg-serious" }[tone];
-  const right = at > 70;
+  const s = side ?? (at > 70 ? "left" : "right");
   return (
-    <div data-testid={testId} className="absolute inset-y-0 flex items-center" style={{ left: `${at}%` }}>
+    <div data-testid={testId} className="absolute inset-y-0 flex items-center" style={{ left: `${at}%` }} title={s === "none" ? label : undefined}>
       <span aria-hidden className={`absolute inset-y-1 w-[2px] -translate-x-1/2 rounded-full ${bar}`} />
-      <span className={`absolute whitespace-nowrap rounded-[3px] bg-panel/85 px-1 text-body ${tone === "critical" ? "font-medium text-ink" : "text-ink-2"} ${right ? "right-1.5" : "left-1.5"}`}>
-        {label}
-      </span>
+      {s === "none" ? (
+        <span className="sr-only">{label}</span>
+      ) : (
+        <span className={`absolute whitespace-nowrap rounded-[3px] bg-panel/85 px-1 text-body ${tone === "critical" ? "font-medium text-ink" : "text-ink-2"} ${s === "left" ? "right-1" : "left-1"}`}>
+          {label}
+        </span>
+      )}
     </div>
   );
 }

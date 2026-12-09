@@ -17,6 +17,8 @@ try {
     token,
     port,
     consolePort: Number(get("QS_CONSOLE_PORT", "4310")),
+    // dev/e2e only: a separate store (default console/.data/bridge.sqlite)
+    dbPath: process.env.QS_BRIDGE_DB || undefined,
   });
   console.error(`[bridge] listening on http://127.0.0.1:${bridge.port} (ws /ws)`);
   const bye = () => bridge.close().finally(() => process.exit(0));

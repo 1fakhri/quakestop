@@ -164,36 +164,38 @@ export function SettingsForm({ info, stations, blocked, onSave, onValidate, full
         </fieldset>
       </div>
 
-      <Outcome phase={phase} fullRun={fullRun} runState={runState} onRun={startRun} />
-
-      <div className="sticky bottom-14 z-[2] -mx-4 mt-6 flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-divider bg-panel px-4 pb-1 pt-3 md:bottom-0">
-        <p className="min-w-0 flex-1 text-body text-ink-2" aria-live="polite">
-          {blocked ? (
-            <span className="text-ink">{blocked}</span>
-          ) : attempted && nErr > 0 ? (
-            <span className="inline-flex items-center gap-1.5 text-ink">
-              <WarningIcon size={14} weight={iconWeight(14)} className="shrink-0 text-serious" aria-hidden />
-              {nErr === 1 ? "1 value needs fixing" : `${nErr} values need fixing`} before saving.
-            </span>
-          ) : dirty ? (
-            <>
-              <span className="font-mono text-ink">{changed.length}</span> {changed.length === 1 ? "change" : "changes"}: {changed.map((k) => FIELD_LABEL[k] ?? k).join(", ")}
-            </>
-          ) : (
-            "No changes. The form shows the settings active on the target."
-          )}
-        </p>
-        <div className="flex items-center gap-2">
-          {dirty && !busy && (
-            <Button variant="ghost" onClick={discard}>
-              <ArrowCounterClockwiseIcon size={14} weight={iconWeight(14)} aria-hidden />
-              Discard
+      {/* sticky: the outcome of a save stays in view next to the button that caused it */}
+      <div className="sticky bottom-14 z-[2] -mx-4 mt-6 border-t border-divider bg-panel px-4 pb-1 pt-3 md:bottom-0">
+        <Outcome phase={phase} fullRun={fullRun} runState={runState} onRun={startRun} />
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+          <p className="min-w-0 flex-1 text-body text-ink-2" aria-live="polite">
+            {blocked ? (
+              <span className="text-ink">{blocked}</span>
+            ) : attempted && nErr > 0 ? (
+              <span className="inline-flex items-center gap-1.5 text-ink">
+                <WarningIcon size={14} weight={iconWeight(14)} className="shrink-0 text-serious" aria-hidden />
+                {nErr === 1 ? "1 value needs fixing" : `${nErr} values need fixing`} before saving.
+              </span>
+            ) : dirty ? (
+              <>
+                <span className="font-mono text-ink">{changed.length}</span> {changed.length === 1 ? "change" : "changes"}: {changed.map((k) => FIELD_LABEL[k] ?? k).join(", ")}
+              </>
+            ) : (
+              "No changes. The form shows the settings active on the target."
+            )}
+          </p>
+          <div className="flex items-center gap-2">
+            {dirty && !busy && (
+              <Button variant="ghost" onClick={discard}>
+                <ArrowCounterClockwiseIcon size={14} weight={iconWeight(14)} aria-hidden />
+                Discard
+              </Button>
+            )}
+            <Button type="submit" variant="primary" disabled={!canSave}>
+              {busy ? <CircleNotchIcon size={14} weight={iconWeight(14)} aria-hidden /> : null}
+              Save and validate
             </Button>
-          )}
-          <Button type="submit" variant="primary" disabled={!canSave}>
-            {busy ? <CircleNotchIcon size={14} weight={iconWeight(14)} aria-hidden /> : null}
-            Save and validate
-          </Button>
+          </div>
         </div>
       </div>
     </form>
@@ -203,7 +205,7 @@ export function SettingsForm({ info, stations, blocked, onSave, onValidate, full
 function Outcome({ phase, fullRun, runState, onRun }: { phase: Phase; fullRun?: SettingsFormProps["fullRun"]; runState: { busy: boolean; error?: string }; onRun: () => void }) {
   if (phase.k === "sending" || phase.k === "pending") {
     return (
-      <div role="status" className="mt-6 flex items-start gap-2 rounded-panel border border-hairline bg-raised px-4 py-3 text-body">
+      <div role="status" className="mb-3 flex items-start gap-2 rounded-panel border border-hairline bg-raised px-4 py-3 text-body">
         <CircleNotchIcon size={16} weight={iconWeight(16)} className="mt-px shrink-0 text-ink-2" aria-hidden />
         <div className="min-w-0">
           <p className="text-ink">{phase.k === "sending" ? "Sending to statusd…" : "Sent. Waiting for the detector to apply the new revision."}</p>
@@ -216,7 +218,7 @@ function Outcome({ phase, fullRun, runState, onRun }: { phase: Phase; fullRun?: 
   }
   if (phase.k === "applied") {
     return (
-      <div data-testid="settings-applied" role="status" className="mt-6 rounded-panel border border-good/50 bg-good/16 px-4 py-3">
+      <div data-testid="settings-applied" role="status" className="mb-3 rounded-panel border border-good/50 bg-good/16 px-4 py-3">
         <p className="flex items-center gap-2 text-em font-medium text-ink">
           <StatusIcon kind="safe" size={16} />
           Applied · revision <span className="font-mono">{phase.rev ?? "–"}</span>
@@ -239,7 +241,7 @@ function Outcome({ phase, fullRun, runState, onRun }: { phase: Phase; fullRun?: 
   }
   if (phase.k === "rejected" || phase.k === "refused") {
     return (
-      <div role="alert" className="mt-6 flex items-start gap-2 rounded-panel border border-serious/50 bg-serious/16 px-4 py-3 text-body">
+      <div role="alert" className="mb-3 flex items-start gap-2 rounded-panel border border-serious/50 bg-serious/16 px-4 py-3 text-body">
         <WarningOctagonIcon size={16} weight={iconWeight(16)} className="mt-px shrink-0 text-serious" aria-hidden />
         <div className="min-w-0 text-ink">
           {phase.k === "rejected" ? (
@@ -342,7 +344,7 @@ function Toggle({ id, label, helper, checked, changed, activeText, onChange }: {
         >
           <span
             aria-hidden
-            className={`absolute top-1/2 h-3.5 w-3.5 -translate-y-1/2 rounded-full transition-transform duration-150 ${checked ? "translate-x-[18px] bg-page" : "translate-x-[2px] bg-ink-2"}`}
+            className={`absolute left-0 top-1/2 h-3.5 w-3.5 -translate-y-1/2 rounded-full transition-transform duration-150 ${checked ? "translate-x-[18px] bg-page" : "translate-x-[2px] bg-ink-2"}`}
           />
         </button>
         <span className="text-micro text-ink-3">

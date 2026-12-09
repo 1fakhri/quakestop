@@ -75,7 +75,9 @@ export function EventsScreen() {
                           warning <span className="font-mono text-ink">{fmtS(e.budget.warning_s, 1)}</span>
                         </span>
                       )}
-                      <span className="w-20 text-right font-mono text-ink">{b?.decide_to_cmd_us != null ? fmtUs(b.decide_to_cmd_us) : "–"}</span>
+                      <span className="text-right">
+                        decision <span aria-hidden>→</span> command <span className="inline-block w-16 font-mono text-ink">{b?.decide_to_cmd_us != null ? fmtUs(b.decide_to_cmd_us) : "–"}</span>
+                      </span>
                     </div>
                     <LevelPill ev={e} />
                     <CaretRightIcon size={14} weight={iconWeight(14)} className="shrink-0 text-ink-3" aria-hidden />

@@ -7,8 +7,10 @@ import { StatusIcon } from "./Status";
 
 export function ValidationSummary({ run, dev = false }: { run: ValidationRunView; dev?: boolean }) {
   const s = run.summary;
-  const stopN = run.results.filter((r) => r.expected === "stop").length;
-  const noStopN = run.results.filter((r) => r.expected === "no_stop").length;
+  // denominators count scored events only: a timeout or error says nothing about the detector
+  const scored = run.results.filter((r) => r.got === "stop" || r.got === "no_stop");
+  const stopN = scored.filter((r) => r.expected === "stop").length;
+  const noStopN = scored.filter((r) => r.expected === "no_stop").length;
   const off = s.timeouts + s.errors;
   const tiles = [
     {
@@ -53,7 +55,13 @@ export function ValidationSummary({ run, dev = false }: { run: ValidationRunView
         <p className="mt-2 flex items-center gap-1.5 text-body text-ink">
           <StatusIcon kind="fault" size={14} />
           <span>
-            <span className="font-mono">{s.timeouts}</span> {s.timeouts === 1 ? "timeout" : "timeouts"} and <span className="font-mono">{s.errors}</span> {s.errors === 1 ? "error" : "errors"}: these events are not scored. Their rows say why.
+            {[
+              s.timeouts > 0 && `${s.timeouts} ${s.timeouts === 1 ? "timeout" : "timeouts"}`,
+              s.errors > 0 && `${s.errors} ${s.errors === 1 ? "error" : "errors"}`,
+            ]
+              .filter(Boolean)
+              .join(" and ")}
+            : {off === 1 ? "this event is not scored. Its row says why." : "these events are not scored. Their rows say why."}
           </span>
         </p>
       )}
