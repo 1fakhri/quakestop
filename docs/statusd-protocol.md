@@ -61,7 +61,21 @@ Added for the operator console (Task 10). All optional: a client that ignores th
 | elevator | `in_service` | `parking` (to nearest floor) | `parked` (doors open) |
 | escalator | `running` | `stopping` | `stopped` |
 | doors | `normal` | `holding` | `held` |
+| any | `protection_degraded` (watchdog: no detector heartbeat for 200 ms) | | |
+
 Any asset may report `fault`. Unknown strings show as a fault with their raw text.
+- `protection_degraded` (added in Task 5) is a valid state for every kind. It means the asset's watchdog tripped: no detector heartbeat for 200 ms. A train in this state brakes to 25 km/h at the service rate and never accelerates. An asset that is already in, or heading to, its safe state keeps reporting that state, and the watchdog shows only in the binary status (`wd`). The console must label `protection_degraded` as its own state, not as an unknown/fault string (needs a `console/lib/status.ts` entry, Task 10 follow-up).
+- `fault`: the controller itself failed. Its own physics step was later than `fault.tick_gap_ms`, or its receive loop kept failing. It takes the fail-safe action (the safe state) and reports `fault` until reset.
+- Safe states are held until the asset receives `QS_PC_RESET` (qs_proto.h). statusd sends it to every asset at the start of each `replay` and on the operator's "reset line". The client command for that is Task 6's to add to the allow-list. A reset does not override an event still in progress: the next detector heartbeat at level 1/2 latches it again. Levels are raise-only per asset, so a later lower level never releases anything.
+- statusd builds these lines from `QS_ST_ASSET` (`qs_status_t.u.asset`, qs_proto.h):
+  - `state` = `qs_asset_state_name(kind, state)`.
+  - `speed_kmh` for trains and escalators.
+  - `floor` for elevators.
+  - `pos_km` and `dir` for trains.
+  - `t_cmd` = `t_cmd_ns` and `t_safe` = `t_safe_ns` (wall ns strings).
+  - `decide_to_cmd_us` = (`t_cmd_ns` − `decision.t_decision`) / 1000. `t_cmd_ns` is the asset's receipt time on CLOCK_REALTIME, the detector's clock.
+  - `cmd_src` says whether that level came from the decision pulse or a heartbeat. A restarted asset adopts the level from a heartbeat; leave those out of the budget.
+- Assets send a status on every state change and every 100 ms. `hello.line` and `hello.assets[]` come from `/data/quakestop/line.conf` (docs/line-conf.md).
 
 ### Bridge additions
 - WS kind `wave`: `{kind:"wave", waves:[{station, t0, rate_hz, z, ratio}]}`, wave lines batched per 100 ms (malformed lines dropped, at most 600 buffered). Wave lines are never passed through as kind `line`.

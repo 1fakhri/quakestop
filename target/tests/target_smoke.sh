@@ -10,7 +10,9 @@
 #   QS_NOSTOP_EVENT  section 2 no-stop fixture     (default hero-napa-72282711)
 #   QS_TELE_EVENT    section 2 teleseism fixture   (default tele-usc000nzvd; deploy it explicitly:
 #                    scripts/deploy-target.sh hero-ridgecrest-38457511 hero-napa-72282711 tele-usc000nzvd)
-# Sections 1 and 2 attach qs/statusd (and section 1 qs/detector, section 2 qs/forecaster and
+#   QS_LINE          section 3 line.conf            (default $QS/line.conf, deployed from target/conf)
+#   QS_KILL_ASSET    section 3 asset killed + restarted mid-event (default: the last train in line.conf)
+# Sections 1, 2 and 3 attach qs/statusd (and section 1 qs/detector, section 2 qs/forecaster and
 # qs/asset/probe) themselves as listeners, so run them with the QuakeStop processes stopped.
 # Exit status: number of failed checks (0 = all passed). Background processes are killed on
 # every exit path (trap).
@@ -429,11 +431,171 @@ case_F() {
     else bad "F: heartbeat gap $g ms across the station_rm restart"; fi
 }
 
-SECTIONS=${*:-1 2}
+# --------------------------------------------------------------------------------------------
+# Section 3: asset controllers (Task 5). One asset_ctl per asset= entry of line.conf (FIFO 55),
+# the detector (-a every asset) on the stop fixture's stations, a qs/statusd listener (qs_probe)
+# that prints one block of per-asset summaries per phase (SIGUSR1 marks):
+#   1 quiet: heartbeats flow, every asset in its normal state, no watchdog trip, status at 10 Hz
+#   2 detector frozen (SIGSTOP, a wedged detector: no heartbeats) 25 s: every asset trips its
+#     watchdog within 250 ms of the last heartbeat -> protection_degraded; trains brake to 25 km/h
+#     (never accelerating) and hold it
+#   3 detector resumed (SIGCONT): the watchdogs recover, every asset back to its normal state
+#   4 stop fixture replayed: decision level 2 -> every asset records t_cmd - t_decision (d2c_us)
+#     and reaches its safe state; one asset (QS_KILL_ASSET) is SIGKILLed 2 s after the decision
+#     and restarted: it comes up normal, adopts level 2 from the next heartbeat and still reaches
+#     its safe state
+#   5 after the detector closes the event: QS_PC_RESET (root) returns every asset to normal; a
+#     QS_PC_DECISION 2 and a QS_PC_RESET sent as the writer uid are dropped by the sender check
+# --------------------------------------------------------------------------------------------
+avar() { echo "$1" | sed 's/[^A-Za-z0-9_]/_/g'; }                 # asset id -> shell variable suffix
+blk() { sed -n "/^mark n=$1\$/,/^end n=$1\$/p" "$S3STAT"; }      # blk <n>: that block of the listener
+af() { # af <block> <asset> <field>
+    blk "$1" | grep "^asset id=$2 " | head -1 | sed -n "s/.* $3=\([^ ]*\).*/\1/p"
+}
+s3_mark() { kill -USR1 "$S3L" 2>/dev/null; sleep 1; }
+is_normal() { case $1 in running|in_service|normal) return 0 ;; esac; return 1; }
+is_safe() { case $1 in stopped|parked|held) return 0 ;; esac; return 1; }
+start_asset() { # start_asset <id> <log>
+    "$BIN/asset_ctl" --id "$1" --line "$LINE" -v >"$2" 2>&1 &
+    eval "APID_$(avar "$1")=$!"; bg $!
+}
+
+section3() {
+    WUID=${QS_WRITER_UID:-1001}
+    EV=${QS_STOP_EVENT:-hero-ridgecrest-38457511}
+    LINE=${QS_LINE:-$QS/line.conf}
+    echo "== section 3: asset controllers (line $LINE, stop fixture $EV) =="
+    [ -x "$BIN/asset_ctl" ] || { bad "$BIN/asset_ctl missing"; return; }
+    [ -f "$LINE" ] || { bad "$LINE missing (deploy-target.sh copies target/conf/line.conf)"; return; }
+    [ -d "$CORPUS/$EV" ] || { bad "corpus event $CORPUS/$EV missing"; return; }
+    ASSETS=$(sed -n 's/^asset=\([^,]*\),.*/\1/p' "$LINE")
+    TRAINS=$(sed -n 's/^asset=\([^,]*\),train.*/\1/p' "$LINE")
+    [ -n "$ASSETS" ] && [ -n "$TRAINS" ] || { bad "no assets / trains in $LINE"; return; }
+    T1=""; last=""
+    for t in $TRAINS; do [ -n "$T1" ] || T1=$t; last=$t; done
+    VICTIM=${QS_KILL_ASSET:-$last}
+    ALIST=$(echo $ASSETS | tr ' ' ',')
+    CONF=$TMP/settings.conf
+    write_conf "$CONF"
+    STS=$(event_stations "$CORPUS/$EV") || { bad "cannot read $CORPUS/$EV"; return; }
+    S3STAT=$TMP/s3.stat
+    echo "  assets: $ASSETS (trains: $TRAINS; killed mid-event: $VICTIM)"
+
+    "$BIN/station_rm" -u "$WUID" $STS >"$TMP/s3.rm" 2>&1 & rm_pid=$!; bg $rm_pid
+    for id in $STS; do wait_dev "/dev/qs/station/$id" || { bad "station_rm did not attach $id"; return; }; done
+    "$BIN/qs_probe" listen qs/statusd 600 >"$S3STAT" 2>&1 & S3L=$!; bg $S3L
+    sleep 1
+    for a in $ASSETS; do start_asset "$a" "$TMP/s3.$a.log"; done
+    sleep 1
+    for a in $ASSETS; do
+        eval "p=\$APID_$(avar "$a")"
+        if kill -0 "$p" 2>/dev/null && grep -q "asset: start id=$a .*prio=55 sched=FIFO" "$TMP/s3.$a.log"; then
+            ok "asset_ctl $a up at SCHED_FIFO 55 ($(sed -n 's/.*\(kind=[a-z]*\).*\(state=[a-z_]*\)$/\1 \2/p' "$TMP/s3.$a.log" | head -1))"
+        else bad "asset_ctl $a not up / not FIFO 55"; sed 's/^/       /' "$TMP/s3.$a.log"; fi
+    done
+    "$BIN/detector" -c "$CONF" -a "$ALIST" $STS >"$TMP/s3.det" 2>&1 & DET=$!; bg $DET
+    sleep 4
+
+    # ---- 1: quiet
+    s3_mark
+    for a in $ASSETS; do
+        st=$(af 1 "$a" state); n=$(af 1 "$a" n); wt=$(af 1 "$a" wd_trips)
+        # the first ~1 s (before the detector's link thread opened the asset) may trip and recover
+        if is_normal "$st" && [ "$(af 1 "$a" wd)" = 0 ] && [ "${n:-0}" -ge 20 ]; then
+            ok "1: $a $st, wd=0, $n statuses in ~5 s (startup wd_trips=$wt)"
+        else bad "1: $a state=$st wd=$(af 1 "$a" wd) n=$n"; fi
+    done
+
+    # ---- 2: detector frozen
+    kill -STOP $DET
+    sleep 25
+    s3_mark
+    for a in $ASSETS; do
+        st=$(af 2 "$a" state); age=$(af 2 "$a" wd_age_ms)
+        if [ "$st" = protection_degraded ] && [ "$(af 2 "$a" wd_trips)" -ge 1 ] 2>/dev/null && [ "${age:--1}" -ge 200 ] && [ "$age" -le 250 ]; then
+            ok "2: $a protection_degraded, watchdog tripped ${age} ms after the last heartbeat (<= 250)"
+        else bad "2: $a state=$st wd_trips=$(af 2 "$a" wd_trips) wd_age_ms=$age (want protection_degraded within 250 ms)"; fi
+    done
+    for t in $TRAINS; do
+        v=$(af 2 "$t" speed10)
+        if [ "${v:-0}" -ge 245 ] && [ "$v" -le 255 ] && [ "$(af 2 "$t" wd_accel)" = 0 ]; then ok "2: train $t at restricted speed $v/10 km/h, never accelerated while degraded"
+        else bad "2: train $t speed10=$v wd_accel=$(af 2 "$t" wd_accel) (want 250 +/- 5, 0)"; fi
+    done
+
+    # ---- 3: detector resumed
+    kill -CONT $DET
+    sleep 3
+    s3_mark
+    for a in $ASSETS; do
+        st=$(af 3 "$a" state)
+        if is_normal "$st" && [ "$(af 3 "$a" wd)" = 0 ]; then ok "3: $a recovered ($(af 3 "$a" states))"
+        else bad "3: $a state=$st wd=$(af 3 "$a" wd) states=$(af 3 "$a" states)"; fi
+    done
+
+    # ---- 4: stop fixture; one asset killed and restarted mid-event
+    "$BIN/replayer" -e "$EV" -c "$CORPUS" --duration 60 --uid "$WUID" >"$TMP/s3.replay" 2>&1 & rp=$!; bg $rp
+    n=0
+    while ! grep -q 'detector: decision .*level=2' "$TMP/s3.det" && [ $n -lt 60 ]; do sleep 1; n=$((n + 1)); done
+    if grep -q 'detector: decision .*level=2' "$TMP/s3.det"; then ok "4: detector decided level 2 ($(grep 'detector: decision .*level=2' "$TMP/s3.det" | head -1 | sed 's/.*\(decision_to_cmd_us=[0-9]*\).*/\1/'))"
+    else bad "4: no level-2 decision"; fi
+    sleep 2
+    eval "vp=\$APID_$(avar "$VICTIM")"
+    kill -KILL "$vp" 2>/dev/null; wait "$vp" 2>/dev/null
+    start_asset "$VICTIM" "$TMP/s3.$VICTIM.2.log"
+    wait $rp || bad "4: replayer failed"
+    n=0                                        # a train restarted at line speed needs 22.2 s to stop
+    while ! grep -Eq "asset: state .*state=(stopped|parked|held) " "$TMP/s3.$VICTIM.2.log" && [ $n -lt 40 ]; do sleep 1; n=$((n + 1)); done
+    sleep 1
+    s3_mark
+    for a in $ASSETS; do
+        st=$(af 4 "$a" state); d2c=$(af 4 "$a" d2c_us); sn=$(af 4 "$a" safe_n)
+        if [ "${d2c:--1}" -ge 0 ] && [ "$d2c" -lt 50000 ]; then ok "4: $a t_cmd - t_decision = $d2c us"
+        else bad "4: $a d2c_us=$d2c (want recorded, >= 0 and < 50 ms)"; fi
+        if is_safe "$st" && [ "${sn:-0}" -ge 1 ]; then ok "4: $a reached its safe state $st (t_safe - t_cmd $(af 4 "$a" safe_ms) ms; $(af 4 "$a" states))"
+        else bad "4: $a state=$st safe_n=$sn states=$(af 4 "$a" states)"; fi
+    done
+    V2=$TMP/s3.$VICTIM.2.log
+    if grep -q "asset: start id=$VICTIM " "$V2" && grep -q "cmd_src=heartbeat" "$V2" && grep -Eq "state=(stopped|parked|held) " "$V2"; then
+        ok "4: $VICTIM restarted mid-event came up normal, adopted level 2 from the heartbeat and reached its safe state"
+    else bad "4: restarted $VICTIM"; sed 's/^/       /' "$V2"; fi
+
+    # ---- 5: reset after the event closed; non-root pulses dropped
+    n=0
+    while ! grep -q 'kind=event_end' "$TMP/s3.det" && [ $n -lt 60 ]; do sleep 1; n=$((n + 1)); done
+    grep -q 'kind=event_end' "$TMP/s3.det" && ok "5: detector closed the event" || bad "5: event never closed"
+    sleep 1
+    "$BIN/qs_probe" pulse "qs/asset/$T1" 8 0 "$WUID" >"$TMP/s3.uid" 2>&1        # RESET as non-root: dropped
+    sleep 1
+    eval "t1p=\$APID_$(avar "$T1")"
+    if grep -q "pulse_dropped id=$T1 code=8 .*euid=$WUID" "$TMP/s3.$T1.log" && is_safe "$(grep 'asset: state' "$TMP/s3.$T1.log" | tail -1 | sed -n 's/.* state=\([a-z_]*\) .*/\1/p')"; then
+        ok "5: QS_PC_RESET from uid $WUID dropped by the sender check ($T1 still safe)"
+    else bad "5: non-root reset not dropped"; sed 's/^/       /' "$TMP/s3.uid"; fi
+    for a in $ASSETS; do "$BIN/qs_probe" pulse "qs/asset/$a" 8 0 >/dev/null 2>&1; done
+    "$BIN/qs_probe" pulse "qs/asset/$T1" 2 2 "$WUID" >>"$TMP/s3.uid" 2>&1        # DECISION 2 as non-root: dropped
+    sleep 2
+    s3_mark
+    for a in $ASSETS; do
+        st=$(af 5 "$a" state)
+        if is_normal "$st" && [ "$(af 5 "$a" level)" = 0 ]; then ok "5: $a reset to $st (level 0)"
+        else bad "5: $a state=$st level=$(af 5 "$a" level) after QS_PC_RESET"; fi
+    done
+    grep -q "pulse_dropped id=$T1 code=2 .*euid=$WUID" "$TMP/s3.$T1.log" && is_normal "$(af 5 "$T1" state)" \
+        && ok "5: QS_PC_DECISION 2 from uid $WUID dropped ($T1 kept running)" || bad "5: non-root DECISION not dropped"
+
+    for a in $ASSETS; do eval "p=\$APID_$(avar "$a")"; kill -TERM "$p" 2>/dev/null; wait "$p" 2>/dev/null; done
+    kill -TERM $DET 2>/dev/null; wait $DET
+    kill $S3L 2>/dev/null; wait $S3L 2>/dev/null
+    kill $rm_pid 2>/dev/null; wait $rm_pid 2>/dev/null
+    for a in $ASSETS; do grep -h 'asset: exit' "$TMP/s3.$a.log" "$TMP/s3.$a.2.log" 2>/dev/null | sed 's/^/       /'; done
+    grep -E 'detector: (decision|heartbeat|exit)' "$TMP/s3.det" | sed 's/^/       /'
+}
+
+SECTIONS=${*:-1 2 3}
 for s in $SECTIONS; do
     case $s in
         1) section1 ;;
         2) section2 ;;
+        3) section3 ;;
         *) echo "unknown section $s" ; FAIL=$((FAIL + 1)) ;;
     esac
 done

@@ -4,6 +4,7 @@
 #   /data/quakestop/corpus/<id>/  the .qsr files of each chosen event
 #   /data/quakestop/model/        model/out/forecaster.onnx + model/forecaster.meta.json (if built)
 #   /data/quakestop/tests/        target/tests/target_smoke.sh
+#   /data/quakestop/line.conf, policy.conf   target/conf/ (the demo line and the asset policy)
 # Usage: scripts/deploy-target.sh [event_id ...]   (default: $QS_DEPLOY_EVENTS)
 # Events are looked up in corpus/out/<id>/ then corpus/out/hero/<id>/.
 # Transport: scp/ssh over the QEMU forward 127.0.0.1:2222 through the WSL ssh alias `qnx`
@@ -75,5 +76,7 @@ if [ ${#MODEL[@]} -gt 0 ]; then
 fi
 # shellcheck disable=SC2086
 scp -q $SCP_OPTS "$HERE/target/tests/target_smoke.sh" "$HOST:$DEST/tests/"
+# shellcheck disable=SC2086
+scp -q $SCP_OPTS "$HERE/target/conf/line.conf" "$HERE/target/conf/policy.conf" "$HOST:$DEST/"
 ssh "$HOST" "chmod 755 $DEST/bin/* $DEST/tests/*.sh"
 echo "done. On the target: sh $DEST/tests/target_smoke.sh"
