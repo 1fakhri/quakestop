@@ -1,0 +1,908 @@
+/* Host tests for the supervisor core (supervisor/sup_core.c): procs.conf, argv expansion, the backoff
+ * schedule and restart_storm, the process state machine, shutdown order, replay orchestration, the
+ * drills end to end with fake ops and synthetic statuses, and the drill pass/fail evaluation.
+ *   test_sup [path/to/conf/procs.conf]   (the shipped file is parsed when given) */
+#define _POSIX_C_SOURCE 200809L
+#include <errno.h>
+#include <signal.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "tharness.h"
+#include "qs_proto.h"
+#include "qs_devctl.h"
+#include "sup_core.h"
+
+#define MS(x) ((uint64_t)(x) * 1000000ull)
+#define S(x)  ((uint64_t)(x) * 1000000000ull)
+#define W0    1765400000000000000ull       /* wall = W0 + mono */
+
+/* ------------------------------------------------------------------ fake system */
+typedef struct {
+    int next_pid;
+    int n_spawn;
+    struct { char name[32]; int pid; char argv[1024]; } sp[512];
+    int n_kill;
+    struct { int pid, sig; } kl[256];
+    int n_inj;
+    struct { char st[QS_SUP_ST_MAX]; unsigned mode; } inj[32];
+    int n_reset;
+    int n_ps;
+    qs_process_status_t ps[1024];
+    int n_ds;
+    qs_drill_status_t ds[32];
+    int n_log;
+    char log[512][200];
+    int devs_ready;
+    char enoent_path[QS_SUP_PATH_MAX];   /* spawn of this path fails ENOENT */
+    int term_ignored_pid;                /* this pid ignores SIGTERM */
+    int auto_die;                        /* SIGTERM / SIGKILL -> the pid dies at the next step() */
+    int n_pend;
+    struct { int pid, sig; } pend[64];
+} fake_t;
+
+static fake_t F;
+static qs_sup_t SUP;
+static uint64_t NOW;
+
+static int f_spawn(void *ctx, const qs_sup_proc_cfg_t *cfg, char *const argv[])
+{
+    (void)ctx;
+    if (F.enoent_path[0] && !strcmp(cfg->path, F.enoent_path)) return -ENOENT;
+    int pid = F.next_pid++;
+    if (F.n_spawn < 512) {
+        snprintf(F.sp[F.n_spawn].name, sizeof F.sp[0].name, "%s", cfg->name);
+        F.sp[F.n_spawn].pid = pid;
+        char *o = F.sp[F.n_spawn].argv;
+        o[0] = 0;
+        for (int i = 0; argv[i]; i++) {
+            size_t l = strlen(o);
+            snprintf(o + l, 1024 - l, "%s%s", i ? " " : "", argv[i]);
+        }
+        F.n_spawn++;
+    }
+    return pid;
+}
+static int f_kill(void *ctx, int pid, int sig)
+{
+    (void)ctx;
+    if (F.n_kill < 256) { F.kl[F.n_kill].pid = pid; F.kl[F.n_kill].sig = sig; F.n_kill++; }
+    if (F.auto_die && !(sig == SIGTERM && pid == F.term_ignored_pid) && F.n_pend < 64) {
+        F.pend[F.n_pend].pid = pid; F.pend[F.n_pend].sig = sig; F.n_pend++;
+    }
+    return 0;
+}
+static int f_event_stations(void *ctx, const char *corpus, const char *event, char st[][QS_SUP_ST_MAX], int max,
+                            const char **why)
+{
+    (void)ctx; (void)corpus;
+    if (!strcmp(event, "missing-event")) { *why = "no such corpus event"; return -1; }
+    const char *rc[] = { "CI.LRL", "CI.SRT", "CI.WBM" }, *np[] = { "BK.BRK", "BK.CMC", "NC.CYB" };
+    const char **l = strstr(event, "napa") ? np : rc;
+    int n = max < 3 ? max : 3;
+    for (int i = 0; i < n; i++) snprintf(st[i], QS_SUP_ST_MAX, "%s", l[i]);
+    return n;
+}
+static int f_devs_ready(void *ctx, const char (*st)[QS_SUP_ST_MAX], int n) { (void)ctx; (void)st; (void)n; return F.devs_ready; }
+static int f_inject(void *ctx, const char *station, unsigned mode)
+{
+    (void)ctx;
+    if (F.n_inj < 32) { snprintf(F.inj[F.n_inj].st, QS_SUP_ST_MAX, "%s", station); F.inj[F.n_inj].mode = mode; F.n_inj++; }
+    return 0;
+}
+static int f_reset(void *ctx, const char (*ids)[QS_SUP_NAME_MAX], int n) { (void)ctx; (void)ids; F.n_reset++; return n; }
+static void f_ps(void *ctx, const qs_process_status_t *m) { (void)ctx; if (F.n_ps < 1024) F.ps[F.n_ps++] = *m; }
+static void f_ds(void *ctx, const qs_drill_status_t *m) { (void)ctx; if (F.n_ds < 32) F.ds[F.n_ds++] = *m; }
+static void f_log(void *ctx, const char *line)
+{
+    (void)ctx;
+    if (F.n_log < 512) snprintf(F.log[F.n_log++], sizeof F.log[0], "%s", line);
+}
+static const qs_sup_ops_t OPS = { f_spawn, f_kill, f_event_stations, f_devs_ready, f_inject, f_reset, f_ps, f_ds, f_log };
+
+static void fake_reset(void) { memset(&F, 0, sizeof F); F.next_pid = 1000; F.devs_ready = 1; F.auto_die = 1; }
+
+static int logged(const char *needle)
+{
+    for (int i = 0; i < F.n_log; i++) if (strstr(F.log[i], needle)) return 1;
+    return 0;
+}
+static int idx_of(const char *name)
+{
+    for (int i = 0; i < SUP.cfg.n; i++) if (!strcmp(SUP.cfg.p[i].name, name)) return i;
+    return -1;
+}
+static int pid_of(const char *name) { int i = idx_of(name); return i < 0 ? -1 : SUP.ps[i].pid; }
+static int alive(const char *name) { int i = idx_of(name); return i >= 0 && SUP.ps[i].alive; }
+static int last_spawn(const char *name)    /* index into F.sp of the latest spawn of name, -1 */
+{
+    for (int i = F.n_spawn - 1; i >= 0; i--) if (!strcmp(F.sp[i].name, name)) return i;
+    return -1;
+}
+static int spawns_of(const char *name)
+{
+    int n = 0;
+    for (int i = 0; i < F.n_spawn; i++) if (!strcmp(F.sp[i].name, name)) n++;
+    return n;
+}
+static int killed_with(int pid, int sig)
+{
+    for (int i = 0; i < F.n_kill; i++) if (F.kl[i].pid == pid && F.kl[i].sig == sig) return 1;
+    return 0;
+}
+static void deliver(void)
+{
+    int n = F.n_pend;
+    F.n_pend = 0;
+    for (int i = 0; i < n; i++) qs_sup_on_death(&SUP, F.pend[i].pid, 1, F.pend[i].sig, NOW, W0 + NOW);
+}
+static void step(uint64_t ns)   /* advance time in 50 ms ticks, delivering deaths first */
+{
+    uint64_t end = NOW + ns;
+    while (NOW < end) {
+        NOW += QS_SUP_TICK_NS;
+        deliver();
+        qs_sup_tick(&SUP, NOW, W0 + NOW);
+    }
+}
+static void die(const char *name, int signaled, int code) { qs_sup_on_death(&SUP, pid_of(name), signaled, code, NOW, W0 + NOW); }
+static const qs_process_status_t *last_ps(const char *name)
+{
+    for (int i = F.n_ps - 1; i >= 0; i--) if (!strncmp(F.ps[i].name, name, sizeof F.ps[i].name)) return &F.ps[i];
+    return NULL;
+}
+
+/* ------------------------------------------------------------------ configurations */
+static const char *CONF_FULL =
+    "# test table\n"
+    "corpus=/data/quakestop/corpus\n"
+    "boot_event=hero-ridgecrest-38457511\n"
+    "drill_event=hero-ridgecrest-38457511\n"
+    "drill_asset=T2\n"
+    "drill_duration_s=70\n"
+    "\n"
+    "proc name=statusd role=statusd path=/q/bin/statusd policy=fifo prio=30 args=-p 30 -u 1002 -r 1001 -C {corpus}\n"
+    "proc name=asset-T1 role=asset asset=T1 path=/q/bin/asset_ctl prio=55 args=--id {asset} -p 55 -u 1002\n"
+    "proc name=asset-T2 role=asset asset=T2 path=/q/bin/asset_ctl prio=55 args=--id {asset} -p 55 -u 1002\n"
+    "proc name=asset-E-CEN role=asset asset=E-CEN path=/q/bin/asset_ctl prio=55 args=--id {asset} -u 1002\n"
+    "proc name=forecaster role=forecaster path=/q/bin/forecaster prio=20 optional=1\n"
+    "proc name=station_rm role=station_rm path=/q/bin/station_rm prio=50 args=-u 1001 -p 50 {stations}\n"
+    "proc name=detector role=detector path=/q/bin/detector prio=60 args=-c /q/run/settings.conf -a T1,T2,E-CEN -p 60 -u 1002 {stations}\n"
+    "proc name=replayer role=replayer path=/q/bin/replayer prio=50 restart=never args=-e {event} -c {corpus} --uid 1001 {limit}\n"
+    "proc name=qs_hog role=hog path=/q/bin/qs_hog prio=15 restart=never args=-t 4 -p 15 -s 20\n";
+
+static void start_full(const char *text)
+{
+    fake_reset();
+    NOW = S(100);
+    static qs_sup_conf_t c;
+    char err[160];
+    int rc = qs_sup_conf_parse(text, &c, err, sizeof err);
+    if (rc != 0) printf("  conf: %s\n", err);
+    CHECK(rc == 0);
+    qs_sup_init(&SUP, &c, &OPS, NULL, NOW, W0 + NOW);
+    qs_sup_boot(&SUP, NOW, W0 + NOW);
+}
+
+/* ------------------------------------------------------------------ tests */
+static void conf_parse_and_errors(void)
+{
+    static qs_sup_conf_t c;
+    char err[160];
+    CHECK(qs_sup_conf_parse(CONF_FULL, &c, err, sizeof err) == 0);
+    CHECK(c.n == 9);
+    CHECK(!strcmp(c.corpus, "/data/quakestop/corpus") && !strcmp(c.drill_asset, "T2") && c.drill_duration_s == 70);
+    CHECK(!strcmp(c.boot_event, "hero-ridgecrest-38457511") && !strcmp(c.drill_event, "hero-ridgecrest-38457511"));
+    CHECK(c.p[0].role == QS_ROLE_STATUSD && c.p[0].policy == QS_POL_FIFO && c.p[0].prio == 30 && c.p[0].restart == 1);
+    CHECK(!strcmp(c.p[0].args, "-p 30 -u 1002 -r 1001 -C {corpus}"));
+    CHECK(c.p[1].role == QS_ROLE_ASSET && !strcmp(c.p[1].asset, "T1") && c.p[1].uid == 0);
+    CHECK(c.p[4].optional == 1 && c.p[4].args[0] == 0);
+    CHECK(c.p[7].role == QS_ROLE_REPLAYER && c.p[7].restart == 0);
+    CHECK(qs_sup_conf_find_role(&c, QS_ROLE_DETECTOR) == 6 && qs_sup_conf_find_role(&c, QS_ROLE_HOG) == 8);
+    /* defaults */
+    CHECK(qs_sup_conf_parse("proc name=a role=other path=/bin/a prio=10\n", &c, err, sizeof err) == 0);
+    CHECK(c.n == 1 && !strcmp(c.drill_event, "hero-ridgecrest-38457511") && !strcmp(c.boot_event, c.drill_event));
+    CHECK(c.drill_duration_s == QS_DRILL_DURATION_S && c.p[0].restart == 1 && c.p[0].policy == QS_POL_FIFO);
+    CHECK(qs_sup_conf_parse("boot_event=none\nproc name=a role=other path=/bin/a prio=10 policy=rr uid=1003\n", &c, err, sizeof err) == 0);
+    CHECK(c.boot_event[0] == 0 && c.p[0].policy == QS_POL_RR && c.p[0].uid == 1003 && c.p[0].gid == 1003);
+    /* errors, each naming the line */
+    static const char *bad[] = {
+        "nosuch=1\n",                                                              /* unknown global */
+        "proc name=a role=other path=/bin/a prio=10 colour=red\n",                 /* unknown field */
+        "proc name=a role=other path=/bin/a\n",                                    /* prio missing */
+        "proc name=a role=other path=bin/a prio=10\n",                             /* relative path */
+        "proc name=a role=wizard path=/bin/a prio=10\n",                           /* role */
+        "proc name=a/b role=other path=/bin/a prio=10\n",                          /* name chars */
+        "proc name=a role=other path=/bin/a prio=255\n",                           /* prio range */
+        "proc name=a role=other path=/bin/a prio=0\n",
+        "proc name=a role=other path=/bin/a prio=10 policy=edf\n",
+        "proc name=a role=other path=/bin/a prio=10\nproc name=a role=other path=/bin/b prio=10\n",   /* duplicate */
+        "proc name=r role=replayer path=/bin/r prio=50 restart=always\n",          /* replayer must be never */
+        "proc name=h role=hog path=/bin/h prio=15\n",                              /* hog defaults never; ok? no: */
+        "proc name=x role=asset path=/bin/x prio=55\n",                            /* asset= missing */
+        "proc name=x role=other asset=T1 path=/bin/x prio=55\n",                   /* asset= on a non-asset */
+        "proc name=x role=other path=/bin/x prio=10 args=-v {stations}\n",         /* {stations}: rm/detector only */
+        "proc name=x role=other path=/bin/x prio=10 args=-e {nosuch}\n",           /* unknown token */
+        "proc name=x role=detector path=/bin/x prio=60\nproc name=y role=detector path=/bin/y prio=60\n",   /* 2 detectors */
+        "drill_duration_s=5\n",
+        "drill_event=../etc\n",
+        "proc name=x role=other path=/bin/x prio=10 optional=2\n",
+        "proc name=x role=other path=/bin/x prio=10 prio=11\n",                    /* duplicate field */
+        "drill_asset=T9\nproc name=x role=asset asset=T1 path=/bin/x prio=55\n",   /* drill_asset not in the table */
+        "proc name=x role=other path=/bin/x prio=10 uid=70000\n",
+        "proc role=other path=/bin/x prio=10\n",                                   /* name missing */
+    };
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+        int rc = qs_sup_conf_parse(bad[i], &c, err, sizeof err);
+        if (i == 11) { CHECK(rc == 0 && c.p[0].restart == 0); continue; }      /* hog: restart=never by default */
+        if (rc == 0) printf("  accepted bad conf %zu: %s", i, bad[i]);
+        CHECK(rc == -1 && !strncmp(err, "line ", 5));
+    }
+    /* table capacity */
+    static char big[QS_SUP_MAX_PROC * 64 + 128];
+    big[0] = 0;
+    for (int i = 0; i <= QS_SUP_MAX_PROC; i++) {
+        size_t l = strlen(big);
+        snprintf(big + l, sizeof big - l, "proc name=p%d role=other path=/bin/p prio=10\n", i);
+    }
+    CHECK(qs_sup_conf_parse(big, &c, err, sizeof err) == -1);
+}
+
+static void shipped_procs_conf(const char *path)
+{
+    if (!path) { printf("  (no procs.conf path given: shipped file not checked)\n"); return; }
+    FILE *f = fopen(path, "rb");
+    CHECK(f != NULL);
+    if (!f) return;
+    static char text[16384];
+    size_t n = fread(text, 1, sizeof text - 1, f);
+    fclose(f);
+    text[n] = 0;
+    static qs_sup_conf_t c;
+    char err[160];
+    int rc = qs_sup_conf_parse(text, &c, err, sizeof err);
+    if (rc) printf("  %s: %s\n", path, err);
+    CHECK(rc == 0);
+    int st = qs_sup_conf_find_role(&c, QS_ROLE_STATUSD), det = qs_sup_conf_find_role(&c, QS_ROLE_DETECTOR);
+    int rm = qs_sup_conf_find_role(&c, QS_ROLE_STATION_RM), rp = qs_sup_conf_find_role(&c, QS_ROLE_REPLAYER);
+    int hog = qs_sup_conf_find_role(&c, QS_ROLE_HOG), fc = qs_sup_conf_find_role(&c, QS_ROLE_FORECASTER);
+    CHECK(st >= 0 && det >= 0 && rm >= 0 && rp >= 0 && hog >= 0 && fc >= 0);
+    if (st < 0 || det < 0 || rm < 0 || rp < 0 || hog < 0 || fc < 0) return;
+    /* the brief's priorities */
+    CHECK(c.p[rm].prio == 50 && c.p[det].prio == 60 && c.p[fc].prio == 20 && c.p[st].prio == 30 && c.p[rp].prio == 50);
+    CHECK(c.p[hog].prio == 15 && strstr(c.p[hog].args, "-t 4 -p 15 -s 20") != NULL);
+    CHECK(c.p[fc].optional == 1);
+    int n_as = 0;
+    for (int i = 0; i < c.n; i++) if (c.p[i].role == QS_ROLE_ASSET) { n_as++; CHECK(c.p[i].prio == 55); }
+    CHECK(n_as == 5);
+    CHECK(strstr(c.p[det].args, "-c " QS_SETTINGS_CONF_DEFAULT) != NULL && strstr(c.p[st].args, "-c " QS_SETTINGS_CONF_DEFAULT));
+    CHECK(strstr(c.p[st].args, "-r 1001") != NULL && strstr(c.p[rp].args, "--uid 1001") != NULL);
+    CHECK(strstr(c.p[rm].args, "-u 1001") != NULL);
+    CHECK(!strcmp(c.drill_event, "hero-ridgecrest-38457511") && c.drill_asset[0]);
+}
+
+static void argv_expansion(void)
+{
+    static qs_sup_conf_t c;
+    char err[160];
+    CHECK(qs_sup_conf_parse(CONF_FULL, &c, err, sizeof err) == 0);
+    char st[3][QS_SUP_ST_MAX] = { "CI.LRL", "CI.SRT", "CI.WBM" };
+    qs_sup_subst_t s = { (const char (*)[QS_SUP_ST_MAX])st, 3, "hero-x", "/corp", 0 };
+    char buf[QS_SUP_ARGBUF_MAX], *av[QS_SUP_ARGV_MAX];
+    int n = qs_sup_argv(&c.p[6], &s, buf, sizeof buf, av, QS_SUP_ARGV_MAX);   /* detector */
+    CHECK(n == 12 && !strcmp(av[0], "/q/bin/detector") && !strcmp(av[1], "-c") && !strcmp(av[9], "CI.LRL") &&
+          !strcmp(av[11], "CI.WBM") && av[12] == NULL);
+    n = qs_sup_argv(&c.p[7], &s, buf, sizeof buf, av, QS_SUP_ARGV_MAX);       /* replayer, no limit */
+    CHECK(n == 7 && !strcmp(av[2], "hero-x") && !strcmp(av[4], "/corp") && av[7] == NULL);
+    s.limit_s = 70;
+    n = qs_sup_argv(&c.p[7], &s, buf, sizeof buf, av, QS_SUP_ARGV_MAX);
+    CHECK(n == 9 && !strcmp(av[7], "--duration") && !strcmp(av[8], "70"));
+    n = qs_sup_argv(&c.p[2], &s, buf, sizeof buf, av, QS_SUP_ARGV_MAX);       /* asset-T2 */
+    CHECK(n == 7 && !strcmp(av[2], "T2"));
+    n = qs_sup_argv(&c.p[4], &s, buf, sizeof buf, av, QS_SUP_ARGV_MAX);       /* forecaster: no args */
+    CHECK(n == 1 && av[1] == NULL);
+    CHECK(qs_sup_argv(&c.p[6], &s, buf, 20, av, QS_SUP_ARGV_MAX) == -1);       /* too small */
+    CHECK(qs_sup_argv(&c.p[6], &s, buf, sizeof buf, av, 5) == -1);
+}
+
+static void helpers(void)
+{
+    CHECK(qs_sup_backoff_ns(1) == MS(100) && qs_sup_backoff_ns(2) == MS(200) && qs_sup_backoff_ns(3) == MS(400));
+    CHECK(qs_sup_backoff_ns(4) == MS(800) && qs_sup_backoff_ns(5) == MS(1600) && qs_sup_backoff_ns(6) == MS(3200));
+    CHECK(qs_sup_backoff_ns(7) == S(5) && qs_sup_backoff_ns(40) == S(5) && qs_sup_backoff_ns(0) == MS(100));
+    CHECK(qs_sup_id_ok("hero-ridgecrest-38457511") && !qs_sup_id_ok("") && !qs_sup_id_ok("../x") && !qs_sup_id_ok("A"));
+    char id65[66]; memset(id65, 'a', 65); id65[65] = 0;
+    CHECK(!qs_sup_id_ok(id65) && qs_sup_id_ok(id65 + 1));
+    CHECK(qs_sup_drill_faults("cpu_hog") == QS_DF_HOG && qs_sup_drill_faults("kill_forecaster") == QS_DF_KILL_FC);
+    CHECK(qs_sup_drill_faults("flatline_station") == QS_DF_FLAT && qs_sup_drill_faults("kill_asset") == QS_DF_KILL_AS);
+    CHECK(qs_sup_drill_faults("all") == QS_DF_ALL && qs_sup_drill_faults("hog") == 0 && qs_sup_drill_faults("") == 0);
+    unsigned char h[38] = { 'Q', 'S', 'R', '1', 'C', 'I', 0, 0, 0, 0, 0, 0, 'S', 'R', 'T', 0, 0, 0, 0, 0 };
+    char out[QS_SUP_ST_MAX];
+    CHECK(qs_sup_qsr_station(h, sizeof h, out) == 0 && !strcmp(out, "CI.SRT"));
+    CHECK(qs_sup_qsr_station(h, 10, out) == -1);
+    h[0] = 'X'; CHECK(qs_sup_qsr_station(h, sizeof h, out) == -1); h[0] = 'Q';
+    h[13] = '/'; CHECK(qs_sup_qsr_station(h, sizeof h, out) == -1); h[13] = 'R';
+    h[4] = 0; CHECK(qs_sup_qsr_station(h, sizeof h, out) == -1); h[4] = 'C';
+    memcpy(h + 12, "ABCDEFGH", 8); CHECK(qs_sup_qsr_station(h, sizeof h, out) == 0 && !strcmp(out, "CI.ABCDEFGH"));
+    char st[3][QS_SUP_ST_MAX] = { "CI.WBM", "CI.LRL", "CI.SRT" };
+    qs_sup_sort_stations(st, 3);
+    CHECK(!strcmp(st[0], "CI.LRL") && !strcmp(st[1], "CI.SRT") && !strcmp(st[2], "CI.WBM"));
+}
+
+/* Review Focus 5: a process that exits at once, 10 times -> backoff grows 0.1 .. 5 s, restart_storm */
+static void crash_loop_backoff_and_storm(void)
+{
+    start_full("boot_event=none\nproc name=crasher role=other path=/bin/false prio=10\n");
+    CHECK(F.n_spawn == 1 && alive("crasher"));
+    const uint64_t want[10] = { MS(100), MS(200), MS(400), MS(800), MS(1600), MS(3200), S(5), S(5), S(5), S(5) };
+    int storm_at = -1;
+    for (int k = 0; k < 10; k++) {
+        NOW += MS(10);                        /* exits right away */
+        die("crasher", 0, 1);
+        const qs_process_status_t *p = last_ps("crasher");
+        CHECK(p && p->state == (k == 0 ? QS_PROC_RESTARTING : QS_PROC_BACKOFF) && p->backoff_ms == want[k] / 1000000ull);
+        int n0 = F.n_spawn;
+        step(want[k] - QS_SUP_TICK_NS);       /* not yet */
+        CHECK(F.n_spawn == n0);
+        step(QS_SUP_TICK_NS);
+        CHECK(F.n_spawn == n0 + 1);
+        p = last_ps("crasher");
+        CHECK(p && p->state == QS_PROC_RUNNING && p->restarts == (uint32_t)(k + 1) && p->last_restart_ns == W0 + NOW);
+        if (storm_at < 0 && p && (p->flags & QS_PROC_F_STORM)) storm_at = k + 1;
+    }
+    printf("    backoff 100,200,400,800,1600,3200,5000 x4 ms; restart_storm at restart %d\n", storm_at);
+    CHECK(storm_at == QS_SUP_STORM_N);
+    CHECK(logged("restart_storm name=crasher"));
+    /* stays up 10 s: storm cleared, the next death restarts after 0.1 s again */
+    step(QS_SUP_STABLE_NS);
+    const qs_process_status_t *p = last_ps("crasher");
+    CHECK(p && !(p->flags & QS_PROC_F_STORM) && p->state == QS_PROC_RUNNING);
+    die("crasher", 1, SIGSEGV);
+    p = last_ps("crasher");
+    CHECK(p && p->state == QS_PROC_RESTARTING && p->backoff_ms == 100);
+    /* a storm below the window does not count: 5 restarts spread over > 30 s */
+    start_full("boot_event=none\nproc name=slow role=other path=/bin/slow prio=10\n");
+    for (int k = 0; k < 6; k++) {
+        step(S(8));                            /* up 8 s each time: < 10 s, streak keeps growing */
+        die("slow", 0, 1);
+        step(S(6));
+    }
+    p = last_ps("slow");
+    CHECK(p && !(p->flags & QS_PROC_F_STORM) && p->restarts == 6);
+}
+
+static void optional_missing_and_spawn_failure(void)
+{
+    fake_reset();
+    snprintf(F.enoent_path, sizeof F.enoent_path, "/q/bin/forecaster");
+    NOW = S(100);
+    static qs_sup_conf_t c;
+    char err[160];
+    CHECK(qs_sup_conf_parse(CONF_FULL, &c, err, sizeof err) == 0);
+    qs_sup_init(&SUP, &c, &OPS, NULL, NOW, W0 + NOW);
+    qs_sup_boot(&SUP, NOW, W0 + NOW);
+    const qs_process_status_t *p = last_ps("forecaster");
+    CHECK(p && p->state == QS_PROC_DEAD && (p->flags & QS_PROC_F_MISSING) && (p->flags & QS_PROC_F_OPTIONAL));
+    step(S(10));
+    CHECK(spawns_of("forecaster") == 0 && logged("not installed"));
+    /* a required binary that fails to spawn backs off like a crash */
+    fake_reset();
+    snprintf(F.enoent_path, sizeof F.enoent_path, "/bin/gone");
+    NOW = S(100);
+    CHECK(qs_sup_conf_parse("boot_event=none\nproc name=gone role=other path=/bin/gone prio=10\n", &c, err, sizeof err) == 0);
+    qs_sup_init(&SUP, &c, &OPS, NULL, NOW, W0 + NOW);
+    qs_sup_boot(&SUP, NOW, W0 + NOW);
+    p = last_ps("gone");
+    CHECK(p && p->state == QS_PROC_RESTARTING);
+    step(S(1));
+    p = last_ps("gone");
+    CHECK(p && p->state == QS_PROC_BACKOFF && p->backoff_ms >= 200);
+}
+
+static void boot_order_and_priorities(void)
+{
+    start_full(CONF_FULL);
+    /* statusd, assets, forecaster in table order, then station_rm for boot_event, then the detector */
+    CHECK(F.n_spawn >= 6);
+    CHECK(!strcmp(F.sp[0].name, "statusd") && !strcmp(F.sp[1].name, "asset-T1") && !strcmp(F.sp[4].name, "forecaster"));
+    CHECK(!strcmp(F.sp[5].name, "station_rm") && !strcmp(F.sp[5].argv, "/q/bin/station_rm -u 1001 -p 50 CI.LRL CI.SRT CI.WBM"));
+    CHECK(!strcmp(F.sp[0].argv, "/q/bin/statusd -p 30 -u 1002 -r 1001 -C /data/quakestop/corpus"));
+    CHECK(!strcmp(F.sp[2].argv, "/q/bin/asset_ctl --id T2 -p 55 -u 1002"));
+    step(MS(100));
+    int d = last_spawn("detector");
+    CHECK(d >= 0 && d >= 0 && !strcmp(F.sp[d].argv, "/q/bin/detector -c /q/run/settings.conf -a T1,T2,E-CEN -p 60 -u 1002 CI.LRL CI.SRT CI.WBM"));
+    step(S(3));
+    CHECK(!qs_sup_busy(&SUP) && spawns_of("replayer") == 0);
+    const qs_process_status_t *p = last_ps("detector");
+    CHECK(p && p->state == QS_PROC_RUNNING && p->prio == 60 && p->policy == QS_POL_FIFO && p->pid == (uint32_t)pid_of("detector"));
+    CHECK(p && p->type == QS_ST_PROCESS && p->source == 6);
+    /* a crash of an asset: restarted after 0.1 s, same argv */
+    int old = pid_of("asset-T2");
+    die("asset-T2", 1, SIGKILL);
+    step(MS(150));
+    CHECK(alive("asset-T2") && pid_of("asset-T2") != old && !strcmp(F.sp[last_spawn("asset-T2")].argv, "/q/bin/asset_ctl --id T2 -p 55 -u 1002"));
+}
+
+static void shutdown_reverse_order_no_restart(void)
+{
+    start_full(CONF_FULL);
+    step(S(3));
+    F.term_ignored_pid = pid_of("asset-T1");
+    int n_spawn = F.n_spawn;
+    qs_sup_shutdown(&SUP, NOW, W0 + NOW);
+    /* reverse order: detector first (hog/replayer are not running), then station_rm, forecaster, ... */
+    CHECK(F.n_kill >= 1 && F.kl[0].pid == pid_of("detector") && F.kl[0].sig == SIGTERM);
+    CHECK(F.n_kill == 1);                  /* one at a time */
+    step(MS(100));
+    CHECK(F.n_kill >= 2 && F.kl[1].pid == pid_of("station_rm"));
+    step(S(1));
+    int order_ok = killed_with(pid_of("forecaster"), SIGTERM) && killed_with(pid_of("asset-E-CEN"), SIGTERM) &&
+                   killed_with(pid_of("asset-T2"), SIGTERM) && killed_with(pid_of("asset-T1"), SIGTERM);
+    CHECK(order_ok);
+    CHECK(!killed_with(pid_of("statusd"), SIGTERM));   /* still waiting on asset-T1 (ignores SIGTERM) */
+    CHECK(!qs_sup_shutdown_done(&SUP));
+    step(QS_SUP_STOP_GRACE_NS);
+    CHECK(killed_with(pid_of("asset-T1"), SIGKILL));
+    step(MS(200));
+    CHECK(killed_with(pid_of("statusd"), SIGTERM));
+    step(MS(200));
+    CHECK(qs_sup_shutdown_done(&SUP));
+    CHECK(F.n_spawn == n_spawn);           /* nothing restarted */
+    const qs_process_status_t *p = last_ps("asset-T2");
+    CHECK(p && p->state == QS_PROC_DEAD);
+    char d[64];
+    CHECK(qs_sup_command(&SUP, QS_SUP_REPLAY, "hero-ridgecrest-38457511", d, sizeof d, NOW, W0 + NOW) == QS_SUP_FAIL);
+}
+
+/* statuses as the detector / replayer / assets send them (statusd copies them to the supervisor) */
+static void send_replay(int phase, uint64_t t0, const char *corpus)
+{
+    qs_replay_status_t m;
+    memset(&m, 0, sizeof m);
+    m.type = QS_ST_REPLAY; m.phase = (uint32_t)phase; m.t_ns = W0 + NOW; m.t0_ns = t0; m.n_stations = 3; m.speed = 1.0f;
+    snprintf(m.corpus_id, sizeof m.corpus_id, "%s", corpus);
+    qs_sup_on_status(&SUP, &m, sizeof m, NOW, W0 + NOW);
+}
+static void send_trigger(int st, uint32_t seq, uint64_t t_ns, uint64_t ev_ns, int first)
+{
+    qs_trigger_status_t m;
+    memset(&m, 0, sizeof m);
+    m.type = QS_ST_TRIGGER; m.source = (uint16_t)st; m.event_seq = seq; m.t_ns = t_ns; m.event_ns = ev_ns; m.first = (uint8_t)first;
+    qs_sup_on_status(&SUP, &m, sizeof m, NOW, W0 + NOW);
+}
+static void send_decision(int level, uint32_t seq, uint64_t t_ns, uint64_t ev_ns)
+{
+    qs_decision_status_t m;
+    memset(&m, 0, sizeof m);
+    m.type = QS_ST_DECISION; m.level = level; m.event_seq = seq; m.t_ns = t_ns; m.event_ns = ev_ns;
+    qs_sup_on_status(&SUP, &m, sizeof m, NOW, W0 + NOW);
+}
+static void send_asset(const char *id, int state, int level, uint64_t t_safe)
+{
+    qs_status_t m;
+    memset(&m, 0, sizeof m);
+    m.type = QS_ST_ASSET; m.t_ns = W0 + NOW;
+    snprintf(m.u.asset.id, sizeof m.u.asset.id, "%s", id);
+    m.u.asset.state = (uint8_t)state; m.u.asset.level = (uint8_t)level; m.u.asset.t_safe_ns = t_safe;
+    m.u.asset.cmd_level = (uint8_t)level; m.u.asset.t_cmd_ns = t_safe ? t_safe - S(5) : 0;
+    qs_sup_on_status(&SUP, &m, sizeof m, NOW, W0 + NOW);
+}
+static void send_settings_note(int applied)
+{
+    qs_det_note_t m;
+    memset(&m, 0, sizeof m);
+    m.type = QS_ST_DETNOTE; m.kind = QS_DN_SETTINGS; m.a = applied; m.b = 3;
+    qs_sup_on_status(&SUP, &m, sizeof m, NOW, W0 + NOW);
+}
+
+/* Ridgecrest-like timeline relative to t0: a stray CI.LRL pick at 23.7 s (event 1, no consensus),
+ * then event 2: CI.SRT 33.24 s, CI.LRL +2.41 s, CI.WBM +2.6 s, level 2 at +2.96 s + extra. */
+#define T_FIRST  MS(33240)
+#define T_DEC    (T_FIRST + MS(2960))
+static uint64_t g_extra_ns;      /* decision latency added in the faulted run */
+static int g_asset_unsafe;       /* the faulted run leaves asset-E-CEN braking */
+
+/* Drives one replayer run of the hero event: waits for the replayer spawn, sends START, the triggers
+ * and the decision at their times, the assets' safe states, and lets the replayer exit after the run. */
+static void drive_run(int faulted, uint32_t dur_s)
+{
+    int n0 = spawns_of("replayer");
+    for (int i = 0; i < 400 && spawns_of("replayer") == n0; i++) step(QS_SUP_TICK_NS);
+    CHECK(spawns_of("replayer") == n0 + 1);
+    uint64_t t0 = W0 + NOW + QS_SUP_REPLAY_LEAD_NS;
+    send_replay(QS_REPLAY_START, t0, "hero-ridgecrest-38457511");
+    uint64_t lat = faulted ? g_extra_ns : 0;
+    while (W0 + NOW < t0 + MS(23700)) step(QS_SUP_TICK_NS);
+    send_trigger(0, 1, t0 + MS(23700), t0 + MS(23700), 1);
+    while (W0 + NOW < t0 + T_FIRST) step(QS_SUP_TICK_NS);
+    send_trigger(1, 2, t0 + T_FIRST, t0 + T_FIRST, 1);
+    while (W0 + NOW < t0 + T_FIRST + MS(2410)) step(QS_SUP_TICK_NS);
+    send_trigger(0, 2, t0 + T_FIRST + MS(2410), t0 + T_FIRST, 0);
+    while (W0 + NOW < t0 + T_FIRST + MS(2600)) step(QS_SUP_TICK_NS);
+    send_trigger(2, 2, t0 + T_FIRST + MS(2600), t0 + T_FIRST, 0);
+    while (W0 + NOW < t0 + T_DEC + lat) step(QS_SUP_TICK_NS);
+    send_decision(2, 2, t0 + T_DEC + lat, t0 + T_FIRST);
+    while (W0 + NOW < t0 + T_DEC + S(20)) step(QS_SUP_TICK_NS);
+    const char *ids[3] = { "T1", "T2", "E-CEN" };
+    for (int i = 0; i < 3; i++) {
+        int unsafe = faulted && g_asset_unsafe && i == 2;
+        send_asset(ids[i], unsafe ? QS_AS_COMMANDED : QS_AS_SAFE, 2, unsafe ? 0 : W0 + NOW - S(1));
+    }
+    while (W0 + NOW < t0 + S(dur_s)) step(QS_SUP_TICK_NS);
+    die("replayer", 0, 0);
+    send_replay(QS_REPLAY_END, t0, "hero-ridgecrest-38457511");
+}
+
+static void replay_orchestration(void)
+{
+    start_full(CONF_FULL);
+    step(S(3));
+    int det0 = pid_of("detector"), rm0 = pid_of("station_rm"), n_reset = F.n_reset;
+    char d[64];
+    CHECK(qs_sup_command(&SUP, QS_SUP_REPLAY, "../etc", d, sizeof d, NOW, W0 + NOW) == QS_SUP_BADARG);
+    CHECK(qs_sup_command(&SUP, QS_SUP_REPLAY, "missing-event", d, sizeof d, NOW, W0 + NOW) == QS_SUP_BADARG &&
+          strstr(d, "no such corpus event"));
+    CHECK(qs_sup_command(&SUP, QS_SUP_DRILL, "hog", d, sizeof d, NOW, W0 + NOW) == QS_SUP_BADARG);
+    CHECK(qs_sup_command(&SUP, 99, "", d, sizeof d, NOW, W0 + NOW) == QS_SUP_BADARG);
+    CHECK(qs_sup_command(&SUP, QS_SUP_STOP, "", d, sizeof d, NOW, W0 + NOW) == QS_SUP_OK);   /* nothing running */
+    CHECK(qs_sup_command(&SUP, QS_SUP_REPLAY, "hero-napa-72282711", d, sizeof d, NOW, W0 + NOW) == QS_SUP_OK);
+    CHECK(qs_sup_busy(&SUP));
+    CHECK(qs_sup_command(&SUP, QS_SUP_REPLAY, "hero-napa-72282711", d, sizeof d, NOW, W0 + NOW) == QS_SUP_BUSY);
+    CHECK(qs_sup_command(&SUP, QS_SUP_DRILL, "all", d, sizeof d, NOW, W0 + NOW) == QS_SUP_BUSY);
+    step(QS_SUP_TICK_NS);
+    /* the detector and station_rm are stopped (intended: not restarted with the old stations) ... */
+    CHECK(killed_with(det0, SIGTERM) && killed_with(rm0, SIGTERM));
+    step(MS(200));
+    /* ... then started for exactly Napa's stations, station_rm first */
+    int r = last_spawn("station_rm"), dd = last_spawn("detector");
+    CHECK(r >= 0 && !strcmp(F.sp[r].argv, "/q/bin/station_rm -u 1001 -p 50 BK.BRK BK.CMC NC.CYB"));
+    CHECK(dd > r && strstr(F.sp[dd].argv, " BK.BRK BK.CMC NC.CYB") != NULL);
+    CHECK(spawns_of("replayer") == 0);
+    step(QS_SUP_DET_SETTLE_NS);
+    int rp = last_spawn("replayer");
+    CHECK(rp >= 0 && !strcmp(F.sp[rp].argv, "/q/bin/replayer -e hero-napa-72282711 -c /data/quakestop/corpus --uid 1001"));
+    CHECK(F.n_reset == n_reset);           /* statusd resets before forwarding: not duplicated */
+    const qs_process_status_t *p = last_ps("detector");
+    CHECK(p && p->state == QS_PROC_RUNNING && p->restarts == 0);   /* an intended restart is not a restart */
+    step(S(5));
+    CHECK(qs_sup_busy(&SUP));
+    die("replayer", 0, 0);
+    step(QS_SUP_TICK_NS);
+    CHECK(!qs_sup_busy(&SUP));
+    p = last_ps("replayer");
+    CHECK(p && p->state == QS_PROC_DEAD);
+    step(S(1));
+    CHECK(spawns_of("replayer") == 1);     /* restart=never */
+    /* stop while replaying: SIGTERM to the replayer */
+    CHECK(qs_sup_command(&SUP, QS_SUP_REPLAY, "hero-napa-72282711", d, sizeof d, NOW, W0 + NOW) == QS_SUP_OK);
+    step(S(3));
+    int rpid = pid_of("replayer");
+    CHECK(alive("replayer"));
+    CHECK(qs_sup_command(&SUP, QS_SUP_STOP, "", d, sizeof d, NOW, W0 + NOW) == QS_SUP_OK);
+    CHECK(killed_with(rpid, SIGTERM));
+    step(MS(200));
+    CHECK(!qs_sup_busy(&SUP));
+    /* stop during the preparation: the line still gets its station_rm + detector back, no replayer */
+    int nrp = spawns_of("replayer");
+    CHECK(qs_sup_command(&SUP, QS_SUP_REPLAY, "hero-ridgecrest-38457511", d, sizeof d, NOW, W0 + NOW) == QS_SUP_OK);
+    step(QS_SUP_TICK_NS);
+    CHECK(qs_sup_command(&SUP, QS_SUP_STOP, "", d, sizeof d, NOW, W0 + NOW) == QS_SUP_OK);
+    step(S(3));
+    CHECK(spawns_of("replayer") == nrp && alive("detector") && alive("station_rm") && !qs_sup_busy(&SUP));
+    CHECK(strstr(F.sp[last_spawn("detector")].argv, " CI.LRL CI.SRT CI.WBM") != NULL);
+    /* a detector crash mid-replay restarts it with the same stations */
+    CHECK(qs_sup_command(&SUP, QS_SUP_REPLAY, "hero-napa-72282711", d, sizeof d, NOW, W0 + NOW) == QS_SUP_OK);
+    step(S(3));
+    die("detector", 1, SIGSEGV);
+    step(MS(150));
+    CHECK(alive("detector") && strstr(F.sp[last_spawn("detector")].argv, " BK.BRK BK.CMC NC.CYB") != NULL);
+    CHECK(last_ps("detector")->restarts == 1);
+}
+
+static int drill_end(qs_drill_status_t *out)
+{
+    for (int i = 0; i < F.n_ds; i++) if (F.ds[i].phase == QS_DRILL_END) { *out = F.ds[i]; return 1; }
+    return 0;
+}
+
+static void drill_all_end_to_end(void)
+{
+    start_full(CONF_FULL);
+    step(S(3));
+    char d[64];
+    g_extra_ns = MS(3);
+    g_asset_unsafe = 0;
+    CHECK(qs_sup_command(&SUP, QS_SUP_DRILL, "all", d, sizeof d, NOW, W0 + NOW) == QS_SUP_OK);
+    CHECK(F.n_ds == 1 && F.ds[0].phase == QS_DRILL_START && !strcmp(F.ds[0].name, "all") && F.ds[0].type == QS_ST_DRILL);
+    CHECK(!strcmp(F.ds[0].detail, "baseline: clean replay first"));
+    CHECK(qs_sup_busy(&SUP));
+    /* no baseline in this boot: the baseline runs first (clean, reset twice, --duration 70) */
+    int n_reset = F.n_reset;
+    drive_run(0, 70);
+    CHECK(F.n_reset == n_reset + 2);
+    CHECK(strstr(F.sp[last_spawn("replayer")].argv, "--duration 70") != NULL);
+    CHECK(spawns_of("qs_hog") == 0 && F.n_inj == 0);
+    int fc0 = pid_of("forecaster"), as0 = pid_of("asset-T2");
+    /* the faulted run */
+    int n0 = spawns_of("replayer");
+    for (int i = 0; i < 400 && spawns_of("replayer") == n0; i++) step(QS_SUP_TICK_NS);
+    uint64_t t0 = W0 + NOW + QS_SUP_REPLAY_LEAD_NS;
+    send_replay(QS_REPLAY_START, t0, "hero-ridgecrest-38457511");
+    while (W0 + NOW < t0 + T_FIRST - QS_DRILL_FAULT_LEAD_NS - MS(100)) step(QS_SUP_TICK_NS);
+    CHECK(spawns_of("qs_hog") == 0 && F.n_inj == 0);
+    step(MS(200));
+    /* hog and flatline 3 s before the first trigger; flatline on the station that triggered 2nd (CI.LRL) */
+    CHECK(spawns_of("qs_hog") == 1 && !strcmp(F.sp[last_spawn("qs_hog")].argv, "/q/bin/qs_hog -t 4 -p 15 -s 20"));
+    CHECK(F.n_inj == 1 && !strcmp(F.inj[0].st, "CI.LRL") && F.inj[0].mode == QS_INJ_FLATLINE);
+    send_trigger(1, 2, t0 + T_FIRST, t0 + T_FIRST, 1);
+    while (W0 + NOW < t0 + T_FIRST + QS_DRILL_KILL_FC_NS + MS(60)) step(QS_SUP_TICK_NS);
+    CHECK(killed_with(fc0, SIGKILL));      /* the forecaster during the event */
+    step(MS(200));
+    CHECK(alive("forecaster") && pid_of("forecaster") != fc0);   /* restarted after 0.1 s */
+    send_trigger(2, 2, t0 + T_FIRST + MS(2600), t0 + T_FIRST, 0);
+    while (W0 + NOW < t0 + T_DEC + g_extra_ns) step(QS_SUP_TICK_NS);
+    send_decision(2, 2, t0 + T_DEC + g_extra_ns, t0 + T_FIRST);
+    CHECK(!killed_with(as0, SIGKILL));
+    while (W0 + NOW < t0 + T_DEC + QS_DRILL_KILL_AS_NS + MS(60)) step(QS_SUP_TICK_NS);
+    CHECK(killed_with(as0, SIGKILL));      /* the train mid-braking */
+    step(MS(200));
+    CHECK(alive("asset-T2") && pid_of("asset-T2") != as0);
+    while (W0 + NOW < t0 + T_FIRST + S(17)) step(QS_SUP_TICK_NS);
+    die("qs_hog", 0, 0);                   /* the hog ends after its 20 s */
+    while (W0 + NOW < t0 + T_DEC + S(20)) step(QS_SUP_TICK_NS);
+    send_asset("T1", QS_AS_SAFE, 2, W0 + NOW - S(1));
+    send_asset("T2", QS_AS_SAFE, 2, W0 + NOW - S(1));
+    send_asset("E-CEN", QS_AS_SAFE, 2, W0 + NOW - S(1));
+    qs_drill_status_t e;
+    CHECK(!drill_end(&e));
+    while (W0 + NOW < t0 + S(70)) step(QS_SUP_TICK_NS);
+    die("replayer", 0, 0);
+    step(QS_DRILL_SETTLE_MIN_NS + QS_SUP_TICK_NS);
+    CHECK(drill_end(&e));
+    printf("    drill all: result %s detail \"%s\"\n", e.result == QS_DRILL_PASS ? "pass" : "fail", e.detail);
+    CHECK(e.result == QS_DRILL_PASS && !strcmp(e.name, "all"));
+    CHECK(strstr(e.detail, "level 2=2") && strstr(e.detail, "dt +3.0 ms") && strstr(e.detail, "3/3 safe"));
+    CHECK(F.n_inj == 2 && F.inj[1].mode == QS_INJ_CLEAR);    /* the flatline is cleared after the run */
+    CHECK(!qs_sup_busy(&SUP));
+    CHECK(logged("drill end name=all result=pass"));
+    /* the next drill reuses the baseline just recorded: no extra baseline run */
+    F.n_ds = 0;
+    g_extra_ns = MS(25);                  /* now the decision moves by 25 ms: fail */
+    CHECK(qs_sup_command(&SUP, QS_SUP_DRILL, "cpu_hog", d, sizeof d, NOW, W0 + NOW) == QS_SUP_OK);
+    int nrun = spawns_of("replayer");
+    drive_run(1, 70);
+    step(QS_DRILL_SETTLE_MIN_NS + QS_SUP_TICK_NS);
+    for (int i = 0; i < 600 && !drill_end(&e); i++) step(QS_SUP_TICK_NS);   /* hog never exited: SIGTERM'd at settle */
+    CHECK(spawns_of("replayer") == nrun + 1);
+    CHECK(F.ds[0].phase == QS_DRILL_START && !strncmp(F.ds[0].detail, "baseline: reused", 16));
+    CHECK(drill_end(&e) && e.result == QS_DRILL_FAIL && !strncmp(e.detail, "dt +25.0 ms > 20 ms; level 2=2", 30));
+    printf("    drill cpu_hog (+25 ms): result fail detail \"%s\"\n", e.detail);
+}
+
+static void drill_kill_forecaster_without_forecaster(void)
+{
+    fake_reset();
+    snprintf(F.enoent_path, sizeof F.enoent_path, "/q/bin/forecaster");
+    NOW = S(100);
+    static qs_sup_conf_t c;
+    char err[160], d[64];
+    CHECK(qs_sup_conf_parse(CONF_FULL, &c, err, sizeof err) == 0);
+    qs_sup_init(&SUP, &c, &OPS, NULL, NOW, W0 + NOW);
+    qs_sup_boot(&SUP, NOW, W0 + NOW);
+    step(S(3));
+    CHECK(qs_sup_command(&SUP, QS_SUP_DRILL, "kill_forecaster", d, sizeof d, NOW, W0 + NOW) == QS_SUP_OK);
+    qs_drill_status_t e;
+    CHECK(F.n_ds == 2 && F.ds[0].phase == QS_DRILL_START && drill_end(&e));
+    CHECK(e.result == QS_DRILL_FAIL && strstr(e.detail, "forecaster not running"));
+    CHECK(!qs_sup_busy(&SUP) && spawns_of("replayer") == 0);
+    /* `all` without a forecaster: runs the other faults, fails honestly with the reason first */
+    F.n_ds = 0;
+    g_extra_ns = 0; g_asset_unsafe = 0;
+    CHECK(qs_sup_command(&SUP, QS_SUP_DRILL, "all", d, sizeof d, NOW, W0 + NOW) == QS_SUP_OK);
+    drive_run(0, 70);
+    drive_run(1, 70);
+    for (int i = 0; i < 1000 && !drill_end(&e); i++) step(QS_SUP_TICK_NS);
+    CHECK(drill_end(&e) && e.result == QS_DRILL_FAIL && !strncmp(e.detail, "forecaster not running", 22));
+    printf("    drill all, no forecaster: fail \"%s\"\n", e.detail);
+}
+
+static void drill_stop_and_settings_invalidate(void)
+{
+    start_full(CONF_FULL);
+    step(S(3));
+    char d[64];
+    g_extra_ns = 0; g_asset_unsafe = 0;
+    /* a console replay of the drill event is a clean baseline ... */
+    CHECK(qs_sup_command(&SUP, QS_SUP_REPLAY, "hero-ridgecrest-38457511", d, sizeof d, NOW, W0 + NOW) == QS_SUP_OK);
+    drive_run(0, 150);
+    step(S(1));
+    CHECK(SUP.have_baseline);
+    /* ... until settings change */
+    send_settings_note(0);
+    CHECK(SUP.have_baseline);              /* a rejected revision changes nothing */
+    send_settings_note(1);
+    CHECK(!SUP.have_baseline);
+    CHECK(qs_sup_command(&SUP, QS_SUP_REPLAY, "hero-ridgecrest-38457511", d, sizeof d, NOW, W0 + NOW) == QS_SUP_OK);
+    drive_run(0, 150);
+    step(S(1));
+    CHECK(SUP.have_baseline);
+    /* stop during a drill's faulted run: hog and replayer stopped, flatline cleared, drill fails */
+    CHECK(qs_sup_command(&SUP, QS_SUP_DRILL, "all", d, sizeof d, NOW, W0 + NOW) == QS_SUP_OK);
+    int n0 = spawns_of("replayer");
+    for (int i = 0; i < 400 && spawns_of("replayer") == n0; i++) step(QS_SUP_TICK_NS);
+    CHECK(spawns_of("replayer") == n0 + 1);    /* baseline reused: straight to the faulted run */
+    uint64_t t0 = W0 + NOW + QS_SUP_REPLAY_LEAD_NS;
+    send_replay(QS_REPLAY_START, t0, "hero-ridgecrest-38457511");
+    while (W0 + NOW < t0 + T_FIRST) step(QS_SUP_TICK_NS);
+    CHECK(alive("qs_hog") && F.n_inj == 1);
+    int hog = pid_of("qs_hog"), rp = pid_of("replayer");
+    CHECK(qs_sup_command(&SUP, QS_SUP_STOP, "", d, sizeof d, NOW, W0 + NOW) == QS_SUP_OK);
+    CHECK(killed_with(hog, SIGTERM) && killed_with(rp, SIGTERM));
+    step(S(2));
+    qs_drill_status_t e;
+    CHECK(drill_end(&e) && e.result == QS_DRILL_FAIL && strstr(e.detail, "stopped by operator"));
+    CHECK(F.n_inj == 2 && F.inj[1].mode == QS_INJ_CLEAR);
+    CHECK(!qs_sup_busy(&SUP));
+}
+
+/* ---- the evaluation, with fixtures ---- */
+static void mk_rec(qs_sup_rec_t *r, uint64_t start, uint64_t t0, int level, uint64_t lat, int n_safe)
+{
+    char st[3][QS_SUP_ST_MAX] = { "CI.LRL", "CI.SRT", "CI.WBM" };
+    qs_sup_rec_init(r, "hero-ridgecrest-38457511", (const char (*)[QS_SUP_ST_MAX])st, 3, start);
+    r->t0_ns = t0; r->started = r->ended = r->exit_ok = 1;
+    r->max_level = level; r->n_dec = level ? 1 : 0;
+    r->dec_event_ns = t0 + T_FIRST; r->dec_t_ns = t0 + T_FIRST + lat; r->dec_seq = 2;
+    r->n_tr = 2;
+    r->tr[0] = (qs_sup_trrec_t){ 1, 2, t0 + T_FIRST };
+    r->tr[1] = (qs_sup_trrec_t){ 0, 2, t0 + T_FIRST + MS(2410) };
+    const char *ids[3] = { "T1", "T2", "E-CEN" };
+    r->n_as = 3;
+    for (int i = 0; i < 3; i++) {
+        memset(&r->as[i], 0, sizeof r->as[i]);
+        snprintf(r->as[i].id, sizeof r->as[i].id, "%s", ids[i]);
+        r->as[i].level = 2;
+        r->as[i].state = i < n_safe ? QS_AS_SAFE : QS_AS_COMMANDED;
+        r->as[i].t_safe_ns = i < n_safe ? t0 + S(60) : 0;
+    }
+}
+
+static void drill_eval_fixtures(void)
+{
+    static qs_sup_rec_t b, r;
+    const char assets[3][QS_SUP_NAME_MAX] = { "T1", "T2", "E-CEN" };
+    qs_sup_killed_t k[2] = { { "forecaster", 0, 1, 1 }, { "asset-T2", 2, 3, 1 } };
+    char d[64];
+    uint64_t base0 = W0 + S(1000), run0 = W0 + S(2000);
+    mk_rec(&b, base0 - S(5), base0, 2, MS(2960), 3);
+    /* pass */
+    mk_rec(&r, run0 - S(5), run0, 2, MS(2963), 3);
+    CHECK(qs_sup_drill_eval(&b, &r, assets, 3, k, 2, NULL, d, sizeof d) == QS_DRILL_PASS);
+    printf("    pass:       \"%s\"\n", d);
+    CHECK(!strcmp(d, "level 2=2, dt +3.0 ms, 3/3 safe, rst forecaster=1 asset-T2=1"));
+    CHECK(strlen(d) < sizeof ((qs_drill_status_t *)0)->detail);
+    /* exactly 20 ms is still a pass; 20.001 is not */
+    mk_rec(&r, run0 - S(5), run0, 2, MS(2960) + MS(20), 3);
+    CHECK(qs_sup_drill_eval(&b, &r, assets, 3, NULL, 0, NULL, d, sizeof d) == QS_DRILL_PASS);
+    mk_rec(&r, run0 - S(5), run0, 2, MS(2960) - MS(20) - 1000, 3);
+    CHECK(qs_sup_drill_eval(&b, &r, assets, 3, NULL, 0, NULL, d, sizeof d) == QS_DRILL_FAIL);
+    /* level mismatch */
+    mk_rec(&r, run0 - S(5), run0, 1, MS(2960), 3);
+    CHECK(qs_sup_drill_eval(&b, &r, assets, 3, NULL, 0, NULL, d, sizeof d) == QS_DRILL_FAIL);
+    printf("    level:      \"%s\"\n", d);
+    CHECK(!strncmp(d, "level 1 != baseline 2", 21));
+    /* no decision at all */
+    mk_rec(&r, run0 - S(5), run0, 0, 0, 3);
+    CHECK(qs_sup_drill_eval(&b, &r, assets, 3, NULL, 0, NULL, d, sizeof d) == QS_DRILL_FAIL && strstr(d, "no decision"));
+    /* dt 25 ms */
+    mk_rec(&r, run0 - S(5), run0, 2, MS(2985), 3);
+    CHECK(qs_sup_drill_eval(&b, &r, assets, 3, NULL, 0, NULL, d, sizeof d) == QS_DRILL_FAIL);
+    printf("    dt 25 ms:   \"%s\"\n", d);
+    CHECK(!strncmp(d, "dt +25.0 ms > 20", 16));
+    /* an asset not safe */
+    mk_rec(&r, run0 - S(5), run0, 2, MS(2960), 2);
+    CHECK(qs_sup_drill_eval(&b, &r, assets, 3, NULL, 0, NULL, d, sizeof d) == QS_DRILL_FAIL);
+    printf("    not safe:   \"%s\"\n", d);
+    CHECK(!strncmp(d, "E-CEN not safe", 14) && strstr(d, "2/3 safe"));
+    /* a safe state older than the run (reset refused: still holding from before) */
+    mk_rec(&r, run0 - S(5), run0, 2, MS(2960), 3);
+    r.as[1].t_safe_ns = run0 - S(30);
+    CHECK(qs_sup_drill_eval(&b, &r, assets, 3, NULL, 0, NULL, d, sizeof d) == QS_DRILL_FAIL && !strncmp(d, "T2 not safe", 11));
+    /* an asset never heard from */
+    mk_rec(&r, run0 - S(5), run0, 2, MS(2960), 3);
+    r.n_as = 2;
+    CHECK(qs_sup_drill_eval(&b, &r, assets, 3, NULL, 0, NULL, d, sizeof d) == QS_DRILL_FAIL && !strncmp(d, "E-CEN not safe", 14));
+    /* a killed process that did not come back */
+    mk_rec(&r, run0 - S(5), run0, 2, MS(2960), 3);
+    qs_sup_killed_t k2[1] = { { "asset-T2", 2, 2, 0 } };
+    CHECK(qs_sup_drill_eval(&b, &r, assets, 3, k2, 1, NULL, d, sizeof d) == QS_DRILL_FAIL);
+    printf("    no restart: \"%s\"\n", d);
+    CHECK(!strncmp(d, "asset-T2 not restarted", 22));
+    k2[0].restarts_after = 3; k2[0].running = 0;
+    CHECK(qs_sup_drill_eval(&b, &r, assets, 3, k2, 1, NULL, d, sizeof d) == QS_DRILL_FAIL && !strncmp(d, "asset-T2 not restarted", 22));
+    /* a note (fault not applied) */
+    CHECK(qs_sup_drill_eval(&b, &r, assets, 3, NULL, 0, "forecaster not running", d, sizeof d) == QS_DRILL_FAIL);
+    printf("    note:       \"%s\"\n", d);
+    CHECK(!strncmp(d, "forecaster not running; level 2=2", 33));
+    /* the run aborted */
+    r.aborted = 1;
+    CHECK(qs_sup_drill_eval(&b, &r, assets, 3, NULL, 0, NULL, d, sizeof d) == QS_DRILL_FAIL && !strncmp(d, "replay aborted", 14));
+    r.aborted = 0;
+    /* a baseline that is not a stop cannot judge safe states */
+    mk_rec(&b, base0 - S(5), base0, 1, MS(2960), 3);
+    mk_rec(&r, run0 - S(5), run0, 1, MS(2960), 3);
+    CHECK(qs_sup_drill_eval(&b, &r, assets, 3, NULL, 0, NULL, d, sizeof d) == QS_DRILL_FAIL && strstr(d, "baseline not a stop"));
+    mk_rec(&b, base0 - S(5), base0, 2, MS(2960), 3);
+    mk_rec(&r, run0 - S(5), run0, 2, MS(2960), 3);
+    /* the detail never overflows the status field */
+    char small[16];
+    CHECK(qs_sup_drill_eval(&b, &r, assets, 3, k, 2, "forecaster not running", small, sizeof small) == QS_DRILL_FAIL &&
+          strlen(small) == sizeof small - 1);
+}
+
+static void record_and_offsets(void)
+{
+    static qs_sup_rec_t r;
+    char st[3][QS_SUP_ST_MAX] = { "CI.LRL", "CI.SRT", "CI.WBM" };
+    qs_sup_rec_init(&r, "hero-ridgecrest-38457511", (const char (*)[QS_SUP_ST_MAX])st, 3, W0);
+    uint64_t f, dd;
+    int second;
+    CHECK(qs_sup_rec_offsets(&r, &f, &dd, &second) == -1);     /* nothing yet */
+    qs_replay_status_t rs;
+    memset(&rs, 0, sizeof rs);
+    rs.type = QS_ST_REPLAY; rs.phase = QS_REPLAY_START; rs.t0_ns = W0 + S(1);
+    snprintf(rs.corpus_id, sizeof rs.corpus_id, "other-event");
+    CHECK(qs_sup_rec_status(&r, &rs, sizeof rs) == 0);         /* another event's replay is not ours */
+    snprintf(rs.corpus_id, sizeof rs.corpus_id, "hero-ridgecrest-38457511");
+    CHECK(qs_sup_rec_status(&r, &rs, sizeof rs) == 1 && r.started && r.t0_ns == W0 + S(1));
+    CHECK(qs_sup_rec_status(&r, &rs, 10) == 0);                /* short */
+    qs_trigger_status_t t;
+    memset(&t, 0, sizeof t);
+    t.type = QS_ST_TRIGGER;
+    t.source = 0; t.event_seq = 1; t.t_ns = W0 + S(1) + MS(23700); qs_sup_rec_status(&r, &t, sizeof t);
+    t.source = 1; t.event_seq = 2; t.t_ns = W0 + S(1) + T_FIRST; qs_sup_rec_status(&r, &t, sizeof t);
+    t.source = 1; t.event_seq = 2; t.t_ns = W0 + S(1) + T_FIRST + MS(500); qs_sup_rec_status(&r, &t, sizeof t);   /* re-pick */
+    t.source = 0; t.event_seq = 2; t.t_ns = W0 + S(1) + T_FIRST + MS(2410); qs_sup_rec_status(&r, &t, sizeof t);
+    qs_decision_status_t dec;
+    memset(&dec, 0, sizeof dec);
+    dec.type = QS_ST_DECISION; dec.level = 1; dec.event_seq = 2; dec.t_ns = W0 + S(1) + T_DEC - MS(500); dec.event_ns = W0 + S(1) + T_FIRST;
+    qs_sup_rec_status(&r, &dec, sizeof dec);
+    dec.level = 2; dec.t_ns = W0 + S(1) + T_DEC;
+    qs_sup_rec_status(&r, &dec, sizeof dec);
+    dec.level = 2; dec.t_ns = W0 + S(1) + T_DEC + S(1);        /* same level again: the first one counts */
+    qs_sup_rec_status(&r, &dec, sizeof dec);
+    CHECK(r.max_level == 2 && r.dec_t_ns == W0 + S(1) + T_DEC && r.n_dec == 3);
+    CHECK(qs_sup_rec_offsets(&r, &f, &dd, &second) == 0 && f == T_FIRST && dd == T_DEC && second == 0);
+    CHECK(qs_sup_rec_latency(&r) == (int64_t)MS(2960));
+    qs_status_t a;
+    memset(&a, 0, sizeof a);
+    a.type = QS_ST_ASSET;
+    snprintf(a.u.asset.id, sizeof a.u.asset.id, "T1");
+    a.u.asset.state = QS_AS_COMMANDED; qs_sup_rec_status(&r, &a, sizeof a);
+    a.u.asset.state = QS_AS_SAFE; a.u.asset.t_safe_ns = 77; qs_sup_rec_status(&r, &a, sizeof a);
+    CHECK(r.n_as == 1 && r.as[0].state == QS_AS_SAFE && r.as[0].t_safe_ns == 77);
+    rs.phase = QS_REPLAY_ABORT; qs_sup_rec_status(&r, &rs, sizeof rs);
+    CHECK(r.ended && r.aborted);
+}
+
+int main(int argc, char **argv)
+{
+    const char *conf = argc > 1 ? argv[1] : NULL;
+    TH_RUN(conf_parse_and_errors);
+    shipped_procs_conf(conf); printf("%s shipped_procs_conf\n", th_fail_ ? "FAIL" : "ok  ");
+    TH_RUN(argv_expansion);
+    TH_RUN(helpers);
+    TH_RUN(crash_loop_backoff_and_storm);
+    TH_RUN(optional_missing_and_spawn_failure);
+    TH_RUN(boot_order_and_priorities);
+    TH_RUN(shutdown_reverse_order_no_restart);
+    TH_RUN(replay_orchestration);
+    TH_RUN(record_and_offsets);
+    TH_RUN(drill_eval_fixtures);
+    TH_RUN(drill_all_end_to_end);
+    TH_RUN(drill_kill_forecaster_without_forecaster);
+    TH_RUN(drill_stop_and_settings_invalidate);
+    TH_DONE();
+}

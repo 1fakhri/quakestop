@@ -523,6 +523,45 @@ static int ridgecrest_l2(const result_t *r, const qs_decision_status_t **out)
     return 0;
 }
 
+/* Task 7 drill `flatline_station`, predicted on the host with the same core: the supervisor flat-lines
+ * the station that triggers SECOND in the deciding event of a clean baseline, 3 s before that event's
+ * first trigger (QS_DRILL_FAULT_LEAD_NS), and requires the same level and |delta latency| <= 20 ms,
+ * latency = t_decision - the run's own first trigger. */
+static void drill_flatline_second_station_same_decision(void)
+{
+    ev_t e; REQUIRE_EVENT(RIDGECREST, &e);
+    qs_det_settings_t s = defaults();
+    result_t b; static qs_det_t d;
+    run_event(&e, &s, &NO_FAULTS, 0, NULL, NULL, &b, &d);
+    const qs_decision_status_t *bx = NULL;
+    CHECK(ridgecrest_l2(&b, &bx));
+    if (!bx) { free_event(&e); return; }
+    uint64_t t_first = 0, t_second = 0;
+    int first = -1, second = -1;
+    for (int i = 0; i < b.n_tr; i++) {               /* triggers of the deciding event, in order */
+        if (b.tr[i].event_seq != bx->event_seq) continue;
+        if (first < 0) { first = b.tr[i].source; t_first = b.tr[i].t_ns; }
+        else if (b.tr[i].source != first && second < 0) { second = b.tr[i].source; t_second = b.tr[i].t_ns; }
+    }
+    CHECK(second >= 0);
+    if (second < 0) { free_event(&e); return; }
+    faults_t f = { FAULTS_NONE };
+    f.flat_station = second;
+    f.flat_from_s = dsec(t_first, e.q[0].t0_ns) - 3.0;
+    result_t r;
+    run_event(&e, &s, &f, 0, NULL, NULL, &r, &d);
+    const qs_decision_status_t *x = NULL;
+    int ok = ridgecrest_l2(&r, &x);
+    double lb = dsec(bx->t_ns, bx->event_ns), lr = ok ? dsec(x->t_ns, x->event_ns) : 0;
+    printf("    baseline: level 2 %.3f s after the first pick; second trigger %s (+%.3f s); flat from t0+%.2f s\n",
+           lb, e.id[second], dsec(t_second, t_first), f.flat_from_s);
+    if (ok) printf("    drill: level 2 %.3f s after its first pick (mode %d fallback %d healthy 0x%x source %s): dt %+.1f ms\n",
+                   lr, x->mode, x->mode_fallback, x->healthy_mask, e.id[x->source], (lr - lb) * 1e3);
+    CHECK(ok && r.max_level == b.max_level);
+    CHECK(ok && fabs(lr - lb) <= 0.020);
+    free_event(&e);
+}
+
 static void skewed_clock_station_does_not_blind(void)
 {
     ev_t e; REQUIRE_EVENT(RIDGECREST, &e);
@@ -1140,6 +1179,7 @@ int main(int argc, char **argv)
     TH_RUN(napa_no_stop_at_oakland);
     TH_RUN(teleseism_no_decision);
     TH_RUN(dense_fallback_flat_and_stale_still_decides);
+    TH_RUN(drill_flatline_second_station_same_decision);
     TH_RUN(skewed_clock_station_does_not_blind);
     TH_RUN(late_station_keeps_its_pick);
     TH_RUN(packet_disorder_still_decides);

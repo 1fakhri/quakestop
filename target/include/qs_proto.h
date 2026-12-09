@@ -303,7 +303,14 @@ typedef struct {
     uint8_t  policy;              /* QS_POL_* */
     uint8_t  state;               /* QS_PROC_* */
     char     name[32];            /* [A-Za-z0-9_.-]{1,31}, NUL-terminated */
+    /* added in Task 7 (trailing, so the leading layout is unchanged) */
+    uint64_t last_restart_ns;     /* wall ns of the last restart after an unintended death (0 = never) */
+    uint32_t backoff_ms;          /* RESTARTING / BACKOFF: delay before the next restart; else 0 */
+    uint32_t flags;               /* QS_PROC_F_* */
 } qs_process_status_t;
+#define QS_PROC_F_STORM     1     /* restart_storm: >= 5 restarts within 30 s (cleared after 10 s up) */
+#define QS_PROC_F_OPTIONAL  2     /* an optional process (procs.conf optional=1) */
+#define QS_PROC_F_MISSING   4     /* optional and not installed (its binary is absent): state dead */
 /* QS_ST_DRILL: drill lifecycle (statusd `drill` line). */
 #define QS_DRILL_START   0
 #define QS_DRILL_END     1
