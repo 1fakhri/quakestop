@@ -1,7 +1,7 @@
 // DEV ONLY: a stand-in for statusd while the QNX target is unavailable. Never imported by app code.
 // Speaks docs/statusd-protocol.md exactly on 127.0.0.1:5544 (or QS_STATUSD_ADDR's port): hello with
 // "source":"dev-fixture" (the console then shows "Dev fixture · not from QNX"), token auth, the
-// replay / stop / settings commands, and plays fixtures/dev-ridgecrest.jsonl (see dev/make-fixture.ts:
+// replay / stop / settings / reset commands, and plays fixtures/dev-ridgecrest.jsonl (see dev/make-fixture.ts:
 // real waveforms and trigger times, synthetic decisions and assets).
 //
 // Usage: pnpm dev:fake-target
@@ -11,7 +11,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { assertToken, parseEnv } from "../bridge/token.ts";
-import { MAX_LINE, validateCommand } from "../bridge/validate.ts";
+import { MAX_LINE, validateStatusdCommand } from "../bridge/validate.ts";
 import type { FixtureHeader } from "./line-def.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -239,7 +239,7 @@ const server = net.createServer((sock) => {
         continue;
       }
       const req = typeof msg?.req === "string" ? { req: msg.req } : {};
-      const v = validateCommand(msg?.cmd, msg?.args ?? [], raw);
+      const v = validateStatusdCommand(msg?.cmd, msg?.args ?? [], raw);
       if (!v.ok) {
         send(sock, "reply", { ok: false, error: v.error, ...req });
         continue;
@@ -254,6 +254,8 @@ const server = net.createServer((sock) => {
       } else if (v.cmd === "stop") {
         stopReplay();
         send(sock, "reply", { ok: true, ...req });
+      } else if (v.cmd === "reset") {
+        send(sock, "reply", { ok: true, ...req });   // fixture assets have no held state to release
       } else if (v.cmd === "settings") {
         if (play) send(sock, "reply", { ok: false, error: "E_BUSY", ...req });
         else {
@@ -263,7 +265,7 @@ const server = net.createServer((sock) => {
           broadcast("settings", { settings, settings_rev: settingsRev });
         }
       } else {
-        // drills and on-target validate are not simulated by the dev fixture
+        // drills are not simulated by the dev fixture
         send(sock, "reply", { ok: false, error: "E_CMD", ...req });
       }
     }

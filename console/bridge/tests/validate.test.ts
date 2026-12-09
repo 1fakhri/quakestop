@@ -3,7 +3,7 @@ import { randomBytes } from "node:crypto";
 import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { validateCommand, MAX_LINE } from "../validate.ts";
+import { validateCommand, validateStatusdCommand, MAX_LINE, SETTINGS_SCHEMA } from "../validate.ts";
 import { runValidation, settingsHash } from "../runner.ts";
 import { StatusdClient } from "../statusd-client.ts";
 import { Store } from "../db.ts";
@@ -51,6 +51,43 @@ describe("validateCommand", () => {
     expect(ok("settings", [{ vote_k: 1e12 }])).toBe(false);
     expect(ok("settings", [{ "bad key!": 1 }])).toBe(false);
     expect(ok("settings", [{ vote_k: 1 }, { vote_k: 2 }])).toBe(false);
+  });
+  it("reset takes no args or exactly [\"force\"]", () => {
+    expect(ok("reset", [])).toBe(true);
+    expect(ok("reset", ["force"])).toBe(true);
+    expect(ok("reset", ["FORCE"])).toBe(false);
+    expect(ok("reset", ["force", "force"])).toBe(false);
+    expect(ok("reset", [1])).toBe(false);
+  });
+  it("validate is the bridge's: never forwarded to statusd", () => {
+    expect(validateStatusdCommand("validate", ["validation"])).toEqual({ ok: false, error: "E_CMD" });
+    expect(validateStatusdCommand("reset", ["force"]).ok).toBe(true);
+    expect(validateStatusdCommand("replay", ["a"]).ok).toBe(true);
+  });
+  it("settings: statusd's keys with the detector's ranges, nothing else", () => {
+    expect(Object.keys(SETTINGS_SCHEMA).sort()).toEqual(
+      ["detrig_ratio", "event_close_s", "glitch_veto", "lta_s", "mmi_slow", "mmi_stop", "spike_veto", "sta_s", "trigger_ratio", "vote_k", "vote_window_s"],
+    );
+    const edges: [string, number, number][] = [
+      ["sta_s", 0.05, 2], ["lta_s", 2, 120], ["trigger_ratio", 1.5, 50], ["detrig_ratio", 1, 50], ["vote_k", 1, 32],
+      ["vote_window_s", 0.5, 30], ["mmi_slow", 1, 10], ["mmi_stop", 1, 12], ["event_close_s", 5, 600],
+    ];
+    for (const [k, lo, hi] of edges) {
+      expect(ok("settings", [{ [k]: lo }])).toBe(true);
+      expect(ok("settings", [{ [k]: hi }])).toBe(true);
+      expect(ok("settings", [{ [k]: lo - 0.01 }])).toBe(false);
+      expect(ok("settings", [{ [k]: hi + 0.01 }])).toBe(false);
+    }
+    expect(ok("settings", [{ vote_k: 2.5 }])).toBe(false);
+    for (const k of ["spike_veto", "glitch_veto"]) {
+      expect(ok("settings", [{ [k]: true }])).toBe(true);
+      expect(ok("settings", [{ [k]: 0 }])).toBe(true);
+      expect(ok("settings", [{ [k]: 2 }])).toBe(false);
+      expect(ok("settings", [{ [k]: "true" }])).toBe(false);
+    }
+    expect(ok("settings", [{ mode: 1 }])).toBe(false);               // not a setting
+    expect(ok("settings", [{ trig_ratio: 5 }])).toBe(false);         // the conf key, not the wire key
+    expect(ok("settings", [{ vote_k: 2, sta_s: 0.2, lta_s: 10, trigger_ratio: 5, mmi_stop: 4 }])).toBe(true);
   });
   it("rejects oversized serialised lines with E_SIZE", () => {
     expect(validateCommand("settings", [{ k: 1 }], "x".repeat(MAX_LINE + 1))).toEqual({ ok: false, error: "E_SIZE" });

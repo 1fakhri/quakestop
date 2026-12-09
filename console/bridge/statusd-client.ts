@@ -1,6 +1,6 @@
 import net from "node:net";
 import { EventEmitter } from "node:events";
-import { MAX_LINE, validateCommand } from "./validate.ts";
+import { MAX_LINE, validateStatusdCommand } from "./validate.ts";
 import type { ConnInfo, Hello, Line, Reply, StateLine, EventLine } from "./types.ts";
 
 export interface StatusdClientOptions {
@@ -117,10 +117,10 @@ export class StatusdClient extends EventEmitter<Events> {
     if (wasUp) this.emit("conn", { status: "disconnected" });
   }
 
-  /** Send an allow-listed command; resolves with statusd's reply. */
+  /** Send an allow-listed command; resolves with statusd's reply. `validate` never goes to statusd. */
   sendCommand(cmd: string, args: unknown[]): Promise<Reply> {
     const line = JSON.stringify({ cmd, args, req: `b${++this.reqN}` });
-    const v = validateCommand(cmd, args, line);
+    const v = validateStatusdCommand(cmd, args, line);
     if (!v.ok) return Promise.reject(new Error(v.error));
     if (!this._connected || !this.socket) return Promise.reject(new Error("statusd not connected"));
     const req = `b${this.reqN}`;
