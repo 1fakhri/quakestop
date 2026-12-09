@@ -53,11 +53,25 @@ static void status_messages_fit(void)
     CHECK(sizeof(qs_replay_status_t) <= QS_MSGQ_MAX);
 }
 
+/* Status message types must sit above QNX's system message range (_IO_MAX = 0x1FF) so a
+ * dispatch-layer statusd (message_attach) can receive them; all distinct. */
+static void status_types_above_io_max(void)
+{
+    const unsigned t[] = { QS_ST_DECISION, QS_ST_ASSET, QS_ST_HEALTH, QS_ST_PROCESS, QS_ST_BUDGET, QS_ST_REPLAY };
+    int ok = 1;
+    for (unsigned i = 0; i < sizeof t / sizeof t[0]; i++) {
+        if (t[i] <= 0x1FFu || t[i] > 0xFFFFu) ok = 0;            /* fits uint16_t type */
+        for (unsigned j = 0; j < i; j++) if (t[i] == t[j]) ok = 0;
+    }
+    CHECK(ok);
+}
+
 int main(void)
 {
     TH_RUN(fifo_order_and_empty);
     TH_RUN(full_queue_drops_oldest);
     TH_RUN(rejects_bad_lengths_and_truncates);
     TH_RUN(status_messages_fit);
+    TH_RUN(status_types_above_io_max);
     TH_DONE();
 }

@@ -212,11 +212,13 @@ int main(int argc, char **argv)
     struct sched_param sp = { .sched_priority = prio };
     if ((errno = pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp)) != EOK)
         perror("replayer: SCHED_FIFO");
-    if (uid >= 0 && drop_to_uid((uid_t)uid) != 0) return 1;
-
+    /* Link threads (explicit SCHED_FIFO) are created while still root: a non-root process may
+     * be refused explicit real-time scheduling. They keep working after the uid drop because
+     * PROCMGR_AID_CONNECTION is retained for the non-root domain. */
     g_statusd = qs_link_start(QS_CH_STATUSD, LINK_PRIO, LINK_TMO_MS);
     g_detector = qs_link_start(QS_CH_DETECTOR, LINK_PRIO, LINK_TMO_MS);
     if (!g_statusd || !g_detector) { perror("replayer: link threads"); return 1; }
+    if (uid >= 0 && drop_to_uid((uid_t)uid) != 0) return 1;
 
     for (int i = 0; i < g_n; i++) {
         rstation_t *s = &g_st[i];

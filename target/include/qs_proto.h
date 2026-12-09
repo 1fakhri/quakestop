@@ -36,13 +36,19 @@ typedef struct {
  *   healthy_mask bit i = !(flags_i & QS_H_EXCLUDE_MASK) */
 #define QS_H_EXCLUDE_MASK  (QS_H_GAP | QS_H_STALE | QS_H_FLAT | QS_H_SKEW)
 
-/* Status message types */
-#define QS_ST_DECISION  1
-#define QS_ST_ASSET     2
-#define QS_ST_HEALTH    3
-#define QS_ST_PROCESS   4
-#define QS_ST_BUDGET    5
-#define QS_ST_REPLAY    6   /* sent as qs_replay_status_t (below), not qs_status_t */
+/* Status message types (first uint16_t of every message to qs/statusd). Kept above QNX's
+ * system/io message range (_IO_BASE 0x100 .. _IO_MAX 0x1FF) so statusd can use the dispatch
+ * layer (message_attach(dpp, NULL, QS_ST_MIN, QS_ST_MAX, ...)) next to name_attach's
+ * _IO_CONNECT handling. */
+#define QS_ST_BASE      0x200
+#define QS_ST_DECISION  (QS_ST_BASE + 1)
+#define QS_ST_ASSET     (QS_ST_BASE + 2)
+#define QS_ST_HEALTH    (QS_ST_BASE + 3)
+#define QS_ST_PROCESS   (QS_ST_BASE + 4)
+#define QS_ST_BUDGET    (QS_ST_BASE + 5)
+#define QS_ST_REPLAY    (QS_ST_BASE + 6)   /* sent as qs_replay_status_t (below), not qs_status_t */
+#define QS_ST_MIN       QS_ST_DECISION
+#define QS_ST_MAX       QS_ST_REPLAY
 
 typedef struct {
     uint16_t type;                /* QS_ST_* */
