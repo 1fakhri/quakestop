@@ -19,7 +19,7 @@
  *            (writer uid or root; EPERM otherwise). See qs_devctl.h.
  * A 100 ms timer pulse re-evaluates each station's live flags (STALE when no packet for > 1 s of
  * monotonic time) and, whenever a station's flags change, posts a QS_ST_HEALTH qs_status_t to a
- * qs_link (common/qs_link.h): a bounded drop-oldest queue drained by a separate SCHED_FIFO 10
+ * qs_link (common/qs_link.h): a bounded drop-oldest queue drained by a separate SCHED_FIFO 25
  * thread that owns the qs/statusd connection and bounds every MsgSend with TimerTimeout. No
  * resource-manager thread ever blocks on statusd: a hung or dead statusd costs queue slots only.
  * Handlers never print (stdout can block); -v logs flag changes from the tick only.
@@ -55,7 +55,7 @@ struct station_ocb;
 #define QS_MAX_STATIONS 32
 #define QS_WRITE_MAX    8
 #define QS_RM_PRIO      50
-#define QS_STATUS_PRIO  10     /* statusd sender thread: below every decision-path thread */
+#define QS_STATUS_PRIO  QS_TELEMETRY_PRIO   /* statusd sender thread (25): below every decision-path thread */
 #define QS_STATUS_TMO_MS 200   /* bound on each MsgSend to statusd */
 
 typedef struct station_ocb {

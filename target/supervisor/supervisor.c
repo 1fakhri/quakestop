@@ -58,7 +58,7 @@
 #define CONF_DEFAULT   "/data/quakestop/procs.conf"
 #define CONF_MAX       16384
 #define PC_DEATH       (_PULSE_CODE_MINAVAIL + 1)
-#define LINK_PRIO      25
+#define LINK_PRIO      QS_TELEMETRY_PRIO
 #define LINK_TMO_MS    200
 #define RESEND_1_NS    1500000000ull     /* table resends after statusd (re)starts */
 #define RESEND_2_NS    4000000000ull

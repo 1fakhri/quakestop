@@ -41,6 +41,7 @@ EOF
 
 target_part() {
   local mode="$1" deploy="$2"
+  command -v ssh >/dev/null 2>&1 || fail "ssh is not installed in WSL ($DIST): run, as root in WSL, bash $HERE/scripts/wsl-setup.sh (installs openssh-client and the key)"
   # QEMU
   local up=0
   if [ -f "$QSTI/qemu.pid" ] && kill -0 "$(cat "$QSTI/qemu.pid")" 2>/dev/null; then up=1; fi

@@ -41,7 +41,7 @@
  *    shows only in the assets' next status: unchanged); settings writes settings.conf atomically
  *    (tmp + fsync + rename), pulses qs/detector QS_PC_SETTINGS with the new rev, and the `settings`
  *    line follows the detector's QS_DN_SETTINGS note.
- *  - wave (20): an extra low-priority reader of /dev/qs/station/<id> (O_NONBLOCK, poll): 100 -> 50 Hz
+ *  - wave (18): an extra low-priority reader of /dev/qs/station/<id> (O_NONBLOCK, poll): 100 -> 50 Hz
  *    Z decimation and the station's STA/LTA ratio with the active settings, one `wave` line per
  *    100 ms packet. It never writes to a station or blocks the detector (station_rm gives every
  *    reader its own cursor).
@@ -96,7 +96,7 @@ _Static_assert(OUT_RING >= QS_SD_CONNECT_MAX + 64 * 1024, "OUT_RING must hold th
 #define AUTH_DEADLINE_NS (2ull * QS_NS_PER_S)
 #define SUP_TIMEOUT_NS  500000000ull
 #define TICK_NS         100000000ull
-#define WAVE_PRIO       20
+#define WAVE_PRIO       18               /* display only: below the forecaster, above the hog */
 #define SVC_UID_DEFAULT 1002
 #define WRITER_UID_DEFAULT 1001
 #define SVC_GID_DEFAULT 1002
@@ -116,7 +116,7 @@ static pthread_mutex_t g_core, g_net, g_parse;
 static qs_det_conf_t g_conf_base;          /* settings.conf at start: mode / stations / assets kept on rewrite */
 static int g_wake[2] = { -1, -1 };
 static atomic_int g_wave_rescan;
-#define SUPLINK_PRIO       25
+#define SUPLINK_PRIO       QS_TELEMETRY_PRIO
 #define SUPLINK_TIMEOUT_MS 200
 static qs_link_t *g_suplink;              /* status copies to qs/supervisor (NULL: none) */
 static atomic_int g_ready;                 /* set after the uid drop: the worker runs nothing before */
@@ -1045,7 +1045,7 @@ int main(int argc, char **argv)
     if (start_thread(worker_thread, NULL, g_prio) || start_thread(net_thread, NULL, g_prio) ||
         start_thread(wave_thread, NULL, WAVE_PRIO)) { perror("statusd: threads"); return 1; }
     /* the supervisor's copy of the run statuses (drill evaluation, Task 7): drop-oldest, never blocks
-     * this loop. FIFO 25: below statusd itself, above the cpu_hog drill's load (15). */
+     * this loop. QS_TELEMETRY_PRIO (25): below statusd itself, above the cpu_hog drill's load (15). */
     g_suplink = qs_link_start(QS_CH_SUPERVISOR, SUPLINK_PRIO, SUPLINK_TIMEOUT_MS);
     if (!g_suplink) logf_("statusd: qs_link qs/supervisor: %s (drills cannot be judged)", strerror(errno));
     pthread_sigmask(SIG_UNBLOCK, &blk, NULL);

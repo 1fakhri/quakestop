@@ -46,6 +46,9 @@
 
 /* ---- replay phases ---- */
 #define QS_SUP_DEV_TIMEOUT_NS   3000000000ull     /* station_rm devices to appear (then go on, logged) */
+#define QS_SUP_ASSET_WAIT_NS    6000000000ull     /* after the detector restart: every asset heartbeat-fed  */
+#define QS_SUP_HB_FRESH_NS      400000000ull      /* an asset status this long after the detector spawn
+                                                   * (> the 200 ms watchdog) that is not degraded = fed  */
 #define QS_SUP_DET_SETTLE_NS    1500000000ull     /* detector up -> heartbeats flowing, watchdogs recovered (0.5 s) */
 #define QS_SUP_RESET_GAP_NS     1000000000ull     /* drill runs: QS_PC_RESET, again after 1 s ... */
 #define QS_SUP_RESET_TAIL_NS    500000000ull      /* ... then the replayer 0.5 s later           */
@@ -65,6 +68,8 @@
 #define QS_DRILL_SETTLE_MIN_NS  1000000000ull     /* after the replayer exits (status links drain)       */
 #define QS_DRILL_SETTLE_MAX_NS  30000000000ull    /* then give up waiting for safe states / restarts     */
 #define QS_DRILL_DURATION_S     70u               /* default replay length of drill runs (procs.conf)   */
+#define QS_DRILL_DURATION_MIN_S 30u               /* procs.conf lower bound; the baseline check is exact */
+#define QS_DRILL_MARGIN_NS      5000000000ull     /* the replay runs this long past the latest fault      */
 
 /* ---- roles ---- */
 enum { QS_ROLE_OTHER, QS_ROLE_STATUSD, QS_ROLE_ASSET, QS_ROLE_FORECASTER, QS_ROLE_STATION_RM, QS_ROLE_DETECTOR,
@@ -142,6 +147,7 @@ typedef struct {
     uint64_t t_start_wall;            /* the run began: asset safe states must be newer */
     uint64_t t0_ns;                   /* replay START t0 (wall ns of sample 0); 0 = not seen */
     int      started, ended, aborted, exit_ok, faulted;
+    int      t0_est;                  /* no START status: t0 estimated from the spawn (never a baseline) */
     int      max_level;               /* highest decided level (0 = none) */
     uint64_t dec_t_ns, dec_event_ns;  /* the first decision at max_level: t_decision, its event's first trigger */
     uint32_t dec_seq;
@@ -162,15 +168,20 @@ int  qs_sup_rec_status(qs_sup_rec_t *r, const void *msg, size_t len);
 int  qs_sup_rec_offsets(const qs_sup_rec_t *r, uint64_t *first_rel, uint64_t *dec_rel, int *second_st);
 /* decision latency = t_decision - the event's first trigger (each run's own: offsets cancel) */
 int64_t qs_sup_rec_latency(const qs_sup_rec_t *r);
+/* the replay length a drill needs, from the baseline's offsets: the decision and the latest
+ * requested fault, plus QS_DRILL_MARGIN_NS (ns after t0) */
+uint64_t qs_sup_drill_need_ns(unsigned faults, uint64_t first_rel, uint64_t dec_rel);
 
 typedef struct { char name[QS_SUP_NAME_MAX]; uint32_t restarts_before, restarts_after; int running; } qs_sup_killed_t;
 /* Pass criteria: same level as the baseline; |delta latency| <= 20 ms; baseline a stop (level 2) and
  * every asset in `assets` reached its safe state in this run (state SAFE, t_safe after the run's
  * start); every killed process restarted (restarts_after > restarts_before) and running; the run not
- * aborted; no `note` (a fault that could not be applied, e.g. "forecaster not running").
- * Returns QS_DRILL_PASS / QS_DRILL_FAIL; detail = "[<first failed check>; ]level <run>=<base>, dt <+x.x> ms,
- * <n>/<N> safe[, rst <killed>=<restarts> ...]" (truncated to cap; the drill START detail says whether
- * the baseline was reused or run first). */
+ * aborted; no `note` (a fault that was not in effect, e.g. "no forecaster", "fault kill_asset not
+ * applied", "qs_hog not running during detection (exit 1)").
+ * Returns QS_DRILL_PASS / QS_DRILL_FAIL; detail = "level <run>=<base>, dt <+x.x> ms, <n>/<N> safe
+ * [, rst <killed>=<restarts> ...][; <first failed check>]": the numbers first, so a short status
+ * field (63 chars) always carries them; only the reason is cut. Killed names are short ("fc", the
+ * asset id). The drill START detail says whether the baseline was reused or run first. */
 int  qs_sup_drill_eval(const qs_sup_rec_t *base, const qs_sup_rec_t *run, const char (*assets)[QS_SUP_NAME_MAX],
                        int n_assets, const qs_sup_killed_t *k, int nk, const char *note, char *detail, size_t cap);
 
@@ -178,6 +189,7 @@ int  qs_sup_drill_eval(const qs_sup_rec_t *base, const qs_sup_rec_t *run, const 
 typedef struct {
     int      state;                   /* QS_PROC_* */
     int      pid, alive, want, stopping, killed, started;
+    int      respawn;                 /* stopped to be started again (a run's restart): reported restarting */
     uint64_t t_stop, t_start, t_due, backoff_ns, last_restart_wall;
     uint32_t restarts;
     int      streak, storm, missing;
@@ -190,16 +202,19 @@ enum { QS_RP_IDLE, QS_RP_STOP_OLD, QS_RP_START_RM, QS_RP_START_DET, QS_RP_RESET,
        QS_RP_SETTLE };
 
 typedef struct {
-    int      active, phase, abort, drill, no_replay, resets, replayer_pid;
-    unsigned faults, f_done;
+    int      active, phase, abort, failed, drill, no_replay, resets, replayer_pid;
+    unsigned faults, f_done, f_applied;   /* requested, attempted, actually in effect */
     uint32_t limit_s;
+    uint64_t t_det_wall;              /* the new detector's spawn (asset heartbeat freshness) */
+    uint64_t hog_spawn_wall, hog_exit_wall;
+    int      hog_exit_sig, hog_exit_code;
     uint64_t t_phase, t_exit, t_spawn_wall;
     uint64_t first_rel, dec_rel;      /* from the baseline: first trigger, decision (ns after t0) */
     int      flat_st;                 /* baseline station index that triggered second (-1 none) */
     int      flat_done, flat_cleared;
     uint32_t rst0_fc, rst0_as;
     int      killed_fc, killed_as;
-    char     note[48];
+    char     note[64];
     qs_sup_rec_t rec;
 } qs_sup_run_t;
 
@@ -208,7 +223,7 @@ typedef struct {
     int      active, phase, baseline_ran;
     unsigned faults;
     char     name[24];
-    char     note[48];
+    char     note[64];
     qs_sup_rec_t base;
 } qs_sup_drill_t;
 

@@ -788,7 +788,11 @@ section4() {
 #   - the real $QS/procs.conf: statusd, the assets, station_rm and the detector come up at their
 #     procs.conf priorities; drills over qsctl: cpu_hog, flatline_station and kill_asset pass;
 #     kill_forecaster and all need the forecaster (Task 8b): without it they fail with
-#     "forecaster not running" (KNOWN, not a failure)
+#     "no forecaster" (KNOWN, not a failure). Every end detail, cut to the console's 63 chars,
+#     still starts with the numbers (level, dt, n/N safe, restart counts)
+#   - telemetry under the hog (docs/priorities.md): during cpu_hog's hog window asset lines keep
+#     arriving on the statusd TCP stream and no asset shows offline; io-sock/io-pkt and sshd
+#     priorities are logged from pidin (warning if <= 15)
 #   - SIGTERM: the children stop in reverse order, nothing is left running
 # --------------------------------------------------------------------------------------------
 s5_wait_log() { # s5_wait_log <pattern> <file> <seconds>
@@ -805,8 +809,19 @@ s5_drill() { # s5_drill <name> <expect: pass|fail-noforecaster>
     start=$(grep "drill start name=$1 " "$S5/sup.log" | tail -1 | sed 's/.*drill start //')
     case "$2:$line" in
         pass:*result=pass*) ok "drill $1: $line ($start)" ;;
-        fail-noforecaster:*result=fail*"forecaster not running"*) known "drill $1 without a forecaster (Task 8b): $line" ;;
+        fail-noforecaster:*result=fail*"no forecaster"*) known "drill $1 without a forecaster (Task 8b): $line" ;;
         *) bad "drill $1: $line ($start)" ;;
+    esac
+    # what the console gets: the detail cut to qs_drill_status_t's 63 chars, numbers first
+    D63=$(echo "$line" | sed 's/.*detail=//' | cut -c1-63)
+    case "$1:$D63" in
+        kill_forecaster:"no forecaster") ;;        # no run: nothing to measure
+        *) echo "$D63" | grep -Eq '^level [0-9]=[0-9], dt [-+][0-9]+\.[0-9] ms, [0-9]+/[0-9]+ safe' \
+               && ok "drill $1 detail (63 chars) carries the numbers: $D63" || bad "drill $1 detail numbers: '$D63'" ;;
+    esac
+    case "$1" in
+        kill_asset|all) echo "$D63" | grep -q "rst .*$KA=[1-9]" && ok "drill $1: $KA restarted (in the 63 chars)" \
+                            || bad "drill $1: no '$KA=<n>' restart count in '$D63'" ;;
     esac
 }
 section5() {
@@ -843,9 +858,39 @@ section5() {
         known "forecaster not installed (optional until Task 8b): reported, not restarted"
         FC=fail-noforecaster
     else FC=pass; fi
-    pidin -p detector -F "%a %b %p %N" 2>/dev/null | sed 's/^/       /' | head -5
+    KA=$(sed -n 's/^drill_asset=//p' "$QS/procs.conf" | head -1); KA=${KA:-T2}
+    NAS5=$(grep -c '^proc .*role=asset' "$QS/procs.conf")
+    # system processes vs the hog (docs/priorities.md): logged, warning only
+    for n in io-sock io-pkt-v6-hc io-pkt-v4-hc io-pkt sshd; do
+        pidin -p "$n" >"$S5/pidin.$n" 2>/dev/null || continue
+        grep -q "$n" "$S5/pidin.$n" || continue
+        sed 's/^/       /' "$S5/pidin.$n" | head -8
+        lo=$(awk '{ for (i = 1; i <= NF; i++) if ($i ~ /^[0-9]+[a-z]$/) print $i + 0 }' "$S5/pidin.$n" | sort -n | head -1)
+        if [ -n "$lo" ] && [ "$lo" -le 15 ]; then echo "  WARN $n has a thread at priority $lo (<= the hog's 15): the TCP stream / ssh may stall during cpu_hog"
+        else echo "  note $n lowest thread priority ${lo:-?} (above the hog's 15)"; fi
+    done
+    # the console's view of the drills: the statusd TCP stream (token from qs.env, never printed)
+    if command -v nc >/dev/null 2>&1 && [ -f "$QS/qs.env" ]; then
+        TOK=$(sed -n 's/^QS_TOKEN=//p' "$QS/qs.env" | head -1)
+        { echo "{\"auth\":\"$TOK\"}"; sleep 420; } | nc 127.0.0.1 "${QS_STATUSD_PORT:-5544}" >"$S5/stream" 2>&1 & bg $!
+        TOK=""
+    else echo "  note: no nc or qs.env: the telemetry-under-hog check is skipped"; fi
 
     s5_drill cpu_hog pass
+    if [ -s "$S5/stream" ]; then
+        # the hog window: from its "running" process line to its next one (dead)
+        W=$(awk '/"type":"process"/ && /"name":"qs_hog"/ { if (/"state":"running"/ && !s) s = NR; else if (s && !e && !/"state":"running"/) e = NR }
+                 END { print s + 0, e + 0 }' "$S5/stream")
+        ws=${W% *}; we=${W#* }
+        if [ "$ws" -gt 0 ] && [ "$we" -gt "$ws" ]; then
+            nas=$(sed -n "${ws},${we}p" "$S5/stream" | grep -c '"type":"asset"')
+            nst=$(sed -n "${ws},${we}p" "$S5/stream" | grep -c '"type":"state"')
+            noff=$(sed -n "${ws},${we}p" "$S5/stream" | grep '"type":"state"' | grep -c '"state":"offline"')
+            [ "$nas" -ge "$NAS5" ] && [ "$noff" = 0 ] \
+                && ok "telemetry under the hog: $nas asset lines, $nst state lines, no asset offline" \
+                || bad "telemetry under the hog: $nas asset lines (want >= $NAS5), $noff state lines with an offline asset ($nst state lines)"
+        else bad "telemetry under the hog: no qs_hog running/dead process lines on the stream ($W)"; fi
+    fi
     grep -q "baseline: clean replay first" "$S5/sup.log" && ok "first drill ran its own clean baseline replay" || bad "first drill: no baseline note"
     grep -q "drill fault cpu_hog pid=[0-9]* prio=15" "$S5/sup.log" && ok "qs_hog ran at FIFO 15" || bad "no qs_hog fault line"
     s5_drill flatline_station pass

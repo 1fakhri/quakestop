@@ -371,6 +371,13 @@ _Static_assert(sizeof(qs_det_note_t) <= QS_ST_MSG_MAX, "qs_det_note_t exceeds QS
 #define QS_CH_STATUSD          "qs/statusd"
 #define QS_CH_ASSET_PREFIX     "qs/asset/"          /* + "<id>" */
 #define QS_CH_SUPERVISOR       "qs/supervisor"
+
+/* ---- priority layout (SCHED_FIFO; the table and the reasons: docs/priorities.md) ----
+ * decision path 50-60 > supervisor 40 > statusd 30 > telemetry 25 > forecaster 20 > statusd wave
+ * reader 18 > qs_hog 15 (the cpu_hog drill's load). Every qs_link / status sender thread runs at
+ * QS_TELEMETRY_PRIO, so status lines and the detector's re-open of a restarted asset never starve
+ * under the hog. */
+#define QS_TELEMETRY_PRIO      25
 #define QS_CH_FORECASTER       "qs/forecaster"
 
 /* Detector settings, written by statusd (atomically: tmp + rename in the same directory) and read by

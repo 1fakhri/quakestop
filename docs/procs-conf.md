@@ -12,7 +12,7 @@ One item per line. `#` starts a comment line. Blank lines are ignored. Lines may
 | `boot_event` | = `drill_event` | the event whose stations station_rm and the detector start with at boot (`none`: they wait for the first replay) |
 | `drill_event` | `hero-ridgecrest-38457511` | the event every drill replays (`[a-z0-9_-]{1,64}`) |
 | `drill_asset` | none | the asset id `kill_asset` kills; must be an `asset=` of an entry |
-| `drill_duration_s` | 70 | `--duration` for drill replays (20..600) |
+| `drill_duration_s` | 70 | `--duration` for drill replays (30..600). It must also cover the baseline's decision, the drill's latest fault and 5 s: otherwise the drill is refused (`drill_duration_s 40 < 44 s needed`), either at the command when a baseline exists or right after the baseline run |
 
 ### Processes (`proc field=value ...`)
 At most 24 entries. Fields come in any order, with `args=` last (it takes the rest of the line).
@@ -33,26 +33,36 @@ At most 24 entries. Fields come in any order, with `args=` last (it takes the re
 ## What the supervisor does with it
 - **Boot**: spawns `statusd`, every `asset`, the `forecaster` and every `other` in table order. Then it spawns `station_rm` for `boot_event`'s stations (read from the `.qsr` headers in `<corpus>/<event>/`, sorted, like statusd's `/dev/qs/station/` scan). The `detector` follows once `/dev/qs/station/<id>` all exist (3 s at most), with the same list.
 - **Restart** (`restart=always`, any death it did not ask for): the first restart comes after 0.1 s, then 0.2, 0.4, 0.8, 1.6 and 3.2 s, capped at 5 s. The streak resets once a process has been up for 10 s. 5 restarts within 30 s log `restart_storm name=<n>` and set `storm:true` on the process line until it has been up for 10 s. Restarts keep going (with backoff): a demo should heal on its own.
-- **Replay** (statusd's `replay`): the supervisor replies `OK`, `BUSY` (a replay or drill is running) or `BADARG` (bad id, no corpus directory, no `event.conf`, no `.qsr`) at once. Then, without blocking the caller, it SIGTERMs the old replayer, hog, detector and station_rm, restarts `station_rm` for exactly the event's stations, and restarts the detector with them once the devices exist. After 1.5 s it spawns the replayer. statusd has already sent `QS_PC_RESET` before forwarding, and the supervisor does not repeat it. These intended restarts do not count as restarts.
+- **Replay** (statusd's `replay`): the supervisor replies `OK`, `BUSY` (a replay or drill is running) or `BADARG` (bad id, no corpus directory, no `event.conf`, no `.qsr`) at once. Then, without blocking the caller, it works through these steps:
+  - It SIGTERMs the old replayer, hog, detector and station_rm.
+  - It restarts `station_rm` for exactly the event's stations, then the detector with them once the devices exist.
+  - It spawns the replayer at least 1.5 s later, and only once every asset has sent a status that is not `protection_degraded` at least 400 ms after the new detector's spawn. That proves the heartbeats reach it, so no replay starts on a degraded line.
+  - statusd has already sent `QS_PC_RESET` before forwarding, and the supervisor does not repeat it.
+
+  These intended restarts do not count as restarts, and their process lines say `restarting`, never `dead`. Two cases fail the run, with no replay and a `run failed event=<id>: <why>` log line (for a drill, its end detail):
+  - the assets are still degraded after 6 s: `assets protection_degraded after detector restart`;
+  - the old station_rm (or detector) survives SIGTERM and SIGKILL for 5 s: `old station_rm did not exit`, so the replay never runs on the wrong station set. The detector comes back on the old stations.
+- **A replay without a START status** (the replayer's status link lost) gets an estimated t0 and is never recorded as a drill baseline.
 - **Stop**: SIGTERM to the replayer and the hog, the flatline injection cleared, and a running drill ended as `fail` "stopped by operator".
 - **Shutdown** (SIGTERM/SIGINT to the supervisor): stops the entries one at a time in reverse table order (SIGTERM, then SIGKILL after 2 s), then exits.
 
 ## Drills
-`drill <name>` replays `drill_event` with a fault, compared with a baseline. The baseline is the last clean, unfaulted replay of `drill_event` in this supervisor's life: a console replay counts. A settings change the detector applied (`QS_DN_SETTINGS` a=1) drops it. Without a baseline, the drill first runs one, and the start line's detail says so (`baseline: clean replay first`, or `baseline: reused (clean replay N s ago)`). Each drill run sends `QS_PC_RESET` 0 to every asset twice after the detector settles, before the replay starts.
+`drill <name>` replays `drill_event` with a fault, compared with a baseline. The baseline is the last clean, unfaulted replay of `drill_event` in this supervisor's life: a console replay counts. A settings change the detector applied (`QS_DN_SETTINGS` a=1) drops it. A replay whose t0 was estimated never counts. Without a baseline, the drill first runs one, and the start line's detail says so (`baseline: clean replay first`, or `baseline: reused (clean replay N s ago)`). Each drill run sends `QS_PC_RESET` 0 to every asset twice after the detector settles, before the replay starts.
 
 Faults are timed from the baseline, relative to the replay's t0 (the replayer's `START` status):
 | drill | fault |
 |---|---|
 | `cpu_hog` | `qs_hog -t 4 -p 15 -s 20` (the `hog` entry), spawned 3 s before the baseline's first trigger |
 | `flatline_station` | `DCMD_QS_INJECT` flatline, 3 s before the first trigger, on the station that triggered second in the baseline's deciding event; cleared at the end |
-| `kill_forecaster` | SIGKILL to the forecaster 0.5 s after the first trigger. With no forecaster running, the drill fails at once with "forecaster not running" |
+| `kill_forecaster` | SIGKILL to the forecaster 0.5 s after the first trigger. With no forecaster running, the drill fails at once with "no forecaster" |
 | `kill_asset` | SIGKILL to `drill_asset`'s controller 2 s after the baseline's decision (mid-braking) |
 | `all` | all four |
 
 The drill passes when all of these hold:
+- Every requested fault was in effect. A fault that never happened fails the drill: `fault <drill> not applied`, for example when the replay ended before kill_asset's time. `qs_hog` must be alive from before the run's first trigger until after its decision, or the drill fails with `qs_hog not running during detection (exit N)`.
 - The level is the same as the baseline's.
 - `|Δt| ≤ 20 ms`, where t is the decision latency measured from each run's own first trigger of the deciding event.
 - Every asset reached its safe state during the faulted run.
 - Every killed process was restarted (restarts ≥ 1) and is running.
 
-The end line's detail starts with the first failed check, then the numbers, all truncated to 63 characters: `[<reason>; ]level <run>=<base>, dt <±x.x> ms, <n>/<N> safe[, rst <name>=<k> ...]`.
+The end line's detail carries the numbers first, then the first failed check: `level <run>=<base>, dt <±x.x> ms, <n>/<N> safe[, rst <fc|asset id>=<k> ...][; <reason>]`. The status field holds 63 characters, so only the reason can be cut. The worst `all` case, `level 2=2, dt +0.0 ms, 3/5 safe, rst fc=1 T2=1; no forecaster`, fits whole. The supervisor log has the full detail. Priorities: docs/priorities.md.

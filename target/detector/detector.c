@@ -37,7 +37,7 @@
  *  - QS_ST_DETNOTE (escalation accepted/rejected, fallback, event end, settings, station lost/
  *    opened): qs/statusd, and the log.
  * Nothing on the decision path can block on a peer: pulses never block, and status messages are
- * queued to qs_link threads (SCHED_FIFO 10, bounded MsgSend, drop-oldest). The asset and
+ * queued to qs_link threads (SCHED_FIFO QS_TELEMETRY_PRIO 25, bounded MsgSend, drop-oldest). The asset and
  * forecaster connections are also owned by qs_link threads (name_open retried once per second,
  * so a restarted asset is re-opened within ~1 s; a failed pulse reports the link broken).
  * Log lines (key=value) are queued after the lock is released.
@@ -71,7 +71,7 @@
 
 #define CONF_DEFAULT  QS_SETTINGS_CONF_DEFAULT
 #define STATION_DIR   "/dev/qs/station"
-#define LINK_PRIO     10
+#define LINK_PRIO     QS_TELEMETRY_PRIO   /* every qs_link thread (docs/priorities.md) */
 #define LINK_TMO_MS   200
 #define HB_NS         50000000ull     /* heartbeat period (asset watchdog trips at 200 ms) */
 #define HB_STALL_NS   150000000ull    /* no heartbeat while the station loop is silent this long */

@@ -25,7 +25,7 @@
  *     detector is not an error); the replay loop only calls MsgSendPulse. It lets the detector
  *     run its time-based checks in step with the replay even while no packet arrives.
  *   qs_replay_status_t QS_REPLAY_START before the first packet and QS_REPLAY_END (or _ABORT on
- *     SIGINT/SIGTERM/write error) at the end -> qs/statusd, queued to a SCHED_FIFO 10 link
+ *     SIGINT/SIGTERM/write error) at the end -> qs/statusd, queued to a SCHED_FIFO 25 link
  *     thread that bounds each MsgSend with TimerTimeout; at exit the replayer waits at most
  *     500 ms for the queue to drain. Non-fatal if statusd is absent or hung.
  * --uid N: before setuid(N) the replayer keeps PROCMGR_AID_CONNECTION for the non-root domain
@@ -57,7 +57,7 @@
 
 #define MAX_ST      32
 #define SLACK_NS    2000000ull     /* a pulse up to 2 ms early still delivers (tick rounding) */
-#define LINK_PRIO   10             /* status/detector link threads: below the replay loop */
+#define LINK_PRIO   QS_TELEMETRY_PRIO   /* status/detector link threads: 25, below the replay loop */
 #define LINK_TMO_MS 200
 
 typedef struct {

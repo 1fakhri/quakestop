@@ -41,6 +41,13 @@ typedef struct {
     int auto_die;                        /* SIGTERM / SIGKILL -> the pid dies at the next step() */
     int n_pend;
     struct { int pid, sig; } pend[64];
+    int kill_ignored_pid;                /* this pid ignores SIGTERM and SIGKILL (stuck in the kernel) */
+    /* the assets' periodic statuses (every 100 ms in step()): an asset is protection_degraded
+     * until a detector has been up for 300 ms (its heartbeats), unless no_hb (never fed) */
+    int auto_status, no_hb;
+    uint64_t det_spawn_now;
+    struct { char id[QS_ASSET_ID_MAX]; int state, level; uint64_t t_safe; } as[8];
+    int n_as;
 } fake_t;
 
 static fake_t F;
@@ -52,6 +59,7 @@ static int f_spawn(void *ctx, const qs_sup_proc_cfg_t *cfg, char *const argv[])
     (void)ctx;
     if (F.enoent_path[0] && !strcmp(cfg->path, F.enoent_path)) return -ENOENT;
     int pid = F.next_pid++;
+    if (cfg->role == QS_ROLE_DETECTOR) F.det_spawn_now = NOW;
     if (F.n_spawn < 512) {
         snprintf(F.sp[F.n_spawn].name, sizeof F.sp[0].name, "%s", cfg->name);
         F.sp[F.n_spawn].pid = pid;
@@ -69,7 +77,7 @@ static int f_kill(void *ctx, int pid, int sig)
 {
     (void)ctx;
     if (F.n_kill < 256) { F.kl[F.n_kill].pid = pid; F.kl[F.n_kill].sig = sig; F.n_kill++; }
-    if (F.auto_die && !(sig == SIGTERM && pid == F.term_ignored_pid) && F.n_pend < 64) {
+    if (F.auto_die && !(sig == SIGTERM && pid == F.term_ignored_pid) && pid != F.kill_ignored_pid && F.n_pend < 64) {
         F.pend[F.n_pend].pid = pid; F.pend[F.n_pend].sig = sig; F.n_pend++;
     }
     return 0;
@@ -92,7 +100,13 @@ static int f_inject(void *ctx, const char *station, unsigned mode)
     if (F.n_inj < 32) { snprintf(F.inj[F.n_inj].st, QS_SUP_ST_MAX, "%s", station); F.inj[F.n_inj].mode = mode; F.n_inj++; }
     return 0;
 }
-static int f_reset(void *ctx, const char (*ids)[QS_SUP_NAME_MAX], int n) { (void)ctx; (void)ids; F.n_reset++; return n; }
+static int f_reset(void *ctx, const char (*ids)[QS_SUP_NAME_MAX], int n)
+{
+    (void)ctx; (void)ids;
+    F.n_reset++;
+    for (int i = 0; i < F.n_as; i++) { F.as[i].state = QS_AS_NORMAL; F.as[i].level = 0; F.as[i].t_safe = 0; }
+    return n;
+}
 static void f_ps(void *ctx, const qs_process_status_t *m) { (void)ctx; if (F.n_ps < 1024) F.ps[F.n_ps++] = *m; }
 static void f_ds(void *ctx, const qs_drill_status_t *m) { (void)ctx; if (F.n_ds < 32) F.ds[F.n_ds++] = *m; }
 static void f_log(void *ctx, const char *line)
@@ -102,7 +116,15 @@ static void f_log(void *ctx, const char *line)
 }
 static const qs_sup_ops_t OPS = { f_spawn, f_kill, f_event_stations, f_devs_ready, f_inject, f_reset, f_ps, f_ds, f_log };
 
-static void fake_reset(void) { memset(&F, 0, sizeof F); F.next_pid = 1000; F.devs_ready = 1; F.auto_die = 1; }
+static void fake_reset(void)
+{
+    memset(&F, 0, sizeof F);
+    F.next_pid = 1000; F.devs_ready = 1; F.auto_die = 1; F.auto_status = 1;
+    const char *ids[3] = { "T1", "T2", "E-CEN" };
+    F.n_as = 3;
+    for (int i = 0; i < 3; i++) { snprintf(F.as[i].id, sizeof F.as[i].id, "%s", ids[i]); F.as[i].state = QS_AS_NORMAL; }
+}
+static void asset_status_now(int i);
 
 static int logged(const char *needle)
 {
@@ -144,6 +166,8 @@ static void step(uint64_t ns)   /* advance time in 50 ms ticks, delivering death
     while (NOW < end) {
         NOW += QS_SUP_TICK_NS;
         deliver();
+        if (F.auto_status && (NOW / QS_SUP_TICK_NS) % 2 == 0)
+            for (int i = 0; i < F.n_as; i++) asset_status_now(i);
         qs_sup_tick(&SUP, NOW, W0 + NOW);
     }
 }
@@ -226,7 +250,7 @@ static void conf_parse_and_errors(void)
         "proc name=x role=other path=/bin/x prio=10 args=-v {stations}\n",         /* {stations}: rm/detector only */
         "proc name=x role=other path=/bin/x prio=10 args=-e {nosuch}\n",           /* unknown token */
         "proc name=x role=detector path=/bin/x prio=60\nproc name=y role=detector path=/bin/y prio=60\n",   /* 2 detectors */
-        "drill_duration_s=5\n",
+        "drill_duration_s=29\n",
         "drill_event=../etc\n",
         "proc name=x role=other path=/bin/x prio=10 optional=2\n",
         "proc name=x role=other path=/bin/x prio=10 prio=11\n",                    /* duplicate field */
@@ -479,7 +503,7 @@ static void send_decision(int level, uint32_t seq, uint64_t t_ns, uint64_t ev_ns
     m.type = QS_ST_DECISION; m.level = level; m.event_seq = seq; m.t_ns = t_ns; m.event_ns = ev_ns;
     qs_sup_on_status(&SUP, &m, sizeof m, NOW, W0 + NOW);
 }
-static void send_asset(const char *id, int state, int level, uint64_t t_safe)
+static void send_asset_raw(const char *id, int state, int level, uint64_t t_safe)
 {
     qs_status_t m;
     memset(&m, 0, sizeof m);
@@ -488,6 +512,18 @@ static void send_asset(const char *id, int state, int level, uint64_t t_safe)
     m.u.asset.state = (uint8_t)state; m.u.asset.level = (uint8_t)level; m.u.asset.t_safe_ns = t_safe;
     m.u.asset.cmd_level = (uint8_t)level; m.u.asset.t_cmd_ns = t_safe ? t_safe - S(5) : 0;
     qs_sup_on_status(&SUP, &m, sizeof m, NOW, W0 + NOW);
+}
+static void asset_status_now(int i)
+{
+    int fed = alive("detector") && !F.no_hb && NOW >= F.det_spawn_now + MS(300);
+    int st = F.as[i].state == QS_AS_NORMAL && !fed ? QS_AS_DEGRADED : F.as[i].state;
+    send_asset_raw(F.as[i].id, st, F.as[i].level, F.as[i].t_safe);
+}
+static void send_asset(const char *id, int state, int level, uint64_t t_safe)   /* an asset changes state */
+{
+    for (int i = 0; i < F.n_as; i++)
+        if (!strcmp(F.as[i].id, id)) { F.as[i].state = state; F.as[i].level = level; F.as[i].t_safe = t_safe; }
+    send_asset_raw(id, state, level, t_safe);
 }
 static void send_settings_note(int applied)
 {
@@ -547,6 +583,7 @@ static void replay_orchestration(void)
     CHECK(qs_sup_command(&SUP, QS_SUP_DRILL, "hog", d, sizeof d, NOW, W0 + NOW) == QS_SUP_BADARG);
     CHECK(qs_sup_command(&SUP, 99, "", d, sizeof d, NOW, W0 + NOW) == QS_SUP_BADARG);
     CHECK(qs_sup_command(&SUP, QS_SUP_STOP, "", d, sizeof d, NOW, W0 + NOW) == QS_SUP_OK);   /* nothing running */
+    int ps0 = F.n_ps;
     CHECK(qs_sup_command(&SUP, QS_SUP_REPLAY, "hero-napa-72282711", d, sizeof d, NOW, W0 + NOW) == QS_SUP_OK);
     CHECK(qs_sup_busy(&SUP));
     CHECK(qs_sup_command(&SUP, QS_SUP_REPLAY, "hero-napa-72282711", d, sizeof d, NOW, W0 + NOW) == QS_SUP_BUSY);
@@ -566,6 +603,15 @@ static void replay_orchestration(void)
     CHECK(F.n_reset == n_reset);           /* statusd resets before forwarding: not duplicated */
     const qs_process_status_t *p = last_ps("detector");
     CHECK(p && p->state == QS_PROC_RUNNING && p->restarts == 0);   /* an intended restart is not a restart */
+    /* ... and is shown as "restarting", never "dead" (the console must not flash a dead detector) */
+    int n_restarting = 0, n_dead = 0;
+    for (int i = ps0; i < F.n_ps; i++) {
+        if (strcmp(F.ps[i].name, "detector") && strcmp(F.ps[i].name, "station_rm")) continue;
+        if (F.ps[i].state == QS_PROC_RESTARTING) n_restarting++;
+        if (F.ps[i].state == QS_PROC_DEAD) n_dead++;
+    }
+    if (n_restarting != 2 || n_dead) printf("    restarting=%d dead=%d\n", n_restarting, n_dead);
+    CHECK(n_restarting == 2 && n_dead == 0);
     step(S(5));
     CHECK(qs_sup_busy(&SUP));
     die("replayer", 0, 0);
@@ -663,7 +709,7 @@ static void drill_all_end_to_end(void)
     CHECK(drill_end(&e));
     printf("    drill all: result %s detail \"%s\"\n", e.result == QS_DRILL_PASS ? "pass" : "fail", e.detail);
     CHECK(e.result == QS_DRILL_PASS && !strcmp(e.name, "all"));
-    CHECK(strstr(e.detail, "level 2=2") && strstr(e.detail, "dt +3.0 ms") && strstr(e.detail, "3/3 safe"));
+    CHECK(!strcmp(e.detail, "level 2=2, dt +3.0 ms, 3/3 safe, rst fc=1 T2=1"));
     CHECK(F.n_inj == 2 && F.inj[1].mode == QS_INJ_CLEAR);    /* the flatline is cleared after the run */
     CHECK(!qs_sup_busy(&SUP));
     CHECK(logged("drill end name=all result=pass"));
@@ -677,7 +723,7 @@ static void drill_all_end_to_end(void)
     for (int i = 0; i < 600 && !drill_end(&e); i++) step(QS_SUP_TICK_NS);   /* hog never exited: SIGTERM'd at settle */
     CHECK(spawns_of("replayer") == nrun + 1);
     CHECK(F.ds[0].phase == QS_DRILL_START && !strncmp(F.ds[0].detail, "baseline: reused", 16));
-    CHECK(drill_end(&e) && e.result == QS_DRILL_FAIL && !strncmp(e.detail, "dt +25.0 ms > 20 ms; level 2=2", 30));
+    CHECK(drill_end(&e) && e.result == QS_DRILL_FAIL && !strcmp(e.detail, "level 2=2, dt +25.0 ms, 3/3 safe; dt > 20 ms"));
     printf("    drill cpu_hog (+25 ms): result fail detail \"%s\"\n", e.detail);
 }
 
@@ -695,7 +741,7 @@ static void drill_kill_forecaster_without_forecaster(void)
     CHECK(qs_sup_command(&SUP, QS_SUP_DRILL, "kill_forecaster", d, sizeof d, NOW, W0 + NOW) == QS_SUP_OK);
     qs_drill_status_t e;
     CHECK(F.n_ds == 2 && F.ds[0].phase == QS_DRILL_START && drill_end(&e));
-    CHECK(e.result == QS_DRILL_FAIL && strstr(e.detail, "forecaster not running"));
+    CHECK(e.result == QS_DRILL_FAIL && !strcmp(e.detail, "no forecaster"));
     CHECK(!qs_sup_busy(&SUP) && spawns_of("replayer") == 0);
     /* `all` without a forecaster: runs the other faults, fails honestly with the reason first */
     F.n_ds = 0;
@@ -704,7 +750,7 @@ static void drill_kill_forecaster_without_forecaster(void)
     drive_run(0, 70);
     drive_run(1, 70);
     for (int i = 0; i < 1000 && !drill_end(&e); i++) step(QS_SUP_TICK_NS);
-    CHECK(drill_end(&e) && e.result == QS_DRILL_FAIL && !strncmp(e.detail, "forecaster not running", 22));
+    CHECK(drill_end(&e) && e.result == QS_DRILL_FAIL && strstr(e.detail, "; no forecaster") && !strncmp(e.detail, "level 2=2, dt +0.0 ms, 3/3 safe, rst T2=1", 41));
     printf("    drill all, no forecaster: fail \"%s\"\n", e.detail);
 }
 
@@ -747,6 +793,161 @@ static void drill_stop_and_settings_invalidate(void)
     CHECK(!qs_sup_busy(&SUP));
 }
 
+
+/* the replayer starts only once every asset is heartbeat-fed again after the detector restart */
+static void replay_waits_for_assets(void)
+{
+    start_full(CONF_FULL);
+    step(S(3));
+    char d[64];
+    /* fed 300 ms after the detector spawn: the replayer follows the 1.5 s settle as before */
+    CHECK(qs_sup_command(&SUP, QS_SUP_REPLAY, "hero-napa-72282711", d, sizeof d, NOW, W0 + NOW) == QS_SUP_OK);
+    step(S(2));
+    CHECK(spawns_of("replayer") == 1);
+    die("replayer", 0, 0);
+    step(MS(100));
+    /* assets never fed: no replay, the run fails with a clear log line */
+    F.no_hb = 1;
+    CHECK(qs_sup_command(&SUP, QS_SUP_REPLAY, "hero-napa-72282711", d, sizeof d, NOW, W0 + NOW) == QS_SUP_OK);
+    step(QS_SUP_ASSET_WAIT_NS + S(1));
+    CHECK(spawns_of("replayer") == 1 && !qs_sup_busy(&SUP));
+    CHECK(logged("run failed event=hero-napa-72282711: assets protection_degraded after detector restart"));
+    /* a drill in the same state: the drill fails with that detail */
+    CHECK(qs_sup_command(&SUP, QS_SUP_DRILL, "cpu_hog", d, sizeof d, NOW, W0 + NOW) == QS_SUP_OK);
+    step(QS_SUP_ASSET_WAIT_NS + S(2));
+    qs_drill_status_t e;
+    CHECK(drill_end(&e) && e.result == QS_DRILL_FAIL && strstr(e.detail, "assets protection_degraded"));
+    CHECK(spawns_of("replayer") == 1 && !qs_sup_busy(&SUP));
+}
+
+/* an old station_rm that cannot be stopped: the run fails, no replay on the wrong station set */
+static void stop_old_timeout_fails(void)
+{
+    start_full(CONF_FULL);
+    step(S(3));
+    char d[64];
+    F.kill_ignored_pid = pid_of("station_rm");
+    int nrm = spawns_of("station_rm");
+    CHECK(qs_sup_command(&SUP, QS_SUP_REPLAY, "hero-napa-72282711", d, sizeof d, NOW, W0 + NOW) == QS_SUP_OK);
+    step(S(8));
+    CHECK(killed_with(F.kill_ignored_pid, SIGKILL));
+    CHECK(spawns_of("station_rm") == nrm && spawns_of("replayer") == 0 && !qs_sup_busy(&SUP));
+    CHECK(logged("run failed event=hero-napa-72282711: old station_rm did not exit"));
+}
+
+/* a run whose t0 was only estimated (no START status) never becomes the drill baseline */
+static void estimated_t0_not_baseline(void)
+{
+    start_full(CONF_FULL);
+    step(S(3));
+    char d[64];
+    CHECK(qs_sup_command(&SUP, QS_SUP_REPLAY, "hero-ridgecrest-38457511", d, sizeof d, NOW, W0 + NOW) == QS_SUP_OK);
+    for (int i = 0; i < 400 && spawns_of("replayer") == 0; i++) step(QS_SUP_TICK_NS);
+    uint64_t t0 = W0 + NOW + QS_SUP_REPLAY_LEAD_NS;
+    step(S(4));                            /* no START: estimated after 3 s */
+    while (W0 + NOW < t0 + T_FIRST) step(QS_SUP_TICK_NS);
+    send_trigger(1, 2, t0 + T_FIRST, t0 + T_FIRST, 1);
+    send_decision(2, 2, t0 + T_DEC, t0 + T_FIRST);
+    step(S(5));
+    die("replayer", 0, 0);
+    step(S(1));
+    CHECK(!qs_sup_busy(&SUP) && SUP.run.rec.t0_est && SUP.run.rec.max_level == 2);
+    CHECK(!SUP.have_baseline && logged("not a baseline (t0 estimated"));
+}
+
+/* Drives the faulted run of a single-fault drill with the baseline reused; die_hog: the hog exits
+ * at once; end_at: the replayer exits this long after t0 (0 = 70 s). */
+static void drive_fault_run(int die_hog, uint64_t end_at)
+{
+    int n0 = spawns_of("replayer");
+    for (int i = 0; i < 400 && spawns_of("replayer") == n0; i++) step(QS_SUP_TICK_NS);
+    CHECK(spawns_of("replayer") == n0 + 1);
+    uint64_t t0 = W0 + NOW + QS_SUP_REPLAY_LEAD_NS;
+    send_replay(QS_REPLAY_START, t0, "hero-ridgecrest-38457511");
+    uint64_t end = t0 + (end_at ? end_at : S(70));
+    int hog_seen = 0, fed = 0;
+    while (W0 + NOW < end) {
+        step(QS_SUP_TICK_NS);
+        if (die_hog && !hog_seen && alive("qs_hog")) { hog_seen = 1; die("qs_hog", 0, 1); }
+        if (!fed && W0 + NOW >= t0 + T_FIRST) { fed = 1; send_trigger(1, 2, t0 + T_FIRST, t0 + T_FIRST, 1); }
+        if (fed == 1 && W0 + NOW >= t0 + T_DEC) { fed = 2; send_decision(2, 2, t0 + T_DEC, t0 + T_FIRST); }
+        if (fed == 2 && W0 + NOW >= t0 + T_DEC + S(20)) {
+            fed = 3;
+            send_asset("T1", QS_AS_SAFE, 2, W0 + NOW - S(1));
+            send_asset("T2", QS_AS_SAFE, 2, W0 + NOW - S(1));
+            send_asset("E-CEN", QS_AS_SAFE, 2, W0 + NOW - S(1));
+        }
+    }
+    die("replayer", 0, 0);
+    send_replay(QS_REPLAY_END, t0, "hero-ridgecrest-38457511");
+}
+
+/* faults that were never in effect fail the drill; drill_duration_s must cover the faults */
+static void drill_fault_not_in_effect(void)
+{
+    start_full(CONF_FULL);
+    step(S(3));
+    char d[64];
+    g_extra_ns = 0; g_asset_unsafe = 0;
+    CHECK(qs_sup_command(&SUP, QS_SUP_REPLAY, "hero-ridgecrest-38457511", d, sizeof d, NOW, W0 + NOW) == QS_SUP_OK);
+    drive_run(0, 150);
+    step(S(1));
+    CHECK(SUP.have_baseline);
+    qs_drill_status_t e;
+    /* the hog exits at once: not running during detection */
+    F.n_ds = 0;
+    CHECK(qs_sup_command(&SUP, QS_SUP_DRILL, "cpu_hog", d, sizeof d, NOW, W0 + NOW) == QS_SUP_OK);
+    drive_fault_run(1, 0);
+    for (int i = 0; i < 800 && !drill_end(&e); i++) step(QS_SUP_TICK_NS);
+    CHECK(drill_end(&e) && e.result == QS_DRILL_FAIL && strstr(e.detail, "; qs_hog not running"));
+    CHECK(!strncmp(e.detail, "level 2=2, dt +0.0 ms, 3/3 safe; ", 33));
+    CHECK(logged("qs_hog not running during detection (exit 1)"));
+    printf("    hog exits at once: \"%s\"\n", e.detail);
+    /* the replay ends before kill_asset's time (decision + 2 s): the asset is never killed */
+    F.n_ds = 0;
+    int as0 = pid_of("asset-T2");
+    CHECK(qs_sup_command(&SUP, QS_SUP_DRILL, "kill_asset", d, sizeof d, NOW, W0 + NOW) == QS_SUP_OK);
+    drive_fault_run(0, T_DEC + S(1));
+    for (int i = 0; i < 800 && !drill_end(&e); i++) step(QS_SUP_TICK_NS);
+    CHECK(!killed_with(as0, SIGKILL));
+    CHECK(drill_end(&e) && e.result == QS_DRILL_FAIL && strstr(e.detail, "; fault kill_asset not applied"));
+    printf("    run ends before kill_asset: \"%s\"\n", e.detail);
+    /* a healthy single-fault drill on the same baseline still passes */
+    F.n_ds = 0;
+    CHECK(qs_sup_command(&SUP, QS_SUP_DRILL, "cpu_hog", d, sizeof d, NOW, W0 + NOW) == QS_SUP_OK);
+    drive_fault_run(0, 0);
+    for (int i = 0; i < 800 && !drill_end(&e); i++) step(QS_SUP_TICK_NS);
+    CHECK(drill_end(&e) && e.result == QS_DRILL_PASS && !strcmp(e.detail, "level 2=2, dt +0.0 ms, 3/3 safe"));
+    CHECK(qs_sup_drill_need_ns(QS_DF_KILL_AS, T_FIRST, T_DEC) == T_DEC + QS_DRILL_KILL_AS_NS + QS_DRILL_MARGIN_NS);
+    CHECK(qs_sup_drill_need_ns(QS_DF_HOG, T_FIRST, T_DEC) == T_DEC + QS_DRILL_MARGIN_NS);
+}
+
+/* drill_duration_s too short for the baseline's decision + kill_asset + margin: refused */
+static void drill_duration_checked(void)
+{
+    static char conf[4096];
+    snprintf(conf, sizeof conf, "%s", CONF_FULL);
+    char *p = strstr(conf, "drill_duration_s=70");
+    memcpy(p, "drill_duration_s=40", 19);                 /* needs 36.2 + 2 + 5 s */
+    start_full(conf);
+    step(S(3));
+    char d[64];
+    g_extra_ns = 0; g_asset_unsafe = 0;
+    /* baseline run first (with --duration 40 it still decides), then the check ends the drill */
+    CHECK(qs_sup_command(&SUP, QS_SUP_DRILL, "kill_asset", d, sizeof d, NOW, W0 + NOW) == QS_SUP_OK);
+    drive_run(0, 40);
+    qs_drill_status_t e;
+    for (int i = 0; i < 400 && !drill_end(&e); i++) step(QS_SUP_TICK_NS);
+    CHECK(drill_end(&e) && e.result == QS_DRILL_FAIL && !strcmp(e.detail, "drill_duration_s 40 < 44 s needed"));
+    printf("    short drill_duration_s: \"%s\"\n", e.detail);
+    CHECK(spawns_of("replayer") == 1 && !qs_sup_busy(&SUP));
+    /* with the baseline now recorded, the command itself is refused */
+    CHECK(SUP.have_baseline);
+    CHECK(qs_sup_command(&SUP, QS_SUP_DRILL, "kill_asset", d, sizeof d, NOW, W0 + NOW) == QS_SUP_FAIL &&
+          !strcmp(d, "drill_duration_s 40 < 44 s needed"));
+    CHECK(qs_sup_command(&SUP, QS_SUP_DRILL, "flatline_station", d, sizeof d, NOW, W0 + NOW) == QS_SUP_FAIL);   /* 41.2 s */
+}
+
 /* ---- the evaluation, with fixtures ---- */
 static void mk_rec(qs_sup_rec_t *r, uint64_t start, uint64_t t0, int level, uint64_t lat, int n_safe)
 {
@@ -773,7 +974,7 @@ static void drill_eval_fixtures(void)
 {
     static qs_sup_rec_t b, r;
     const char assets[3][QS_SUP_NAME_MAX] = { "T1", "T2", "E-CEN" };
-    qs_sup_killed_t k[2] = { { "forecaster", 0, 1, 1 }, { "asset-T2", 2, 3, 1 } };
+    qs_sup_killed_t k[2] = { { "fc", 0, 1, 1 }, { "T2", 2, 3, 1 } };
     char d[64];
     uint64_t base0 = W0 + S(1000), run0 = W0 + S(2000);
     mk_rec(&b, base0 - S(5), base0, 2, MS(2960), 3);
@@ -781,7 +982,7 @@ static void drill_eval_fixtures(void)
     mk_rec(&r, run0 - S(5), run0, 2, MS(2963), 3);
     CHECK(qs_sup_drill_eval(&b, &r, assets, 3, k, 2, NULL, d, sizeof d) == QS_DRILL_PASS);
     printf("    pass:       \"%s\"\n", d);
-    CHECK(!strcmp(d, "level 2=2, dt +3.0 ms, 3/3 safe, rst forecaster=1 asset-T2=1"));
+    CHECK(!strcmp(d, "level 2=2, dt +3.0 ms, 3/3 safe, rst fc=1 T2=1"));
     CHECK(strlen(d) < sizeof ((qs_drill_status_t *)0)->detail);
     /* exactly 20 ms is still a pass; 20.001 is not */
     mk_rec(&r, run0 - S(5), run0, 2, MS(2960) + MS(20), 3);
@@ -792,7 +993,7 @@ static void drill_eval_fixtures(void)
     mk_rec(&r, run0 - S(5), run0, 1, MS(2960), 3);
     CHECK(qs_sup_drill_eval(&b, &r, assets, 3, NULL, 0, NULL, d, sizeof d) == QS_DRILL_FAIL);
     printf("    level:      \"%s\"\n", d);
-    CHECK(!strncmp(d, "level 1 != baseline 2", 21));
+    CHECK(!strcmp(d, "level 1=2, dt +0.0 ms, 3/3 safe; level 1 != baseline 2"));
     /* no decision at all */
     mk_rec(&r, run0 - S(5), run0, 0, 0, 3);
     CHECK(qs_sup_drill_eval(&b, &r, assets, 3, NULL, 0, NULL, d, sizeof d) == QS_DRILL_FAIL && strstr(d, "no decision"));
@@ -800,35 +1001,44 @@ static void drill_eval_fixtures(void)
     mk_rec(&r, run0 - S(5), run0, 2, MS(2985), 3);
     CHECK(qs_sup_drill_eval(&b, &r, assets, 3, NULL, 0, NULL, d, sizeof d) == QS_DRILL_FAIL);
     printf("    dt 25 ms:   \"%s\"\n", d);
-    CHECK(!strncmp(d, "dt +25.0 ms > 20", 16));
+    CHECK(!strcmp(d, "level 2=2, dt +25.0 ms, 3/3 safe; dt > 20 ms"));
     /* an asset not safe */
     mk_rec(&r, run0 - S(5), run0, 2, MS(2960), 2);
     CHECK(qs_sup_drill_eval(&b, &r, assets, 3, NULL, 0, NULL, d, sizeof d) == QS_DRILL_FAIL);
     printf("    not safe:   \"%s\"\n", d);
-    CHECK(!strncmp(d, "E-CEN not safe", 14) && strstr(d, "2/3 safe"));
+    CHECK(!strcmp(d, "level 2=2, dt +0.0 ms, 2/3 safe; E-CEN not safe"));
     /* a safe state older than the run (reset refused: still holding from before) */
     mk_rec(&r, run0 - S(5), run0, 2, MS(2960), 3);
     r.as[1].t_safe_ns = run0 - S(30);
-    CHECK(qs_sup_drill_eval(&b, &r, assets, 3, NULL, 0, NULL, d, sizeof d) == QS_DRILL_FAIL && !strncmp(d, "T2 not safe", 11));
+    CHECK(qs_sup_drill_eval(&b, &r, assets, 3, NULL, 0, NULL, d, sizeof d) == QS_DRILL_FAIL && strstr(d, "; T2 not safe"));
     /* an asset never heard from */
     mk_rec(&r, run0 - S(5), run0, 2, MS(2960), 3);
     r.n_as = 2;
-    CHECK(qs_sup_drill_eval(&b, &r, assets, 3, NULL, 0, NULL, d, sizeof d) == QS_DRILL_FAIL && !strncmp(d, "E-CEN not safe", 14));
+    CHECK(qs_sup_drill_eval(&b, &r, assets, 3, NULL, 0, NULL, d, sizeof d) == QS_DRILL_FAIL && strstr(d, "; E-CEN not safe"));
     /* a killed process that did not come back */
     mk_rec(&r, run0 - S(5), run0, 2, MS(2960), 3);
-    qs_sup_killed_t k2[1] = { { "asset-T2", 2, 2, 0 } };
+    qs_sup_killed_t k2[1] = { { "T2", 2, 2, 0 } };
     CHECK(qs_sup_drill_eval(&b, &r, assets, 3, k2, 1, NULL, d, sizeof d) == QS_DRILL_FAIL);
     printf("    no restart: \"%s\"\n", d);
-    CHECK(!strncmp(d, "asset-T2 not restarted", 22));
+    CHECK(!strcmp(d, "level 2=2, dt +0.0 ms, 3/3 safe, rst T2=0; T2 not restarted"));
     k2[0].restarts_after = 3; k2[0].running = 0;
-    CHECK(qs_sup_drill_eval(&b, &r, assets, 3, k2, 1, NULL, d, sizeof d) == QS_DRILL_FAIL && !strncmp(d, "asset-T2 not restarted", 22));
+    CHECK(qs_sup_drill_eval(&b, &r, assets, 3, k2, 1, NULL, d, sizeof d) == QS_DRILL_FAIL && strstr(d, "; T2 not restarted"));
     /* a note (fault not applied) */
-    CHECK(qs_sup_drill_eval(&b, &r, assets, 3, NULL, 0, "forecaster not running", d, sizeof d) == QS_DRILL_FAIL);
+    CHECK(qs_sup_drill_eval(&b, &r, assets, 3, NULL, 0, "no forecaster", d, sizeof d) == QS_DRILL_FAIL);
     printf("    note:       \"%s\"\n", d);
-    CHECK(!strncmp(d, "forecaster not running; level 2=2", 33));
+    CHECK(!strcmp(d, "level 2=2, dt +0.0 ms, 3/3 safe; no forecaster"));
+    /* the worst `all` case on the 5-asset line still fits the 63-char status field, numbers whole */
+    {
+        const char a5[5][QS_SUP_NAME_MAX] = { "T1", "T2", "E-CEN", "X-CEN", "D-CEN" };
+        qs_sup_killed_t kk[2] = { { "fc", 0, 1, 1 }, { "T2", 2, 3, 1 } };
+        char st64[64];
+        qs_sup_drill_eval(&b, &r, a5, 5, kk, 2, "no forecaster", st64, sizeof st64);
+        printf("    all worst:  \"%s\"\n", st64);
+        CHECK(!strncmp(st64, "level 2=2, dt +0.0 ms, 3/5 safe, rst fc=1 T2=1; ", 48));
+    }
     /* the run aborted */
     r.aborted = 1;
-    CHECK(qs_sup_drill_eval(&b, &r, assets, 3, NULL, 0, NULL, d, sizeof d) == QS_DRILL_FAIL && !strncmp(d, "replay aborted", 14));
+    CHECK(qs_sup_drill_eval(&b, &r, assets, 3, NULL, 0, NULL, d, sizeof d) == QS_DRILL_FAIL && strstr(d, "; replay aborted"));
     r.aborted = 0;
     /* a baseline that is not a stop cannot judge safe states */
     mk_rec(&b, base0 - S(5), base0, 1, MS(2960), 3);
@@ -838,7 +1048,7 @@ static void drill_eval_fixtures(void)
     mk_rec(&r, run0 - S(5), run0, 2, MS(2960), 3);
     /* the detail never overflows the status field */
     char small[16];
-    CHECK(qs_sup_drill_eval(&b, &r, assets, 3, k, 2, "forecaster not running", small, sizeof small) == QS_DRILL_FAIL &&
+    CHECK(qs_sup_drill_eval(&b, &r, assets, 3, k, 2, "no forecaster", small, sizeof small) == QS_DRILL_FAIL &&
           strlen(small) == sizeof small - 1);
 }
 
@@ -904,5 +1114,10 @@ int main(int argc, char **argv)
     TH_RUN(drill_all_end_to_end);
     TH_RUN(drill_kill_forecaster_without_forecaster);
     TH_RUN(drill_stop_and_settings_invalidate);
+    TH_RUN(replay_waits_for_assets);
+    TH_RUN(stop_old_timeout_fails);
+    TH_RUN(estimated_t0_not_baseline);
+    TH_RUN(drill_fault_not_in_effect);
+    TH_RUN(drill_duration_checked);
     TH_DONE();
 }

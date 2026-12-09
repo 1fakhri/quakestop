@@ -300,7 +300,8 @@ int qs_sup_conf_parse(const char *text, qs_sup_conf_t *c, char *err, size_t ecap
             if (!name_ok(v, 0)) return conf_err(err, ecap, line, "bad drill_asset");
             snprintf(c->drill_asset, sizeof c->drill_asset, "%s", v);
         } else if (!strcmp(k, "drill_duration_s")) {
-            if (parse_long(v, 20, 600, &x)) return conf_err(err, ecap, line, "drill_duration_s must be 20..600");
+            if (parse_long(v, QS_DRILL_DURATION_MIN_S, 600, &x))
+                return conf_err(err, ecap, line, "drill_duration_s must be %u..600", QS_DRILL_DURATION_MIN_S);
             c->drill_duration_s = (uint32_t)x;
         } else return conf_err(err, ecap, line, "unknown key '%s'", k);
     }
@@ -480,10 +481,20 @@ static void cat(char *d, size_t cap, const char *fmt, ...)
     va_end(ap);
 }
 
+uint64_t qs_sup_drill_need_ns(unsigned faults, uint64_t first_rel, uint64_t dec_rel)
+{
+    uint64_t last = dec_rel;
+    uint64_t lead = first_rel > QS_DRILL_FAULT_LEAD_NS ? first_rel - QS_DRILL_FAULT_LEAD_NS : 0;
+    if ((faults & (QS_DF_HOG | QS_DF_FLAT)) && lead > last) last = lead;
+    if ((faults & QS_DF_KILL_FC) && first_rel + QS_DRILL_KILL_FC_NS > last) last = first_rel + QS_DRILL_KILL_FC_NS;
+    if ((faults & QS_DF_KILL_AS) && dec_rel + QS_DRILL_KILL_AS_NS > last) last = dec_rel + QS_DRILL_KILL_AS_NS;
+    return last + QS_DRILL_MARGIN_NS;
+}
+
 int qs_sup_drill_eval(const qs_sup_rec_t *base, const qs_sup_rec_t *run, const char (*assets)[QS_SUP_NAME_MAX],
                       int n_assets, const qs_sup_killed_t *k, int nk, const char *note, char *detail, size_t cap)
 {
-    char reason[64] = "";
+    char reason[80] = "";
     int64_t dt = qs_sup_rec_latency(run) - qs_sup_rec_latency(base);
     int n_safe = 0;
     const char *unsafe = NULL;
@@ -499,7 +510,7 @@ int qs_sup_drill_eval(const qs_sup_rec_t *base, const qs_sup_rec_t *run, const c
     else if (run->max_level != base->max_level)
         snprintf(reason, sizeof reason, "level %d != baseline %d", run->max_level, base->max_level);
     else if (dt > QS_DRILL_DT_MAX_NS || dt < -QS_DRILL_DT_MAX_NS)
-        snprintf(reason, sizeof reason, "dt %+.1f ms > %d ms", (double)dt / 1e6, (int)(QS_DRILL_DT_MAX_NS / 1000000));
+        snprintf(reason, sizeof reason, "dt > %d ms", (int)(QS_DRILL_DT_MAX_NS / 1000000));
     else if (unsafe) snprintf(reason, sizeof reason, "%s not safe", unsafe);
     else {
         for (int i = 0; i < nk; i++)
@@ -510,7 +521,7 @@ int qs_sup_drill_eval(const qs_sup_rec_t *base, const qs_sup_rec_t *run, const c
     }
     if (!cap) return reason[0] ? QS_DRILL_FAIL : QS_DRILL_PASS;
     detail[0] = 0;
-    if (reason[0]) cat(detail, cap, "%s; ", reason);
+    /* the numbers first: a short status field cuts only the reason */
     if (run->max_level > 0 && base->max_level > 0)
         cat(detail, cap, "level %d=%d, dt %+.1f ms, %d/%d safe", run->max_level, base->max_level, (double)dt / 1e6, n_safe,
             n_assets);
@@ -518,6 +529,7 @@ int qs_sup_drill_eval(const qs_sup_rec_t *base, const qs_sup_rec_t *run, const c
     for (int i = 0; i < nk; i++)
         cat(detail, cap, "%s%s=%u", i ? " " : ", rst ", k[i].name,
             (unsigned)(k[i].restarts_after > k[i].restarts_before ? k[i].restarts_after - k[i].restarts_before : 0));
+    if (reason[0]) cat(detail, cap, "; %s", reason);
     for (char *p = detail; *p; p++) if (*p < 0x20 || *p > 0x7e) *p = '?';
     return reason[0] ? QS_DRILL_FAIL : QS_DRILL_PASS;
 }
@@ -589,6 +601,7 @@ static int spawn_proc(qs_sup_t *s, int i)
         p->missing = 0;
         p->t_start = s->now;
         p->state = QS_PROC_RUNNING;
+        p->respawn = 0;
         p->backoff_ns = 0;
         slog(s, "spawn name=%s pid=%d prio=%d policy=%s uid=%d restarts=%u", c->name, pid, c->prio,
              c->policy == QS_POL_FIFO ? "fifo" : c->policy == QS_POL_RR ? "rr" : "other", c->uid, (unsigned)p->restarts);
@@ -615,8 +628,9 @@ static void stop_proc(qs_sup_t *s, int i)
 {
     qs_sup_ps_t *p = &s->ps[i];
     p->want = 0;
-    if (!p->alive) {
-        if (p->state == QS_PROC_RESTARTING || p->state == QS_PROC_BACKOFF) { p->state = QS_PROC_DEAD; report(s, i); }
+    if (!p->alive) {                       /* cancels a pending backoff restart */
+        int st = p->respawn && !s->shutting_down ? QS_PROC_RESTARTING : QS_PROC_DEAD;
+        if ((p->state == QS_PROC_RESTARTING || p->state == QS_PROC_BACKOFF) && p->state != st) { p->state = st; report(s, i); }
         return;
     }
     if (p->stopping) return;
@@ -647,15 +661,21 @@ static void proc_died(qs_sup_t *s, int i, int signaled, int code)
     p->alive = 0;
     p->last_sig = signaled;
     p->last_code = code;
+    if (c->role == QS_ROLE_HOG && s->run.active && !s->run.hog_exit_wall) {
+        s->run.hog_exit_wall = s->wall;
+        s->run.hog_exit_sig = signaled;
+        s->run.hog_exit_code = code;
+    }
     if (p->stopping) {
         p->stopping = p->killed = 0;
-        p->state = QS_PROC_DEAD;
+        p->state = p->respawn && !s->shutting_down ? QS_PROC_RESTARTING : QS_PROC_DEAD;
         slog(s, "stopped name=%s pid=%d %s=%d", c->name, p->pid, signaled ? "signal" : "exit", code);
         report(s, i);
         return;
     }
     if (s->shutting_down || !p->want || !c->restart) {
         p->want = 0;
+        p->respawn = 0;
         p->state = QS_PROC_DEAD;
         slog(s, "exit name=%s pid=%d %s=%d", c->name, p->pid, signaled ? "signal" : "exit", code);
         report(s, i);
@@ -750,6 +770,7 @@ static void enter(qs_sup_t *s, int phase)
         if ((i = role_idx(s, QS_ROLE_STATION_RM)) >= 0 && !s->ps[i].alive) spawn_proc(s, i);
         break;
     case QS_RP_START_DET:
+        r->t_det_wall = s->wall;
         if ((i = role_idx(s, QS_ROLE_DETECTOR)) >= 0 && !s->ps[i].alive) spawn_proc(s, i);
         break;
     case QS_RP_RESET:
@@ -804,7 +825,12 @@ static void faults_tick(qs_sup_t *s)
         int i = role_idx(s, QS_ROLE_HOG);
         if (i < 0) run_note(r, "no qs_hog configured");
         else if (spawn_proc(s, i) != 0) run_note(r, "qs_hog did not start");
-        else slog(s, "drill fault cpu_hog pid=%d prio=%d", s->ps[i].pid, s->cfg.p[i].prio);
+        else {
+            r->f_applied |= QS_DF_HOG;
+            r->hog_spawn_wall = s->wall;
+            r->hog_exit_wall = 0;
+            slog(s, "drill fault cpu_hog pid=%d prio=%d", s->ps[i].pid, s->cfg.p[i].prio);
+        }
     }
     if ((r->faults & QS_DF_FLAT) && !(r->f_done & QS_DF_FLAT) && s->wall >= t0 + lead) {
         r->f_done |= QS_DF_FLAT;
@@ -812,16 +838,18 @@ static void faults_tick(qs_sup_t *s)
         else if (s->ops->inject(s->ctx, s->drill.base.st[r->flat_st], QS_INJ_FLATLINE) != 0) run_note(r, "flatline inject failed");
         else {
             r->flat_done = 1;
+            r->f_applied |= QS_DF_FLAT;
             slog(s, "drill fault flatline_station station=%s (second trigger of the baseline)", s->drill.base.st[r->flat_st]);
         }
     }
     if ((r->faults & QS_DF_KILL_FC) && !(r->f_done & QS_DF_KILL_FC) && s->wall >= t0 + r->first_rel + QS_DRILL_KILL_FC_NS) {
         r->f_done |= QS_DF_KILL_FC;
         int i = role_idx(s, QS_ROLE_FORECASTER);
-        if (i < 0 || !s->ps[i].alive) run_note(r, "forecaster not running");
+        if (i < 0 || !s->ps[i].alive) run_note(r, "no forecaster");
         else {
             r->rst0_fc = s->ps[i].restarts;
             r->killed_fc = 1;
+            r->f_applied |= QS_DF_KILL_FC;
             s->ops->kill(s->ctx, s->ps[i].pid, SIGKILL);
             slog(s, "drill fault kill_forecaster pid=%d (SIGKILL)", s->ps[i].pid);
         }
@@ -835,6 +863,7 @@ static void faults_tick(qs_sup_t *s)
             const qs_sup_asrec_t *a = rec_asset(&r->rec, s->cfg.drill_asset);
             r->rst0_as = s->ps[i].restarts;
             r->killed_as = 1;
+            r->f_applied |= QS_DF_KILL_AS;
             s->ops->kill(s->ctx, s->ps[i].pid, SIGKILL);
             slog(s, "drill fault kill_asset name=%s pid=%d (SIGKILL) state=%d braking=%d", s->cfg.p[i].name, s->ps[i].pid,
                  a ? a->state : -1, a && a->state == QS_AS_COMMANDED);
@@ -857,6 +886,28 @@ static int all_safe(const qs_sup_t *s)
     return 1;
 }
 
+/* every asset has reported, at least QS_SUP_HB_FRESH_NS after the new detector's spawn, a state
+ * other than protection_degraded: the detector's heartbeats reach it */
+static int assets_fed(const qs_sup_t *s)
+{
+    const qs_sup_run_t *r = &s->run;
+    for (int i = 0; i < s->n_assets; i++) {
+        const qs_sup_asrec_t *a = rec_asset(&r->rec, s->assets[i]);
+        if (!a || a->t_ns < r->t_det_wall + QS_SUP_HB_FRESH_NS || a->state == QS_AS_DEGRADED) return 0;
+    }
+    return 1;
+}
+
+/* the run cannot go on: no replay; the reason is logged and, for a drill, its end detail */
+static void run_fail(qs_sup_t *s, const char *why)
+{
+    qs_sup_run_t *r = &s->run;
+    run_note(r, why);
+    r->failed = 1;
+    r->rec.aborted = 1;
+    run_done(s);
+}
+
 static void run_step(qs_sup_t *s)
 {
     qs_sup_run_t *r = &s->run;
@@ -869,13 +920,24 @@ static void run_step(qs_sup_t *s)
             for (size_t k = 0; k < sizeof roles / sizeof roles[0]; k++) {
                 int i = role_idx(s, roles[k]);
                 if (i < 0) continue;
+                /* station_rm and the detector come back with the run's stations: "restarting" */
+                if (roles[k] == QS_ROLE_DETECTOR || roles[k] == QS_ROLE_STATION_RM) s->ps[i].respawn = 1;
                 if (s->ps[i].alive) { any = 1; stop_proc(s, i); }
                 else stop_proc(s, i);                           /* cancels a pending backoff restart */
             }
             if (!any) enter(s, QS_RP_START_RM);
             else if (s->now - r->t_phase >= 2 * QS_SUP_STOP_GRACE_NS + QS_NS_PER_S) {
-                slog(s, "run: old station_rm/detector did not exit: going on");
-                enter(s, QS_RP_START_RM);
+                /* never replay on the wrong station set: the run fails; the line keeps a detector on
+                 * the old stations */
+                int rm = role_idx(s, QS_ROLE_STATION_RM), det = role_idx(s, QS_ROLE_DETECTOR);
+                const char *who = rm >= 0 && s->ps[rm].alive ? "old station_rm did not exit" :
+                                  det >= 0 && s->ps[det].alive ? "old detector did not exit" : "old replayer did not exit";
+                if (rm >= 0) s->ps[rm].respawn = 0;
+                if (det >= 0) {
+                    s->ps[det].respawn = 0;
+                    if (!s->ps[det].alive) spawn_proc(s, det);
+                }
+                run_fail(s, who);
             }
             break;
         }
@@ -886,9 +948,15 @@ static void run_step(qs_sup_t *s)
                 enter(s, QS_RP_START_DET);
             }
             break;
-        case QS_RP_START_DET:
-            if (s->now - r->t_phase >= QS_SUP_DET_SETTLE_NS) enter(s, r->drill && !r->abort && !r->no_replay ? QS_RP_RESET : QS_RP_REPLAY);
+        case QS_RP_START_DET: {
+            /* the replayer only once the new detector is up and its heartbeats reach every asset (no
+             * protection_degraded line at replay start) */
+            uint64_t since = s->now - r->t_phase;
+            int ready = r->abort || r->no_replay || assets_fed(s);
+            if (since >= QS_SUP_DET_SETTLE_NS && ready) enter(s, r->drill && !r->abort && !r->no_replay ? QS_RP_RESET : QS_RP_REPLAY);
+            else if (!ready && since >= QS_SUP_ASSET_WAIT_NS) run_fail(s, "assets protection_degraded after detector restart");
             break;
+        }
         case QS_RP_RESET:
             if (r->resets == 1 && s->now - r->t_phase >= QS_SUP_RESET_GAP_NS) {
                 r->resets = 2;
@@ -900,6 +968,7 @@ static void run_step(qs_sup_t *s)
             if (!r->rec.started && s->now - r->t_phase >= QS_SUP_T0_WAIT_NS) {
                 r->rec.started = 1;
                 r->rec.t0_ns = r->t_spawn_wall + QS_SUP_REPLAY_LEAD_NS;
+                r->rec.t0_est = 1;
                 slog(s, "run: no replay START status within 3 s: t0 estimated from the spawn");
             }
             faults_tick(s);
@@ -954,12 +1023,28 @@ static void drill_end(qs_sup_t *s, int result, const char *detail)
     s->drill.phase = QS_DP_NONE;
 }
 
+/* "" if drill_duration_s covers the drill on this baseline, else why not */
+static void duration_check(const qs_sup_t *s, unsigned faults, const qs_sup_rec_t *base, char *why, size_t cap)
+{
+    uint64_t first, dec;
+    int second;
+    why[0] = 0;
+    if (qs_sup_rec_offsets(base, &first, &dec, &second) != 0) return;
+    uint64_t need = qs_sup_drill_need_ns(faults, first, dec);
+    if ((uint64_t)s->cfg.drill_duration_s * QS_NS_PER_S < need)
+        snprintf(why, cap, "drill_duration_s %u < %u s needed", (unsigned)s->cfg.drill_duration_s,
+                 (unsigned)((need + QS_NS_PER_S - 1) / QS_NS_PER_S));
+}
+
 static void start_fault_run(qs_sup_t *s, char st[][QS_SUP_ST_MAX], int n_st)
 {
     qs_sup_drill_t *d = &s->drill;
     uint64_t first, dec;
     int second;
     if (qs_sup_rec_offsets(&d->base, &first, &dec, &second) != 0) { drill_end(s, QS_DRILL_FAIL, "baseline: no decision"); return; }
+    char why[64];
+    duration_check(s, d->faults, &d->base, why, sizeof why);
+    if (why[0]) { drill_end(s, QS_DRILL_FAIL, why); return; }
     d->phase = QS_DP_FAULT;
     run_start(s, d->base.event, st, n_st, 1, d->faults, s->cfg.drill_duration_s, 0);
     s->run.first_rel = first;
@@ -970,20 +1055,31 @@ static void start_fault_run(qs_sup_t *s, char st[][QS_SUP_ST_MAX], int n_st)
          d->name, d->faults, (double)first / 1e9, (double)dec / 1e9, second >= 0 ? d->base.st[second] : "-");
 }
 
-static int rec_clean(const qs_sup_rec_t *r) { return r->started && r->exit_ok && !r->aborted && !r->faulted && r->max_level > 0; }
+static int rec_clean(const qs_sup_rec_t *r)
+{
+    return r->started && !r->t0_est && r->exit_ok && !r->aborted && !r->faulted && r->max_level > 0;
+}
+
+static const char *fault_name(unsigned bit)
+{
+    return bit == QS_DF_HOG ? "cpu_hog" : bit == QS_DF_FLAT ? "flatline_station" : bit == QS_DF_KILL_FC ? "kill_forecaster" : "kill_asset";
+}
 
 static void run_done(qs_sup_t *s)
 {
     qs_sup_run_t *r = &s->run;
     clear_flat(s);
     r->active = 0;
-    slog(s, "run done event=%s level=%d latency_ms=%.1f aborted=%d", r->rec.event, r->rec.max_level,
-         r->rec.max_level ? (double)qs_sup_rec_latency(&r->rec) / 1e6 : 0.0, r->rec.aborted);
+    if (r->failed) slog(s, "run failed event=%s: %s", r->rec.event, r->note);
+    else slog(s, "run done event=%s level=%d latency_ms=%.1f aborted=%d", r->rec.event, r->rec.max_level,
+              r->rec.max_level ? (double)qs_sup_rec_latency(&r->rec) / 1e6 : 0.0, r->rec.aborted);
     if (!r->drill) {
-        if (!r->no_replay && !strcmp(r->rec.event, s->cfg.drill_event) && rec_clean(&r->rec)) {
-            s->baseline = r->rec;
-            s->have_baseline = 1;
-            slog(s, "baseline recorded for drills (event %s, level %d)", r->rec.event, r->rec.max_level);
+        if (!r->no_replay && !strcmp(r->rec.event, s->cfg.drill_event)) {
+            if (rec_clean(&r->rec)) {
+                s->baseline = r->rec;
+                s->have_baseline = 1;
+                slog(s, "baseline recorded for drills (event %s, level %d)", r->rec.event, r->rec.max_level);
+            } else if (r->rec.t0_est) slog(s, "replay of %s not a baseline (t0 estimated: no START status)", r->rec.event);
         }
         return;
     }
@@ -992,7 +1088,11 @@ static void run_done(qs_sup_t *s)
     if (d->phase == QS_DP_BASELINE) {
         if (r->abort) { drill_end(s, QS_DRILL_FAIL, "stopped by operator"); return; }
         if (!rec_clean(&r->rec)) {
-            drill_end(s, QS_DRILL_FAIL, r->rec.max_level > 0 ? "baseline: replay aborted" : "baseline: no decision");
+            char why[96];
+            snprintf(why, sizeof why, "baseline: %s",
+                     r->failed ? r->note : r->rec.t0_est ? "t0 estimated (no START status)" :
+                     r->rec.max_level > 0 ? "replay aborted" : "no decision");
+            drill_end(s, QS_DRILL_FAIL, why);
             return;
         }
         s->baseline = r->rec;
@@ -1004,18 +1104,37 @@ static void run_done(qs_sup_t *s)
         start_fault_run(s, st, r->rec.n_st);
         return;
     }
-    /* the faulted run: evaluate */
+    /* the faulted run: every requested fault must have been in effect */
+    if ((r->f_applied & QS_DF_HOG) && !r->abort) {
+        uint64_t f1, d1;
+        int sec;
+        if (qs_sup_rec_offsets(&r->rec, &f1, &d1, &sec) == 0 &&
+            (r->hog_spawn_wall > r->rec.t0_ns + f1 || (r->hog_exit_wall && r->hog_exit_wall < r->rec.dec_t_ns))) {
+            char why[64];
+            if (r->hog_exit_wall) snprintf(why, sizeof why, "qs_hog not running during detection (%s %d)",
+                                           r->hog_exit_sig ? "signal" : "exit", r->hog_exit_code);
+            else snprintf(why, sizeof why, "qs_hog started after the first trigger");
+            run_note(r, why);
+        }
+    }
+    unsigned missing = r->faults & ~r->f_applied;
+    for (unsigned bit = 1; bit <= QS_DF_KILL_AS && !r->abort; bit <<= 1)
+        if (missing & bit) {
+            char why[48];
+            snprintf(why, sizeof why, "fault %s not applied", fault_name(bit));
+            run_note(r, why);
+        }
     qs_sup_killed_t k[2];
     int nk = 0, i;
     if (r->killed_fc && (i = role_idx(s, QS_ROLE_FORECASTER)) >= 0) {
-        snprintf(k[nk].name, sizeof k[nk].name, "%s", s->cfg.p[i].name);
+        snprintf(k[nk].name, sizeof k[nk].name, "fc");
         k[nk].restarts_before = r->rst0_fc;
         k[nk].restarts_after = s->ps[i].restarts;
         k[nk].running = s->ps[i].alive && s->ps[i].state == QS_PROC_RUNNING;
         nk++;
     }
     if (r->killed_as && (i = drill_asset_idx(s)) >= 0) {
-        snprintf(k[nk].name, sizeof k[nk].name, "%s", s->cfg.p[i].name);
+        snprintf(k[nk].name, sizeof k[nk].name, "%s", s->cfg.drill_asset);
         k[nk].restarts_before = r->rst0_as;
         k[nk].restarts_after = s->ps[i].restarts;
         k[nk].running = s->ps[i].alive && s->ps[i].state == QS_PROC_RUNNING;
@@ -1114,13 +1233,18 @@ int qs_sup_command(qs_sup_t *s, int op, const char *arg, char *detail, size_t dc
         if (need_replay_roles(s, detail, dcap)) return QS_SUP_FAIL;
         int n = s->ops->event_stations(s->ctx, s->cfg.corpus, s->cfg.drill_event, st, QS_SUP_MAX_ST, &why);
         if (n < 1) { snprintf(detail, dcap, "drill event %.24s: %s", s->cfg.drill_event, why); return QS_SUP_FAIL; }
+        if (s->have_baseline && !strcmp(s->baseline.event, s->cfg.drill_event)) {
+            char why[64];
+            duration_check(s, f, &s->baseline, why, sizeof why);       /* a config that cannot hold the faults */
+            if (why[0]) { snprintf(detail, dcap, "%s", why); slog(s, "drill %s refused: %s", arg, why); return QS_SUP_FAIL; }
+        }
         qs_sup_drill_t *d = &s->drill;
         memset(d, 0, sizeof *d);
         d->active = 1;
         d->faults = f;
         snprintf(d->name, sizeof d->name, "%s", arg);
         int fi = role_idx(s, QS_ROLE_FORECASTER), ai = drill_asset_idx(s);
-        if ((f & QS_DF_KILL_FC) && (fi < 0 || !s->ps[fi].alive)) snprintf(d->note, sizeof d->note, "forecaster not running");
+        if ((f & QS_DF_KILL_FC) && (fi < 0 || !s->ps[fi].alive)) snprintf(d->note, sizeof d->note, "no forecaster");
         else if ((f & QS_DF_KILL_AS) && ai < 0) snprintf(d->note, sizeof d->note, "no drill_asset configured");
         else if ((f & QS_DF_KILL_AS) && !s->ps[ai].alive) snprintf(d->note, sizeof d->note, "drill asset not running");
         int reuse = s->have_baseline && !strcmp(s->baseline.event, s->cfg.drill_event);

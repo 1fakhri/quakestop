@@ -29,7 +29,7 @@
  *  - ChannelCreate(_NTO_CHF_FIXED_PRIORITY | _NTO_CHF_DISCONNECT), name_attach("qs/asset/<id>") on
  *    it (through dispatch_create_channel), one MsgReceive loop. FIXED_PRIORITY: the receive thread
  *    keeps its FIFO priority instead of taking each pulse's priority (heartbeats arrive at the
- *    detector's 60, RESET from statusd's link thread at 10). The controller runs at one known
+ *    detector's 60, RESET from statusd's worker at 30). The controller runs at one known
  *    priority whatever the sender, so a low-priority sender can never drop it below other FIFO
  *    work, and the scheduling analysis has one number per process. Pulses:
  *      QS_PC_DECISION  (detector; value = level)   -> qs_asset_decision (t_cmd = receipt wall time)
@@ -48,14 +48,14 @@
  *    monotonic clock, so an extra tick pulse from anyone only adds a step (harmless).
  *    _IO_CONNECT is replied EOK (name_open), disconnect pulses detach, other messages ENOSYS.
  *  - Status: QS_ST_ASSET (qs_status_t.u.asset) to qs/statusd on every state change and every
- *    100 ms, posted to a qs_link (SCHED_FIFO 10, bounded MsgSend, drop-oldest): the control loop
+ *    100 ms, posted to a qs_link (SCHED_FIFO QS_TELEMETRY_PRIO 25, bounded MsgSend, drop-oldest): the control loop
  *    never blocks on statusd.
  *  - Log: key=value lines (asset: start|state|watchdog|pulse_dropped|stats|exit ...) into a
  *    single-producer ring drained by a SCHED_FIFO 10 thread to stdout and slog2 (buffer set
  *    "quakestop_asset"); the control loop does no stdio after start-up.
  *  - A MsgReceive that keeps failing (10 in a row, not EINTR) declares a controller fault
  *    (QS_FAULT_RECV): the core takes the fail-safe action (safe state) and reports `fault` until
- *    QS_PC_RESET. From then on each failure backs off 10 ms, so the FIFO 10 link thread gets the CPU
+ *    QS_PC_RESET. From then on each failure backs off 10 ms, so the FIFO 25 link thread gets the CPU
  *    to carry the fault status to statusd.
  * Exit: 0 on SIGINT/SIGTERM, 1 on a setup error. */
 #include <errno.h>
@@ -85,7 +85,7 @@
 #define LINE_DEFAULT    "/data/quakestop/line.conf"
 #define POLICY_DEFAULT  "/data/quakestop/policy.conf"
 #define CONF_MAX        16384
-#define LINK_PRIO       10
+#define LINK_PRIO       QS_TELEMETRY_PRIO   /* 25 (docs/priorities.md) */
 #define LINK_TMO_MS     200
 #define LOG_PRIO        10
 #define STATUS_NS       100000000ull      /* periodic status to statusd */
@@ -567,7 +567,7 @@ int main(int argc, char **argv)
                 report(wall);
                 snap_write();
             }
-            if (recv_fail >= RECV_FAIL_MAX) {     /* let the FIFO 10 link thread carry the fault status */
+            if (recv_fail >= RECV_FAIL_MAX) {     /* let the FIFO 25 link thread carry the fault status */
                 struct timespec bo = { 0, RECV_BACKOFF_NS };
                 nanosleep(&bo, NULL);
             }

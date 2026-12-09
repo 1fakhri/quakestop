@@ -1,5 +1,6 @@
 /* qs_link: background-thread owned named connection; see qs_link.h. */
 #include <errno.h>
+#include <fcntl.h>
 #include <pthread.h>
 #include <sched.h>
 #include <stdatomic.h>
@@ -65,6 +66,9 @@ static void *link_thread(void *arg)
             uint64_t now = qs_now_ns();
             if (now >= retry_ns) {
                 int c = name_open(l->name, 0);
+                /* close-on-exec: a process this one spawns (the supervisor's children) must never
+                 * inherit a connection opened as root */
+                if (c >= 0 && fcntl(c, F_SETFD, FD_CLOEXEC) == -1) log_err(l, "fcntl(FD_CLOEXEC)", errno);
                 if (c >= 0) atomic_store(&l->coid, c);
                 else { log_err(l, "name_open", errno); retry_ns = now + QS_NS_PER_S; }
             }
@@ -108,7 +112,7 @@ qs_link_t *qs_link_start(const char *name, int prio, unsigned send_timeout_ms)
     l->timeout_ns = (uint64_t)send_timeout_ms * 1000000ull;
     atomic_init(&l->coid, -1);
     qs_msgq_init(&l->q);
-    /* Posters run at FIFO 50 (resmgr pool, replay loop) and the link thread at 10: priority
+    /* Posters run at FIFO 50-60 (resmgr pool, replay loop, detector) and the link thread at 25: priority
      * inheritance keeps a poster from waiting behind a preempted low-priority holder. */
     pthread_mutexattr_t ma;
     int rc = pthread_mutexattr_init(&ma);
