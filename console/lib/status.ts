@@ -23,6 +23,8 @@ const LABELS: Record<string, string> = {
   stale: "Stale",
   unknown: "Unknown",
   lost: "No data",
+  protection_degraded: "Protection degraded",
+  offline: "Offline",
 };
 
 export function assetStatus(state: string | undefined): StatusKind {
@@ -30,6 +32,7 @@ export function assetStatus(state: string | undefined): StatusKind {
   if (SAFE_STATES.has(state)) return "safe";
   if (COMMANDED_STATES.has(state)) return "decision";
   if (NORMAL_STATES.has(state)) return "normal";
+  if (state === "protection_degraded") return "degraded";
   return "fault";
 }
 
@@ -51,6 +54,7 @@ export const STATUS_LABEL: Record<StatusKind, string> = {
   decision: "Decision",
   safe: "Safe state",
   fault: "Fault",
+  degraded: "Protection degraded",
 };
 
 export const LEVEL_LABEL: Record<Level, string> = { 0: "No action", 1: "Slow", 2: "Stop" };

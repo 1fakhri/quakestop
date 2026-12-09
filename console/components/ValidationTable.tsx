@@ -1,0 +1,160 @@
+"use client";
+// Dense per-event table of a validation run, filterable by corpus class. Each finished row opens Event review.
+// Phones get cards. Outcome is never colour alone: icon + label on every row.
+import { useMemo, useState } from "react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { CaretRightIcon, CheckIcon, CircleNotchIcon, ClockIcon, WarningIcon, WarningOctagonIcon, type Icon } from "@phosphor-icons/react";
+import { CLASSES, CLASS_LABEL, filterRows, type Outcome, type Row } from "@/lib/validation";
+import { fmtUs } from "@/lib/format";
+import { iconWeight } from "./Status";
+
+const OUTCOME: Record<Outcome, { label: (r: Row) => string; icon: Icon; cls: string; iconCls: string }> = {
+  correct: { label: (r) => (r.expected === "stop" ? "Stop" : "No stop"), icon: CheckIcon, cls: "text-ink", iconCls: "text-ink-2" },
+  false_stop: { label: () => "Stop · false stop", icon: WarningIcon, cls: "bg-critical/16 text-ink", iconCls: "text-critical" },
+  miss: { label: () => "No stop · miss", icon: WarningIcon, cls: "bg-critical/16 text-ink", iconCls: "text-critical" },
+  timeout: { label: () => "Timeout", icon: WarningOctagonIcon, cls: "bg-serious/16 text-ink", iconCls: "text-serious" },
+  error: { label: () => "Error", icon: WarningOctagonIcon, cls: "bg-serious/16 text-ink", iconCls: "text-serious" },
+  running: { label: () => "Replaying…", icon: CircleNotchIcon, cls: "text-ink", iconCls: "text-ink-2" },
+  queued: { label: () => "Queued", icon: ClockIcon, cls: "text-ink-3", iconCls: "text-ink-off" },
+};
+
+export function OutcomePill({ row }: { row: Row }) {
+  const o = OUTCOME[row.outcome];
+  const I = o.icon;
+  return (
+    <span title={row.result?.detail} className={`inline-flex h-5 items-center gap-1.5 whitespace-nowrap rounded-full px-2 ${o.cls}`}>
+      <I size={12} weight={iconWeight(12)} className={`shrink-0 ${o.iconCls}`} aria-hidden />
+      {o.label(row)}
+    </span>
+  );
+}
+
+const fmtDist = (km: number | undefined) => (km === undefined ? "–" : km < 100 ? `${km.toFixed(1)} km` : `${Math.round(km).toLocaleString("en-US")} km`);
+const fmtMag = (m: number | undefined) => (m === undefined ? "–" : `M${m.toFixed(1)}`);
+const fmtWarn = (r: Row) => (r.result && r.result.got === "stop" && typeof r.result.warning_s === "number" ? `${r.result.warning_s.toFixed(1)} s` : "–");
+const done = (r: Row) => r.outcome !== "queued" && r.outcome !== "running";
+
+export function ValidationTable({ rows, stale = false }: { rows: Row[]; stale?: boolean }) {
+  const router = useRouter();
+  const [cls, setCls] = useState<string>("all");
+  const counts = useMemo(() => {
+    const c: Record<string, number> = { all: rows.length };
+    for (const r of rows) if (r.class) c[r.class] = (c[r.class] ?? 0) + 1;
+    return c;
+  }, [rows]);
+  const shown = filterRows(rows, cls);
+  const filters = [{ id: "all", label: "All" }, ...CLASSES.map((c) => ({ id: c.id, label: c.label }))];
+
+  return (
+    <div className={stale ? "opacity-60 grayscale" : ""}>
+      <div role="group" aria-label="Filter by class" className="flex flex-wrap gap-1.5">
+        {filters.map((f) => {
+          const on = cls === f.id;
+          const n = counts[f.id] ?? 0;
+          return (
+            <button
+              key={f.id}
+              type="button"
+              aria-pressed={on}
+              onClick={() => setCls(f.id)}
+              disabled={f.id !== "all" && n === 0}
+              className={`inline-flex h-7 items-center gap-1.5 rounded-full border px-3 text-body transition-colors duration-150 disabled:cursor-not-allowed disabled:text-ink-off ${
+                on ? "border-ink/70 bg-raised text-ink" : "border-hairline text-ink-2 hover:border-white/15 hover:text-ink"
+              }`}
+            >
+              {f.label}
+              <span className={`font-mono ${on ? "text-ink-2" : "text-ink-3"}`}>{n}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      <div className="mt-3 hidden overflow-x-auto md:block">
+        <table className="w-full min-w-[880px] border-collapse text-body">
+          <caption className="sr-only">Validation results per event{cls !== "all" ? `, ${CLASS_LABEL[cls]} only` : ""}</caption>
+          <thead>
+            <tr className="text-left">
+              {["Event", "Class", "Network", "Magnitude", "Distance", "Expected", "Got", "Warning", "Decision → command"].map((h, i) => (
+                <th key={h} scope="col" className={`label-micro h-7 border-b border-hairline px-2 font-medium ${i >= 3 && i <= 4 ? "text-right" : ""} ${i >= 7 ? "text-right" : ""} ${i === 0 ? "pl-0" : ""}`}>
+                  {h}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {shown.map((r) => {
+              const href = r.result?.review_id ? `/events/${encodeURIComponent(r.result.review_id)}` : undefined;
+              return (
+                <tr
+                  key={r.id}
+                  data-testid={`vrow-${r.id}`}
+                  onClick={href ? () => router.push(href) : undefined}
+                  className={`h-8 border-b border-divider ${href ? "cursor-pointer hover:bg-white/[0.03]" : ""} ${r.outcome === "queued" ? "text-ink-3" : ""}`}
+                >
+                  <td className="max-w-[260px] pl-0 pr-2">
+                    {href ? (
+                      <Link href={href} onClick={(e) => e.stopPropagation()} className="block truncate font-mono text-ink hover:underline hover:decoration-ink-3 hover:underline-offset-2" title={r.meta?.site ? `${r.id} · ${r.meta.site}` : r.id}>
+                        {r.id}
+                      </Link>
+                    ) : (
+                      <span className={`block truncate font-mono ${done(r) ? "text-ink-2" : ""}`} title={done(r) ? "No event was recorded for this replay" : undefined}>
+                        {r.id}
+                      </span>
+                    )}
+                  </td>
+                  <td className="whitespace-nowrap px-2 text-ink-2">{r.class ? CLASS_LABEL[r.class] ?? r.class : "–"}</td>
+                  <td className="px-2 font-mono text-ink-2">{r.meta?.networks ?? "–"}</td>
+                  <td className="px-2 text-right font-mono text-ink-2">{fmtMag(r.meta?.mag)}</td>
+                  <td className="whitespace-nowrap px-2 text-right font-mono text-ink-2">{fmtDist(r.meta?.dist_km)}</td>
+                  <td className="whitespace-nowrap px-2 text-ink-2">{r.expected === "stop" ? "Stop" : "No stop"}</td>
+                  <td className="px-2">
+                    <OutcomePill row={r} />
+                  </td>
+                  <td className="px-2 text-right font-mono text-ink-2">{fmtWarn(r)}</td>
+                  <td className={`pl-2 text-right font-mono ${r.result?.decide_to_cmd_us != null ? "text-ink" : "text-ink-2"}`}>{fmtUs(r.result?.decide_to_cmd_us)}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+
+      <ul className="mt-3 flex flex-col divide-y divide-divider border-t border-divider md:hidden">
+        {shown.map((r) => {
+          const href = r.result?.review_id ? `/events/${encodeURIComponent(r.result.review_id)}` : undefined;
+          const body = (
+            <>
+              <div className="min-w-0 flex-1">
+                <p className="truncate font-mono text-body text-ink">{r.id}</p>
+                <p className="mt-0.5 truncate text-body text-ink-3">
+                  {[r.class ? CLASS_LABEL[r.class] : undefined, r.meta?.mag !== undefined ? fmtMag(r.meta.mag) : undefined, r.meta?.dist_km !== undefined ? fmtDist(r.meta.dist_km) : undefined, `expected ${r.expected === "stop" ? "stop" : "no stop"}`]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </p>
+                <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1">
+                  <OutcomePill row={r} />
+                  {r.result?.decide_to_cmd_us != null && <span className="font-mono text-body text-ink">{fmtUs(r.result.decide_to_cmd_us)}</span>}
+                  {fmtWarn(r) !== "–" && <span className="text-body text-ink-2">warning <span className="font-mono">{fmtWarn(r)}</span></span>}
+                </div>
+              </div>
+              {href && <CaretRightIcon size={14} weight={iconWeight(14)} className="shrink-0 text-ink-3" aria-hidden />}
+            </>
+          );
+          return (
+            <li key={r.id} data-testid={`vcard-${r.id}`}>
+              {href ? (
+                <Link href={href} className="flex items-center gap-3 py-3">
+                  {body}
+                </Link>
+              ) : (
+                <div className="flex items-center gap-3 py-3">{body}</div>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+      {shown.length === 0 && <p className="mt-3 text-body text-ink-3">No events of this class in this run.</p>}
+    </div>
+  );
+}

@@ -1,0 +1,98 @@
+// Event review timeline model. One time axis for the recording and everything QNX did:
+// t = 0 at the first trigger (as on the Line screen); the origin sits at -budget.wave_s
+// (wave_s = first trigger - origin, protocol "Events, budgets, assets"). A corpus trace is placed through the
+// catalogue origin time: sample time - origin_time + origin. Without picks the origin is t = 0; without either,
+// traces run in recording time and nothing is placed on them.
+import type { EventWaves, Level, StoredEvent, WaveStation } from "./types";
+import { ns } from "./ws";
+
+export type Zero = "trigger" | "origin" | "recording";
+
+export interface TimelineModel {
+  zero: Zero;
+  /** origin time on the axis (s), when known */
+  origin?: number;
+  picks: { station: string; rel: number }[];
+  decision?: { rel?: number; level: Level; mode?: string; intensity?: number };
+  commands: { asset_id: string; cmd?: number; safe?: number; d2c?: number; state?: string }[];
+  /** axis time of a trace's first sample, or undefined when it can't be placed */
+  traceStart: (st: WaveStation) => number | undefined;
+  /** the event window [from, to] (s): origin - 5 s .. last action + 8 s, at least 30 s */
+  window: [number, number];
+}
+
+const relOf = (anchor: string | undefined, t: unknown): number | undefined => {
+  const x = ns(t);
+  if (!anchor || x === undefined) return undefined;
+  return Number(BigInt(x) - BigInt(anchor)) / 1e9;
+};
+
+export function finalLevel(ev: StoredEvent): Level {
+  const l = typeof ev.final_level === "number" ? ev.final_level : ev.decision?.level;
+  return l === 1 || l === 2 ? l : 0;
+}
+
+export function timelineOf(ev: StoredEvent, waves?: EventWaves | null): TimelineModel {
+  const picksRaw = (Array.isArray(ev.picks) ? ev.picks : []).filter((p) => p && typeof p.station === "string" && ns(p.t) !== undefined);
+  // first trigger = earliest pick
+  const anchor = picksRaw.map((p) => ns(p.t)!).sort((a, b) => (BigInt(a) < BigInt(b) ? -1 : BigInt(a) > BigInt(b) ? 1 : 0))[0];
+  const waveS = typeof ev.budget?.wave_s === "number" && Number.isFinite(ev.budget.wave_s) ? ev.budget.wave_s : undefined;
+  const originMs = waves?.origin_time ? Date.parse(waves.origin_time) : Number.NaN;
+  const originNs = Number.isFinite(originMs) ? BigInt(Math.round(originMs)) * 1_000_000n : undefined;
+
+  const zero: Zero = anchor ? "trigger" : originNs !== undefined ? "origin" : "recording";
+  const origin = zero === "trigger" ? (waveS !== undefined ? -waveS : undefined) : zero === "origin" ? 0 : undefined;
+
+  const picks = picksRaw.map((p) => ({ station: p.station, rel: relOf(anchor, p.t)! }));
+  const d = ev.decision;
+  const level = (d?.level ?? 0) as Level;
+  const decision = d && level >= 1 ? { rel: relOf(anchor, d.t), level, mode: d.mode, intensity: d.intensity } : undefined;
+  const per = ev.budget?.decide_to_cmd_us ?? {};
+  const commands = (Array.isArray(ev.commands) ? ev.commands : [])
+    .filter((c) => c && typeof c.asset_id === "string")
+    .map((c) => ({
+      asset_id: c.asset_id,
+      cmd: relOf(anchor, c.t_cmd),
+      safe: relOf(anchor, c.t_safe),
+      d2c: typeof per[c.asset_id] === "number" ? per[c.asset_id] : undefined,
+      state: typeof c.state === "string" ? c.state : undefined,
+    }));
+
+  const traceStart = (st: WaveStation): number | undefined => {
+    const t0 = ns(st.t0_ns);
+    if (t0 === undefined) return undefined;
+    if (zero === "recording") return 0;
+    if (originNs === undefined || origin === undefined) return undefined;
+    return origin + Number(BigInt(t0) - originNs) / 1e9;
+  };
+
+  const marks = [origin, 0, decision?.rel, ...picks.map((p) => p.rel), ...commands.flatMap((c) => [c.cmd, c.safe])].filter(
+    (x): x is number => typeof x === "number" && Number.isFinite(x),
+  );
+  let from = Math.min(...marks, 0) - 5;
+  let to = Math.max(...marks, 0) + 8;
+  if (to - from < 30) {
+    const pad = (30 - (to - from)) / 2;
+    from -= pad / 2;
+    to += pad * 1.5;
+  }
+  return { zero, origin, picks, decision, commands, traceStart, window: [from, to] };
+}
+
+/** Extent [from, to] (s) of the traces that can be placed on the axis. */
+export function tracesExtent(m: TimelineModel, stations: WaveStation[]): [number, number] | undefined {
+  let lo = Infinity, hi = -Infinity;
+  for (const st of stations) {
+    const s0 = m.traceStart(st);
+    if (s0 === undefined || !st.z || !st.rate_hz) continue;
+    lo = Math.min(lo, s0);
+    hi = Math.max(hi, s0 + st.z.length / st.rate_hz);
+  }
+  return Number.isFinite(lo) && hi > lo ? [lo, hi] : undefined;
+}
+
+export const ZERO_LABEL: Record<Zero, string> = {
+  trigger: "s after the first trigger",
+  origin: "s after the origin",
+  recording: "s into the recording",
+};

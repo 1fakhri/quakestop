@@ -5,8 +5,8 @@ import { WebSocketServer, WebSocket } from "ws";
 import { assertToken, consoleKeyFromToken, keyMatches } from "./token.ts";
 import { Store } from "./db.ts";
 import { StatusdClient } from "./statusd-client.ts";
-import { MAX_LINE, validateCommand } from "./validate.ts";
-import { runValidation as runSet, DEFAULT_CORPUS_DIR, settingsHash } from "./runner.ts";
+import { ID_RE, MAX_LINE, validateCommand } from "./validate.ts";
+import { runValidation as runSet, DEFAULT_CORPUS_DIR, loadSet, settingsHash } from "./runner.ts";
 import { CORPUS_ID_RE, STATION_RE, QsrError, corpusDetail, findQsr, listCorpus, readQsrZ50, roundTrace } from "./corpus.ts";
 import type { ConnInfo, Hello, Line, StateLine, ValidationRun } from "./types.ts";
 
@@ -311,6 +311,21 @@ export async function startBridge(opts: BridgeOptions): Promise<Bridge> {
         } catch (e) {
           if (e instanceof QsrError) return send(res, 422, { error: e.message }, origin);
           throw e;
+        }
+      }
+      const sm = /^\/api\/sets\/([^/]*)$/.exec(path);
+      if (sm) {
+        let setId: string;
+        try {
+          setId = decodeURIComponent(sm[1]);
+        } catch {
+          return send(res, 400, { error: "bad set id" }, origin);
+        }
+        if (!ID_RE.test(setId)) return send(res, 400, { error: "bad set id" }, origin);
+        try {
+          return send(res, 200, { set_id: setId, events: loadSet(opts.corpusDir ?? DEFAULT_CORPUS_DIR, setId) }, origin);
+        } catch (e) {
+          return send(res, 404, { error: (e as Error).message }, origin);
         }
       }
       const wm = /^\/api\/events\/([^/]*)\/waves$/.exec(path);

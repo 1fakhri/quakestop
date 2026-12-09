@@ -2,7 +2,8 @@
 export type Level = 0 | 1 | 2;
 export type AssetKind = "train" | "elevator" | "escalator" | "doors";
 /** ISA-101 status classes: color means state. */
-export type StatusKind = "normal" | "detecting" | "decision" | "safe" | "fault";
+/** "degraded": an asset's watchdog tripped (`protection_degraded`): fault family, its own icon and label. */
+export type StatusKind = "normal" | "detecting" | "decision" | "safe" | "fault" | "degraded";
 
 export interface WireLine {
   type: string;
@@ -90,6 +91,8 @@ export interface EventCommand {
   asset_id: string;
   t_cmd?: string | number;
   t_safe?: string | number;
+  /** final asset state, when statusd reports it (e.g. "fault", "protection_degraded") */
+  state?: string;
 }
 /** Event as statusd closes it (spec data model); only `id` is guaranteed. */
 export interface StoredEvent {
@@ -98,10 +101,19 @@ export interface StoredEvent {
   corpus_id?: string;
   started_at?: number | string;
   picks?: { station: string; t: string | number }[];
+  vote?: { k?: number; n?: number; stations?: string[] };
   decision?: { t?: string | number; mode?: string; level?: Level; intensity?: number };
   forecast?: { est_mmi?: number; model?: string; changed?: boolean }[];
   commands?: EventCommand[];
-  budget?: Budget;
+  budget?: Budget & { warning_s?: number | null };
+  final_level?: Level;
+  escalated_by_ai?: boolean;
+  mode_fallback?: boolean;
+  settings_rev?: number;
+  /** from event.conf on replays */
+  label?: string;
+  mag?: number;
+  name?: string;
   dev_fixture?: boolean;
   [k: string]: unknown;
 }
@@ -121,6 +133,7 @@ export type BridgeMsg =
   | { kind: "state"; state: StateLine | null; hello: Hello | null }
   | { kind: "event"; event: StoredEvent }
   | { kind: "run"; run: unknown }
+  | { kind: "settings"; settings: Record<string, unknown> | null; settings_hash: string; settings_rev?: number; rejected_rev?: number; detail?: string }
   | { kind: "line"; line: WireLine }
   | { kind: "wave"; waves: WaveChunk[] };
 
@@ -133,6 +146,98 @@ export interface CorpusEvent {
   expected?: "stop" | "no_stop";
   stations: string[];
   data_centre?: string;
+  networks?: string;
+  /** epicentre -> protected site, km */
+  dist_km?: number;
+  /** recording length; a replay runs this long at 1x */
+  duration_s?: number;
+  site_mmi?: number;
+}
+
+/** The active settings as the bridge reports them (kind "settings"). */
+export interface SettingsInfo {
+  values: Record<string, unknown> | null;
+  /** settings_rev; absent until the first `settings` line (hello carries no revision) */
+  rev?: number;
+  /** sha256 of the canonical settings: what a validation run started now is recorded under */
+  hash: string;
+  /** the detector refused this revision; `values` is the unchanged old object */
+  rejectedRev?: number;
+  detail?: string;
+  /** client counter: increments on every settings message (a save waits for the next one) */
+  n: number;
+}
+
+export interface RunResultView {
+  event_id: string;
+  expected: "stop" | "no_stop";
+  got: "stop" | "no_stop" | "timeout" | "error";
+  warning_s: number | null;
+  decide_to_cmd_us: number | null;
+  review_id?: string;
+  detail?: string;
+}
+export interface RunSummaryView {
+  total: number;
+  correct_stops: number;
+  correct_no_stops: number;
+  false_stops: number;
+  misses: number;
+  timeouts: number;
+  errors: number;
+  worst_decide_to_cmd_us: number | null;
+}
+/** bridge/types.ts ValidationRun, as the console reads it. */
+export interface ValidationRunView {
+  id: string;
+  set_id: string;
+  settings_hash: string;
+  started_at: number;
+  finished_at?: number;
+  status: "running" | "done" | "error";
+  error?: string;
+  planned: number;
+  results: RunResultView[];
+  summary: RunSummaryView;
+  classes?: string[];
+  current?: string;
+  dev_fixture?: true;
+}
+export interface SetEventView {
+  id: string;
+  expected: "stop" | "no_stop";
+  class?: string;
+}
+
+/** GET /api/events/:id/waves */
+export interface WaveStation {
+  station: string;
+  net: string;
+  sta: string;
+  dist_km?: number;
+  source_url?: string;
+  licence?: string;
+  retrieved?: string;
+  rate_hz?: number;
+  t0_ns?: string;
+  link_delay_ms?: number;
+  n?: number;
+  z?: (number | null)[];
+  missing?: true;
+  error?: string;
+}
+export interface EventWaves {
+  event_id: string;
+  corpus_id: string | null;
+  origin_time?: string;
+  mag?: number;
+  site?: string;
+  class?: string;
+  expected?: "stop" | "no_stop";
+  data_centre?: string;
+  networks?: string;
+  dist_km?: number;
+  stations: WaveStation[];
 }
 
 /** What the console shows for one asset (merged from `state` and `asset` lines). */

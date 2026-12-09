@@ -1,0 +1,267 @@
+// Task 11 screens: Settings, Validation, Event review.
+import { describe, it, expect, vi } from "vitest";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { ConsoleProvider } from "../ConsoleProvider";
+import { SettingsForm } from "../SettingsForm";
+import { ValidationTable } from "../ValidationTable";
+import { ValidationScreen } from "../screens/ValidationScreen";
+import { EventTimeline } from "../EventTimeline";
+import { EventReviewScreen } from "../screens/EventReviewScreen";
+import { ConsoleStore, initialState, type ConsoleState } from "@/lib/ws";
+import { rowsOf } from "@/lib/validation";
+import type { Hello, SettingsInfo, StoredEvent, ValidationRunView } from "@/lib/types";
+
+vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn() }), usePathname: () => "/" }));
+
+class TestStore extends ConsoleStore {
+  start() {}
+  dispose() {}
+}
+const cfg = { bridgePort: 4311, consoleKey: "k", statusdAddr: "127.0.0.1:5544" };
+const hello: Hello = {
+  type: "hello", seq: 0, t: "1", version: 1, boot_id: "b", mode: "dense",
+  stations: [{ id: "CI.SRT", net: "CI", sta: "SRT" }, { id: "CI.WBM", net: "CI", sta: "WBM" }, { id: "CI.LRL", net: "CI", sta: "LRL" }],
+  assets: [{ id: "T1", kind: "train", station: "OLD" }, { id: "D-CEN", kind: "doors", station: "CEN" }],
+};
+const live = (extra: Partial<ConsoleState> = {}): ConsoleState => ({
+  ...initialState,
+  bridge: "open",
+  conn: { status: "connected" },
+  hello,
+  everConnected: true,
+  eventsLoaded: true,
+  corpusLoaded: true,
+  runsLoaded: true,
+  ...extra,
+});
+function withStore(state: ConsoleState, ui: React.ReactNode, getJson?: (path: string) => unknown) {
+  const store = new TestStore({ bridgePort: 4311, consoleKey: "k" });
+  store.state = state;
+  const gj = vi.spyOn(store, "getJson").mockImplementation(async (path: string) => {
+    const r = getJson?.(path);
+    return r === undefined ? { ok: false, status: 404, error: "HTTP 404" } : ({ ok: true, data: r } as never);
+  });
+  const cmd = vi.spyOn(store, "command").mockResolvedValue({ ok: true, status: 200 });
+  render(
+    <ConsoleProvider config={cfg} store={store}>
+      {ui}
+    </ConsoleProvider>,
+  );
+  return { store, gj, cmd };
+}
+
+// ---------------------------------------------------------------- Settings
+const ACTIVE = { sta_s: 0.200000003, lta_s: 10, trigger_ratio: 5, detrig_ratio: 2, vote_k: 2, vote_window_s: 3, mmi_slow: 3, mmi_stop: 4, event_close_s: 20, spike_veto: false, glitch_veto: true };
+const info = (extra: Partial<SettingsInfo> = {}): SettingsInfo => ({ values: ACTIVE, rev: 3, hash: "a".repeat(64), n: 1, ...extra });
+
+describe("SettingsForm", () => {
+  it("shows inline errors for out-of-range values and does not submit", async () => {
+    const onSave = vi.fn();
+    render(<SettingsForm info={info()} stations={3} onSave={onSave} onValidate={vi.fn()} />);
+    const sta = screen.getByLabelText(/short-term window/i);
+    fireEvent.change(sta, { target: { value: "5" } });
+    fireEvent.change(screen.getByLabelText(/stations that must agree/i), { target: { value: "4" } });
+    fireEvent.click(screen.getByRole("button", { name: /save and validate/i }));
+    expect(await screen.findByText("Must be between 0.05 and 2 s.")).toBeInTheDocument();
+    expect(screen.getByText(/at most the number of stations \(3 stations\)/i)).toBeInTheDocument();
+    expect(sta).toHaveAttribute("aria-invalid", "true");
+    expect(onSave).not.toHaveBeenCalled();
+  });
+
+  it("sends only the changed keys, then shows the detector's rejection and keeps the edits", async () => {
+    const onSave = vi.fn().mockResolvedValue({ ok: true, status: 200 });
+    const { rerender } = render(<SettingsForm info={info()} stations={3} onSave={onSave} onValidate={vi.fn()} />);
+    fireEvent.change(screen.getByLabelText(/^trigger ratio/i), { target: { value: "6" } });
+    fireEvent.click(screen.getByRole("button", { name: /save and validate/i }));
+    await waitFor(() => expect(onSave).toHaveBeenCalledWith({ trigger_ratio: 6 }));
+    expect(await screen.findByText(/waiting for the detector/i)).toBeInTheDocument();
+    // statusd re-emits the old settings with rejected_rev
+    rerender(<SettingsForm info={info({ n: 2, rejectedRev: 4, detail: "detrig_ratio must be below trig_ratio" })} stations={3} onSave={onSave} onValidate={vi.fn()} />);
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(/the detector rejected revision 4/i);
+    expect(alert).toHaveTextContent("detrig_ratio must be below trig_ratio");
+    expect(alert).toHaveTextContent(/revision 3 stays active/i);
+    expect(screen.getByLabelText(/^trigger ratio/i)).toHaveValue("6");
+  });
+
+  it("shows the applied revision and the settings hash the next validation run is recorded under", async () => {
+    const onSave = vi.fn().mockResolvedValue({ ok: true, status: 200 });
+    const onValidate = vi.fn().mockResolvedValue({ ok: true, status: 202 });
+    const { rerender } = render(<SettingsForm info={info()} stations={3} onSave={onSave} onValidate={onValidate} fullRun={{ events: 75, durationMs: 75 * 150_000 }} />);
+    fireEvent.change(screen.getByLabelText(/^trigger ratio/i), { target: { value: "6" } });
+    fireEvent.click(screen.getByRole("button", { name: /save and validate/i }));
+    await waitFor(() => expect(onSave).toHaveBeenCalled());
+    rerender(<SettingsForm info={info({ n: 2, rev: 4, values: { ...ACTIVE, trigger_ratio: 6 }, hash: "3f2a9c1e0b7d".padEnd(64, "0") })} stations={3} onSave={onSave} onValidate={onValidate} fullRun={{ events: 75, durationMs: 75 * 150_000 }} />);
+    const ok = await screen.findByTestId("settings-applied");
+    expect(ok).toHaveTextContent(/applied · revision 4/i);
+    expect(ok).toHaveTextContent("3f2a9c1e0b7d");
+    fireEvent.click(within(ok).getByRole("button", { name: /run validation/i }));
+    await waitFor(() => expect(onValidate).toHaveBeenCalledTimes(1));
+  });
+
+  it("refuses to save while the target can't take it, saying why", () => {
+    render(<SettingsForm info={info()} stations={3} onSave={vi.fn()} onValidate={vi.fn()} blocked="A replay is running." />);
+    fireEvent.change(screen.getByLabelText(/^trigger ratio/i), { target: { value: "6" } });
+    expect(screen.getByRole("button", { name: /save and validate/i })).toBeDisabled();
+    expect(screen.getByText("A replay is running.")).toBeInTheDocument();
+  });
+});
+
+// ---------------------------------------------------------------- Validation
+const R = (event_id: string, expected: "stop" | "no_stop", got: "stop" | "no_stop", extra = {}) => ({ event_id, expected, got, warning_s: got === "stop" ? 4.1 : null, decide_to_cmd_us: got === "stop" ? 310 : null, review_id: `ev-${event_id}`, ...extra });
+const SUMMARY = { total: 4, correct_stops: 1, correct_no_stops: 2, false_stops: 0, misses: 1, timeouts: 0, errors: 0, worst_decide_to_cmd_us: 540 };
+const doneRun: ValidationRunView = {
+  id: "run-1", set_id: "validation", settings_hash: "c0ffee".padEnd(64, "1"), started_at: Date.parse("2026-12-10T04:00:00Z"), finished_at: Date.parse("2026-12-10T04:10:00Z"),
+  status: "done", planned: 4, summary: SUMMARY,
+  results: [R("ls-1", "stop", "stop"), R("ln-1", "no_stop", "no_stop"), R("tel-1", "no_stop", "no_stop"), R("ls-2", "stop", "no_stop")],
+};
+const CORPUS = [
+  { id: "ls-1", class: "local_stop", mag: 7.1, networks: "CI", dist_km: 17.8, stations: [], duration_s: 150, site: "Ridgecrest" },
+  { id: "ls-2", class: "local_stop", mag: 6.4, networks: "CI", dist_km: 12.0, stations: [], duration_s: 150 },
+  { id: "ln-1", class: "local_no_stop", mag: 4.5, networks: "BK,NC", dist_km: 40.2, stations: [], duration_s: 150 },
+  { id: "tel-1", class: "teleseism", mag: 8.2, networks: "BK", dist_km: 8334.1, stations: [], duration_s: 150 },
+];
+
+describe("ValidationTable", () => {
+  it("filters rows by class", () => {
+    render(<ValidationTable rows={rowsOf(doneRun, undefined, CORPUS)} />);
+    const table = screen.getByRole("table");
+    expect(within(table).getAllByTestId(/^vrow-/)).toHaveLength(4);
+    fireEvent.click(screen.getByRole("button", { name: /teleseism/i }));
+    expect(within(table).getAllByTestId(/^vrow-/).map((r) => r.dataset.testid)).toEqual(["vrow-tel-1"]);
+    fireEvent.click(screen.getByRole("button", { name: /local stop/i }));
+    expect(within(table).getAllByTestId(/^vrow-/).map((r) => r.dataset.testid)).toEqual(["vrow-ls-1", "vrow-ls-2"]);
+    expect(within(table).getByTestId("vrow-ls-2")).toHaveTextContent(/miss/i);
+    fireEvent.click(screen.getByRole("button", { name: /^all/i }));
+    expect(within(table).getAllByTestId(/^vrow-/)).toHaveLength(4);
+  });
+
+  it("links each finished row to its event review", () => {
+    render(<ValidationTable rows={rowsOf(doneRun, undefined, CORPUS)} />);
+    const link = within(screen.getByTestId("vrow-ls-1")).getByRole("link");
+    expect(link).toHaveAttribute("href", "/events/ev-ls-1");
+  });
+});
+
+const SET = { set_id: "validation", events: CORPUS.map((c) => ({ id: c.id, expected: c.id.startsWith("ls") ? "stop" : "no_stop", class: c.class })) };
+
+describe("Validation screen", () => {
+  it("shows the empty state before any run, with what a run does and how long it takes", async () => {
+    withStore(live({ corpus: CORPUS }), <ValidationScreen />, (p) => (p.startsWith("/api/sets/") ? SET : undefined));
+    expect(await screen.findByText("No validation run yet")).toBeInTheDocument();
+    expect(screen.getByTestId("validation-empty")).toHaveTextContent(/replays each recorded event on the QNX target/i);
+    await waitFor(() => expect(screen.getByTestId("validation-empty")).toHaveTextContent(/10 m/)); // 4 x 150 s
+    expect(screen.getByRole("button", { name: /run validation/i })).toBeEnabled();
+    expect(screen.queryByTestId("hero-correct")).toBeNull();
+  });
+
+  it("shows a run in progress: n of planned, the event being replayed and the time left", async () => {
+    const running: ValidationRunView = { ...doneRun, id: "run-2", status: "running", finished_at: undefined, planned: 4, started_at: Date.now() - 300_000, current: "tel-1", results: doneRun.results.slice(0, 2), summary: { ...SUMMARY, total: 2, misses: 0, correct_no_stops: 1 } };
+    withStore(live({ corpus: CORPUS, runs: [running, doneRun] }), <ValidationScreen />, (p) => (p.startsWith("/api/sets/") ? SET : undefined));
+    const prog = await screen.findByTestId("validation-progress");
+    expect(prog).toHaveTextContent(/2 of 4/);
+    expect(prog).toHaveTextContent("tel-1");
+    expect(prog).toHaveTextContent(/5 m left/); // 2 done in 300 s -> 150 s each, 2 left
+    expect(screen.getByRole("button", { name: /run validation/i })).toBeDisabled();
+    await waitFor(() => expect(screen.getByTestId("vrow-tel-1")).toHaveTextContent(/replaying/i));
+    expect(screen.getByTestId("vrow-ls-2")).toHaveTextContent(/queued/i);
+  });
+
+  it("shows the hero numbers of a finished run", async () => {
+    withStore(live({ corpus: CORPUS, runs: [doneRun] }), <ValidationScreen />, (p) => (p.startsWith("/api/sets/") ? SET : undefined));
+    expect(await screen.findByTestId("hero-correct")).toHaveTextContent("1/2");
+    expect(screen.getByTestId("hero-false")).toHaveTextContent("0");
+    expect(screen.getByTestId("hero-miss")).toHaveTextContent("1");
+    expect(screen.getByTestId("hero-worst")).toHaveTextContent("540 µs");
+    expect(screen.getByText(/c0ffee111111/)).toBeInTheDocument();
+  });
+
+  it("never shows dev-fixture runs as QNX runs", async () => {
+    withStore(live({ corpus: CORPUS, runs: [{ ...doneRun, dev_fixture: true }] }), <ValidationScreen />, (p) => (p.startsWith("/api/sets/") ? SET : undefined));
+    expect(await screen.findByText("No validation run yet")).toBeInTheDocument();
+  });
+});
+
+// ---------------------------------------------------------------- Event review
+const T = (s: number) => String(1_765_200_000_000_000_000n + BigInt(Math.round(s * 1e9)));
+const stopEvent: StoredEvent = {
+  id: "ev-1765200000000-abc123", source: "replay", corpus_id: "hero-ridgecrest-38457511", started_at: 1765200000000,
+  picks: [{ station: "CI.SRT", t: T(0) }, { station: "CI.LRL", t: T(1.87) }],
+  vote: { k: 2, n: 3, stations: ["CI.SRT", "CI.LRL"] },
+  decision: { t: T(1.873), mode: "vote", level: 1, intensity: 4.2 },
+  forecast: [{ est_mmi: 6.9, model: "gbm-onnx v1", changed: true }],
+  commands: [{ asset_id: "T1", t_cmd: T(1.8732), t_safe: T(19) }, { asset_id: "D-CEN", t_cmd: T(1.8734), state: "protection_degraded" }],
+  budget: { wave_s: 2.32, link_ms: 120, vote_s: 1.873, decide_to_cmd_us: { T1: 196, "D-CEN": 266 }, decide_to_cmd_us_worst: 266, warning_s: 6.4 },
+  final_level: 2, escalated_by_ai: true, settings_rev: 3,
+};
+
+describe("EventTimeline", () => {
+  it("marks an AI escalation with its label and what it changed", () => {
+    render(<EventTimeline event={stopEvent} waves={null} wavesStatus="loading" stations={hello.stations} />);
+    const ai = screen.getByTestId("timeline-ai");
+    expect(ai).toHaveTextContent(/escalated by AI/i);
+    expect(ai).toHaveTextContent(/escalation only/i);
+    expect(ai).toHaveTextContent(/slow → stop/i);
+    expect(screen.getByTestId("mark-decision")).toHaveTextContent(/slow/i);
+  });
+
+  it("says 'no change' when the forecast did not escalate", () => {
+    render(<EventTimeline event={{ ...stopEvent, escalated_by_ai: false, final_level: 1, forecast: [{ est_mmi: 3.1, model: "gbm-onnx v1", changed: false }] }} waves={null} wavesStatus="loading" stations={hello.stations} />);
+    expect(screen.getByTestId("timeline-ai")).toHaveTextContent(/no change/i);
+    expect(screen.getByTestId("timeline-ai")).not.toHaveTextContent(/escalated by AI/i);
+  });
+});
+
+describe("Event review screen", () => {
+  const WAVES = { event_id: stopEvent.id, corpus_id: stopEvent.corpus_id, origin_time: "2019-07-06T03:19:53.040Z", mag: 7.1, site: "Ridgecrest", data_centre: "SCEDC", stations: [{ station: "CI.SRT", net: "CI", sta: "SRT", dist_km: 24.1, source_url: "https://service.scedc.caltech.edu/fdsnws/dataselect/1/query?net=CI&sta=SRT", licence: "SCSN, doi:10.7914/SN/CI", missing: true as const }] };
+
+  it("renders an escalated stop: header citation, commands with honest states, replay action", async () => {
+    const { cmd } = withStore(live({ events: [stopEvent], corpus: [{ id: stopEvent.corpus_id!, stations: [] }] }), <EventReviewScreen id={stopEvent.id} />, (p) => (p.endsWith("/waves") ? WAVES : undefined));
+    expect(await screen.findByText(/SCSN, doi:10\.7914\/SN\/CI/)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /FDSN/i })).toHaveAttribute("href", WAVES.stations[0].source_url);
+    expect(screen.getByTestId("event-level")).toHaveTextContent(/stop/i);
+    expect(screen.getAllByText(/escalated by AI/i).length).toBeGreaterThan(0);
+    expect(screen.getByTestId("cmd-D-CEN")).toHaveTextContent(/protection degraded/i);
+    expect(screen.getByTestId("cmd-T1")).toHaveTextContent(/confirmed/i);
+    fireEvent.click(screen.getByRole("button", { name: /replay this event/i }));
+    await waitFor(() => expect(cmd).toHaveBeenCalledWith("replay", [stopEvent.corpus_id]));
+  });
+
+  it("renders a no-decision event without inventing a decision, commands or a forecast", async () => {
+    const quiet: StoredEvent = { id: "ev-2", source: "replay", corpus_id: "tel-1", started_at: 1, picks: [{ station: "CI.SRT", t: T(0) }], forecast: [], commands: [], final_level: 0, escalated_by_ai: false };
+    withStore(live({ events: [quiet], corpus: [{ id: "tel-1", stations: [] }] }), <EventReviewScreen id="ev-2" />, (p) => (p.endsWith("/waves") ? { event_id: "ev-2", corpus_id: "tel-1", stations: [] } : undefined));
+    expect(await screen.findByTestId("event-level")).toHaveTextContent(/no action/i);
+    expect(screen.getByText(/no decision/i)).toBeInTheDocument();
+    expect(screen.getByText(/nothing was commanded/i)).toBeInTheDocument();
+    expect(screen.getByText(/no forecast reported/i)).toBeInTheDocument();
+    expect(screen.queryByTestId("mark-decision")).toBeNull();
+    expect(screen.getByRole("button", { name: /replay this event/i })).toBeEnabled();
+  });
+
+  it("disables replay with the reason while a replay runs", async () => {
+    withStore(live({ events: [stopEvent], live: { phase: "running", corpus_id: "x", triggers: [], commands: {} } }), <EventReviewScreen id={stopEvent.id} />, (p) => (p.endsWith("/waves") ? WAVES : undefined));
+    expect(await screen.findByRole("button", { name: /replay this event/i })).toBeDisabled();
+    expect(screen.getByText(/a replay is running/i)).toBeInTheDocument();
+  });
+
+  it("shows not found for an unknown event", async () => {
+    withStore(live({ events: [] }), <EventReviewScreen id="ev-nope" />, () => undefined);
+    expect(await screen.findByText(/event not found/i)).toBeInTheDocument();
+  });
+
+  it("shows an error with a retry when the bridge fails", async () => {
+    const store = new TestStore({ bridgePort: 4311, consoleKey: "k" });
+    store.state = live({ events: [] });
+    const gj = vi.spyOn(store, "getJson").mockResolvedValue({ ok: false, status: 500, error: "HTTP 500" });
+    render(
+      <ConsoleProvider config={cfg} store={store}>
+        <EventReviewScreen id="ev-x" />
+      </ConsoleProvider>,
+    );
+    expect(await screen.findByRole("alert")).toHaveTextContent(/couldn.t load/i);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /try again/i }));
+    });
+    expect(gj.mock.calls.filter(([p]) => p === "/api/events/ev-x").length).toBe(2);
+  });
+});

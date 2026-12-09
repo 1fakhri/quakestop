@@ -1,6 +1,6 @@
 "use client";
 // Status vocabulary: color + Phosphor icon + plain label, never color alone.
-import { CircleIcon, ShieldCheckIcon, WarningIcon, WarningOctagonIcon, WaveSineIcon, type Icon } from "@phosphor-icons/react";
+import { CircleIcon, ShieldCheckIcon, ShieldWarningIcon, WarningIcon, WarningOctagonIcon, WaveSineIcon, type Icon } from "@phosphor-icons/react";
 import type { StatusKind } from "@/lib/types";
 import { STATUS_LABEL } from "@/lib/status";
 
@@ -10,6 +10,7 @@ export const STATUS_ICON: Record<StatusKind, Icon> = {
   decision: WarningIcon,
   safe: ShieldCheckIcon,
   fault: WarningOctagonIcon,
+  degraded: ShieldWarningIcon,
 };
 
 /** Icon color per status (marks only; text stays primary ink on a tint). */
@@ -19,6 +20,7 @@ export const STATUS_TEXT: Record<StatusKind, string> = {
   decision: "text-critical",
   safe: "text-good",
   fault: "text-serious",
+  degraded: "text-serious",
 };
 
 /** 16% tint of the status color over the surface; normal has no tint. */
@@ -28,6 +30,7 @@ export const STATUS_TINT: Record<StatusKind, string> = {
   decision: "bg-critical/16",
   safe: "bg-good/16",
   fault: "bg-serious/16",
+  degraded: "bg-serious/16",
 };
 
 export const STATUS_BORDER: Record<StatusKind, string> = {
@@ -36,6 +39,7 @@ export const STATUS_BORDER: Record<StatusKind, string> = {
   decision: "border-critical/60",
   safe: "border-good/50",
   fault: "border-serious/50",
+  degraded: "border-serious/50",
 };
 
 export function StatusIcon({ kind, size = 16, className = "" }: { kind: StatusKind; size?: number; className?: string }) {

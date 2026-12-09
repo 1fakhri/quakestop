@@ -267,6 +267,17 @@ describe("GET /api/events/:id/waves", () => {
   });
 });
 
+describe("GET /api/sets/:id", () => {
+  it("lists the set's events with label and class (what a run will replay); validates the id", async () => {
+    const base = await boot();
+    const r = await fetch(`${base}/api/sets/t`);
+    expect(r.status).toBe(200);
+    expect(await r.json()).toEqual({ set_id: "t", events: EVS.map((e) => ({ id: e.id, expected: e.expected, class: e.class })) });
+    expect((await fetch(`${base}/api/sets/nope`)).status).toBe(404);
+    expect((await fetch(`${base}/api/sets/..%2Fx`)).status).toBe(400);
+  });
+});
+
 describe("settings message", () => {
   it("sends kind:settings with the hash the next validation run is recorded under, and replays it to new consoles", async () => {
     await boot({ settings: { vote_k: 2, sta_s: 0.2 } });

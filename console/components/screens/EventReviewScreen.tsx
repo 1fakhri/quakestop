@@ -1,0 +1,421 @@
+"use client";
+// Event review (/events/[id]). Primary action: Replay this event. One timeline (EventTimeline), the decision, the
+// budget, every command with its safe-state confirmation, process restarts, and the source citation of the
+// recording (network, station, FDSN URL, licence) in the header.
+import { useCallback, useEffect, useMemo, useState } from "react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { ArrowLeftIcon, ArrowSquareOutIcon, FlaskIcon, PlayIcon, WarningIcon } from "@phosphor-icons/react";
+import { useConsole, useConsoleStore } from "../ConsoleProvider";
+import { isDevFixture, phaseOf } from "@/lib/derive";
+import { finalLevel, timelineOf } from "@/lib/review";
+import { budgetValues } from "@/lib/budget";
+import { KIND_LABEL, LEVEL_LABEL, assetLabel, assetStatus } from "@/lib/status";
+import { fmtRel, fmtS, fmtUs } from "@/lib/format";
+import { CLASS_LABEL } from "@/lib/validation";
+import type { EventWaves, StoredEvent } from "@/lib/types";
+import { EventTimeline } from "../EventTimeline";
+import { BudgetBar } from "../BudgetBar";
+import { Button, Panel, Skel } from "../ui";
+import { StatusPill, iconWeight } from "../Status";
+
+type Load<T> = { k: "loading" } | { k: "ok"; data: T } | { k: "notfound" } | { k: "error"; error: string };
+
+const ERR: Record<string, string> = {
+  E_BUSY: "The target is busy: a replay or drill is running.",
+  E_ARG: "The target does not have this recording.",
+  E_CMD: "The target refused the command.",
+};
+
+/** "2026-12-10 04:31:07" local, from started_at (unix ms, or ns). */
+export function fmtStarted(v: unknown): string {
+  const n = typeof v === "string" ? Number(v) : typeof v === "number" ? v : Number.NaN;
+  if (!Number.isFinite(n) || n <= 0) return "";
+  const ms = n > 1e15 ? n / 1e6 : n;
+  const d = new Date(ms);
+  const p = (x: number) => String(x).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+
+export function EventReviewScreen({ id }: { id: string }) {
+  const s = useConsole();
+  const { store } = useConsoleStore();
+  const router = useRouter();
+  const phase = phaseOf(s);
+  const inStore = s.events.find((e) => e.id === id);
+
+  const [fetched, setFetched] = useState<Load<StoredEvent>>({ k: "loading" });
+  const loadEvent = useCallback(async () => {
+    setFetched({ k: "loading" });
+    const r = await store.getJson<StoredEvent>(`/api/events/${encodeURIComponent(id)}`);
+    if (r.ok) setFetched(r.data && typeof r.data.id === "string" ? { k: "ok", data: r.data } : { k: "error", error: "unexpected response" });
+    else setFetched(r.status === 404 ? { k: "notfound" } : { k: "error", error: r.error });
+  }, [store, id]);
+  const needFetch = !inStore;
+  useEffect(() => {
+    if (needFetch) void loadEvent();
+  }, [needFetch, loadEvent]);
+
+  const ev = inStore ?? (fetched.k === "ok" ? fetched.data : undefined);
+
+  const [waves, setWaves] = useState<Load<EventWaves>>({ k: "loading" });
+  const loadWaves = useCallback(async () => {
+    setWaves({ k: "loading" });
+    const r = await store.getJson<EventWaves>(`/api/events/${encodeURIComponent(id)}/waves`);
+    if (r.ok && r.data && Array.isArray(r.data.stations)) setWaves({ k: "ok", data: r.data });
+    else setWaves({ k: "error", error: r.ok ? "unexpected response" : r.error });
+  }, [store, id]);
+  const haveEv = !!ev;
+  useEffect(() => {
+    if (haveEv) void loadWaves();
+  }, [haveEv, loadWaves]);
+
+  if (!ev) {
+    if (fetched.k === "notfound") {
+      return (
+        <Shell>
+          <Panel title="Event not found">
+            <p className="text-em text-ink">
+              The bridge has no event <span className="font-mono">{id}</span>.
+            </p>
+            <p className="mt-1 text-body text-ink-2">
+              It keeps the events statusd reported to it. Pick one from the{" "}
+              <Link href="/events" className="text-ink underline decoration-ink-3 underline-offset-2 hover:decoration-ink">event list</Link>.
+            </p>
+          </Panel>
+        </Shell>
+      );
+    }
+    if (fetched.k === "error") {
+      return (
+        <Shell>
+          <div role="alert" className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-panel border border-serious/50 bg-serious/16 px-4 py-3">
+            <WarningIcon size={16} weight={iconWeight(16)} className="shrink-0 text-serious" aria-hidden />
+            <p className="min-w-0 flex-1 text-body text-ink">
+              Couldn’t load this event from the bridge <span className="font-mono text-ink-2">({fetched.error})</span>.
+            </p>
+            <Button size="sm" onClick={() => void loadEvent()}>
+              Try again
+            </Button>
+          </div>
+        </Shell>
+      );
+    }
+    return <ReviewSkeleton />;
+  }
+
+  return <Review ev={ev} waves={waves} onRetryWaves={() => void loadWaves()} phase={phase} onReplay={async () => {
+    const r = await store.command("replay", [ev.corpus_id!]);
+    if (r.ok) router.push("/line");
+    return r;
+  }} />;
+}
+
+function Shell({ children }: { children: React.ReactNode }) {
+  return (
+    <div className="flex flex-col gap-4">
+      <BackLink />
+      {children}
+    </div>
+  );
+}
+
+function BackLink() {
+  return (
+    <Link href="/events" className="inline-flex w-fit items-center gap-1.5 text-body text-ink-2 hover:text-ink">
+      <ArrowLeftIcon size={14} weight={iconWeight(14)} aria-hidden />
+      Events
+    </Link>
+  );
+}
+
+function Review({ ev, waves, onRetryWaves, phase, onReplay }: {
+  ev: StoredEvent; waves: Load<EventWaves>; onRetryWaves: () => void; phase: ReturnType<typeof phaseOf>;
+  onReplay: () => Promise<{ ok: boolean; status: number; error?: string }>;
+}) {
+  const s = useConsole();
+  const w = waves.k === "ok" ? waves.data : null;
+  const m = useMemo(() => timelineOf(ev, w), [ev, w]);
+  const lvl = finalLevel(ev);
+  const dev = ev.dev_fixture === true || isDevFixture(s);
+  const assets = s.hello?.assets ?? [];
+  const processes = Object.values(s.processes);
+  const budget = budgetValues(ev.budget);
+  const warning = ev.budget?.warning_s;
+
+  const [replay, setReplay] = useState<{ busy: boolean; error?: string }>({ busy: false });
+  const validating = s.runs.some((r) => r.status === "running");
+  const blocked =
+    phase !== "live"
+      ? "Connect the QNX target to replay."
+      : !ev.corpus_id
+        ? "Live event: there is no recording to replay."
+        : s.live?.phase === "running"
+          ? "A replay is running."
+          : validating
+            ? "A validation run is using the target."
+            : s.corpusLoaded && s.corpus.length > 0 && !s.corpus.some((c) => c.id === ev.corpus_id)
+              ? "This recording is not in the corpus."
+              : undefined;
+  const doReplay = async () => {
+    setReplay({ busy: true });
+    const r = await onReplay();
+    setReplay(r.ok ? { busy: false } : { busy: false, error: (r.error && ERR[r.error]) ?? (r.status === 503 || r.status === 0 ? "The QNX target is not connected." : `Replay failed (${r.error ?? `HTTP ${r.status}`}).`) });
+  };
+
+  const levelPill = lvl === 0 ? <StatusPill testId="event-level" kind="normal" label="No action" /> : <StatusPill testId="event-level" kind="decision" label={lvl === 2 ? "Stop" : "Slow"} />;
+  const sub = [
+    w?.mag !== undefined ? `M${w.mag.toFixed(1)}` : typeof ev.mag === "number" ? `M${ev.mag.toFixed(1)}` : undefined,
+    w?.site ?? ev.name,
+    w?.origin_time ? `${w.origin_time.slice(0, 19).replace("T", " ")} UTC` : undefined,
+    w?.class ? CLASS_LABEL[w.class] ?? w.class : undefined,
+  ].filter(Boolean);
+
+  return (
+    <div className="flex flex-col gap-4">
+      <BackLink />
+      <div className="flex flex-wrap items-start gap-x-4 gap-y-3">
+        <div className="min-w-0">
+          <h1 className="truncate font-mono text-title font-medium text-ink">{ev.corpus_id ?? "Live event"}</h1>
+          <p className="text-body text-ink-2">
+            {sub.length > 0 && <>{sub.join(" · ")} · </>}
+            {ev.source === "live" ? "live" : "replayed"} {fmtStarted(ev.started_at)}
+            <span className="text-ink-3"> · {ev.id}</span>
+          </p>
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            {levelPill}
+            {ev.escalated_by_ai === true && <StatusPill kind="decision" label="Escalated by AI" />}
+            {ev.mode_fallback === true && <StatusPill kind="detecting" label="On-site fallback" />}
+            {dev && (
+              <span className="inline-flex h-6 items-center gap-1.5 rounded-full border border-hairline px-2.5 text-body text-ink-2">
+                <FlaskIcon size={14} weight={iconWeight(14)} aria-hidden />
+                Dev fixture · not from QNX
+              </span>
+            )}
+          </div>
+        </div>
+        <div className="flex w-full flex-col items-start gap-1 sm:ml-auto sm:w-auto sm:items-end">
+          <Button variant="primary" onClick={doReplay} disabled={!!blocked || replay.busy} aria-describedby={blocked ? "replay-why" : undefined}>
+            <PlayIcon size={14} weight={iconWeight(14)} aria-hidden />
+            Replay this event
+          </Button>
+          {blocked && <p id="replay-why" className="text-body text-ink-3">{blocked}</p>}
+          {replay.error && <p role="alert" className="text-body text-ink">{replay.error}</p>}
+        </div>
+      </div>
+
+      <Citation ev={ev} waves={waves} />
+
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-[2fr_1fr]">
+        <Panel title="Timeline" className="min-w-0">
+          <EventTimeline event={ev} waves={w} wavesStatus={waves.k === "ok" ? "ok" : waves.k === "loading" ? "loading" : "error"} onRetryWaves={onRetryWaves} stations={s.hello?.stations ?? []} processes={processes} />
+        </Panel>
+        <div className="flex min-w-0 flex-col gap-4">
+          <Panel title="Decision">
+            {m.decision ? (
+              <dl className="grid grid-cols-[112px_1fr] gap-x-3 gap-y-2 text-body">
+                <dt className="text-ink-3">Level</dt>
+                <dd className="text-ink">
+                  {LEVEL_LABEL[m.decision.level]}
+                  {lvl !== m.decision.level && <span className="text-ink-2"> · raised to {LEVEL_LABEL[lvl]}{ev.escalated_by_ai ? " by the AI forecast" : ""}</span>}
+                </dd>
+                <dt className="text-ink-3">Mode</dt>
+                <dd className="text-ink">{m.decision.mode === "vote" ? "Vote" : m.decision.mode === "onsite" ? "On-site" : m.decision.mode ?? "–"}{ev.mode_fallback ? <span className="text-ink-2"> · fallback</span> : null}</dd>
+                <dt className="text-ink-3">Est. intensity</dt>
+                <dd className="text-ink">MMI <span className="font-mono">{typeof m.decision.intensity === "number" ? m.decision.intensity.toFixed(1) : "–"}</span></dd>
+                <dt className="text-ink-3">Decided at</dt>
+                <dd className="font-mono text-ink">{fmtRel(m.decision.rel)}</dd>
+                {ev.vote && (
+                  <>
+                    <dt className="text-ink-3">Vote</dt>
+                    <dd className="min-w-0 text-ink">
+                      <span className="font-mono">{ev.vote.k ?? "–"}</span> of <span className="font-mono">{ev.vote.n ?? "–"}</span> stations
+                      {ev.vote.stations?.length ? <span className="text-ink-2"> · <span className="font-mono">{ev.vote.stations.join(", ")}</span></span> : null}
+                    </dd>
+                  </>
+                )}
+                {typeof ev.settings_rev === "number" && (
+                  <>
+                    <dt className="text-ink-3">Settings</dt>
+                    <dd className="text-ink">revision <span className="font-mono">{ev.settings_rev}</span></dd>
+                  </>
+                )}
+              </dl>
+            ) : (
+              <>
+                <p className="text-em text-ink">No decision: the detector did not reach slow or stop.</p>
+                <p className="mt-1 text-body text-ink-2">
+                  {m.picks.length > 0 ? `${m.picks.length} ${m.picks.length === 1 ? "station" : "stations"} triggered; the vote and the intensity estimate stayed below the slow threshold.` : "No station triggered."}
+                </p>
+              </>
+            )}
+          </Panel>
+          <Panel title="Budget">
+            {budget ? (
+              <>
+                <BudgetBar budget={budget} />
+                {typeof warning === "number" && (
+                  <p className="mt-3 text-body text-ink-2">
+                    Warning before strong shaking at the site <span className="font-mono text-em text-ink">{fmtS(warning, 1)}</span>
+                  </p>
+                )}
+              </>
+            ) : (
+              <p className="text-body text-ink-3">No budget: without a decision there is nothing to time.</p>
+            )}
+          </Panel>
+          <Panel title="Process restarts">
+            <Restarts processes={processes} />
+          </Panel>
+        </div>
+      </div>
+
+      <Panel title="Commands and safe states" meta={<span>in the order QNX sent them</span>}>
+        <Commands m={m} assets={assets} />
+      </Panel>
+    </div>
+  );
+}
+
+function Citation({ ev, waves }: { ev: StoredEvent; waves: Load<EventWaves> }) {
+  if (!ev.corpus_id) return null;
+  if (waves.k === "loading") return <Skel className="h-[64px] rounded-panel" />;
+  const w = waves.k === "ok" ? waves.data : null;
+  const cites = (w?.stations ?? []).filter((s) => s.source_url || s.licence);
+  return (
+    <section aria-label="Source of the recording" className="rounded-panel border border-hairline bg-panel px-4 py-3">
+      <p className="label-micro">Source</p>
+      {cites.length === 0 ? (
+        <p className="mt-1 text-body text-ink-2">
+          {waves.k === "error" ? "The recording’s source couldn’t be loaded." : "No source citation in the corpus manifest for this recording."}
+        </p>
+      ) : (
+        <ul className="mt-1.5 flex flex-col gap-1.5">
+          {cites.map((c) => (
+            <li key={c.station} className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 text-body">
+              <span className="font-mono font-medium text-ink">{c.station}</span>
+              {typeof c.dist_km === "number" && <span className="font-mono text-ink-2">{c.dist_km.toFixed(1)} km</span>}
+              {c.source_url && (
+                <a href={c.source_url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-ink underline decoration-ink-3 underline-offset-2 hover:decoration-ink">
+                  {w?.data_centre ? `${w.data_centre} FDSN dataselect` : "FDSN dataselect"}
+                  <ArrowSquareOutIcon size={12} weight={iconWeight(12)} aria-hidden />
+                </a>
+              )}
+              {c.licence && <span className="min-w-0 text-ink-2">{c.licence}</span>}
+              {c.retrieved && <span className="text-ink-3">retrieved {c.retrieved}</span>}
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+function Commands({ m, assets }: { m: ReturnType<typeof timelineOf>; assets: { id: string; kind: keyof typeof KIND_LABEL; station?: string }[] }) {
+  if (m.commands.length === 0) return <p className="text-body text-ink-3">No commands: nothing was commanded in this event.</p>;
+  const rows = [...m.commands].sort((a, b) => (a.cmd ?? Infinity) - (b.cmd ?? Infinity) || a.asset_id.localeCompare(b.asset_id));
+  const meta = (id: string) => assets.find((a) => a.id === id);
+  const confirm = (c: (typeof rows)[number]) => {
+    if (c.state && assetStatus(c.state) === "degraded") return <StatusPill kind="degraded" label={assetLabel(c.state)} />;
+    if (c.state && assetStatus(c.state) === "fault") return <StatusPill kind="fault" label={`${assetLabel(c.state)} · fail-safe taken`} />;
+    if (c.safe !== undefined) return <StatusPill kind="safe" label={`Confirmed ${fmtRel(c.safe)}`} />;
+    return <StatusPill kind="fault" label="Not confirmed" />;
+  };
+  return (
+    <div>
+      <table className="hidden w-full border-collapse text-body md:table">
+        <caption className="sr-only">Commands and safe-state confirmations</caption>
+        <thead>
+          <tr className="text-left">
+            {["Asset", "Station", "Command", "Decision → command", "Safe state"].map((h, i) => (
+              <th key={h} scope="col" className={`label-micro h-7 border-b border-hairline px-2 font-medium ${i === 0 ? "pl-0" : ""} ${i === 2 || i === 3 ? "text-right" : ""}`}>
+                {h}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((c) => {
+            const a = meta(c.asset_id);
+            return (
+              <tr key={c.asset_id} data-testid={`cmd-${c.asset_id}`} className="h-8 border-b border-divider">
+                <td className="pl-0 pr-2">
+                  <span className="font-mono text-ink">{c.asset_id}</span>
+                  {a && <span className="ml-2 text-ink-3">{KIND_LABEL[a.kind]}</span>}
+                </td>
+                <td className="px-2 text-ink-2">{a?.station ?? "–"}</td>
+                <td className="px-2 text-right font-mono text-ink-2">{c.cmd !== undefined ? fmtRel(c.cmd) : "–"}</td>
+                <td className={`px-2 text-right font-mono ${c.d2c !== undefined ? "text-ink" : "text-ink-2"}`}>{fmtUs(c.d2c)}</td>
+                <td className="pl-2">{confirm(c)}</td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+      <ul className="flex flex-col divide-y divide-divider md:hidden">
+        {rows.map((c) => {
+          const a = meta(c.asset_id);
+          return (
+            <li key={c.asset_id} data-testid={`cmdcard-${c.asset_id}`} className="flex items-center gap-3 py-2">
+              <div className="min-w-0 flex-1">
+                <p className="text-body">
+                  <span className="font-mono text-ink">{c.asset_id}</span>
+                  {a && <span className="ml-2 text-ink-3">{KIND_LABEL[a.kind]} · {a.station ?? "line"}</span>}
+                </p>
+                <p className="mt-1">{confirm(c)}</p>
+              </div>
+              <div className="text-right font-mono text-body">
+                <p className="text-ink">{fmtUs(c.d2c)}</p>
+                <p className="text-ink-3">{c.cmd !== undefined ? `cmd ${fmtRel(c.cmd)}` : "no command"}</p>
+              </div>
+            </li>
+          );
+        })}
+      </ul>
+    </div>
+  );
+}
+
+function Restarts({ processes }: { processes: { name: string; restarts: number; state: string }[] }) {
+  if (processes.length === 0) return <p className="text-body text-ink-3">The process table is not available in this session.</p>;
+  const restarted = processes.filter((p) => p.restarts > 0);
+  if (restarted.length === 0) return <p className="text-body text-ink-2">No process has restarted since the supervisor started.</p>;
+  return (
+    <ul className="flex flex-col gap-1.5 text-body">
+      {restarted.map((p) => (
+        <li key={p.name} className="flex items-center justify-between gap-3">
+          <span className="font-mono text-ink">{p.name}</span>
+          <span className="text-ink-2">
+            <span className="font-mono text-ink">{p.restarts}</span> {p.restarts === 1 ? "restart" : "restarts"} · {p.state}
+          </span>
+        </li>
+      ))}
+      <li className="text-ink-3">Restarts inside this event’s window are marked on the timeline.</li>
+    </ul>
+  );
+}
+
+function ReviewSkeleton() {
+  return (
+    <div className="flex flex-col gap-4" aria-busy="true" aria-label="Loading event">
+      <Skel className="h-4 w-20" />
+      <div className="flex items-start gap-4">
+        <div className="flex flex-col gap-2">
+          <Skel className="h-6 w-72" />
+          <Skel className="h-4 w-96" />
+          <Skel className="h-6 w-40" />
+        </div>
+        <Skel className="ml-auto h-8 w-40" />
+      </div>
+      <Skel className="h-[64px] rounded-panel" />
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-[2fr_1fr]">
+        <Skel className="h-[420px] rounded-panel" />
+        <div className="flex flex-col gap-4">
+          <Skel className="h-[180px] rounded-panel" />
+          <Skel className="h-[120px] rounded-panel" />
+          <Skel className="h-[100px] rounded-panel" />
+        </div>
+      </div>
+    </div>
+  );
+}

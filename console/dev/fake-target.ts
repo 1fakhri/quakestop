@@ -35,8 +35,19 @@ const nowNs = () => BigInt(Date.now()) * 1_000_000n + BigInt(Math.floor((perform
 const clients = new Set<net.Socket>();
 const authed = new Set<net.Socket>();
 const ring: Record<string, unknown>[] = []; // closed events, last 32
-let settings: Record<string, unknown> = { ...H.settings };
+// The detector's shipped defaults (target/conf/settings.conf), overlaid with the fixture's. statusd's `settings`
+// command merges a patch into these and applies the cross-key rules (docs/statusd-protocol.md "Settings schema").
+const DETECTOR_DEFAULTS = {
+  sta_s: 0.2, lta_s: 10, trigger_ratio: 5, detrig_ratio: 2, vote_k: 2, vote_window_s: 3,
+  mmi_slow: 3, mmi_stop: 4, event_close_s: 20, spike_veto: false, glitch_veto: true,
+};
+let settings: Record<string, unknown> = { ...DETECTOR_DEFAULTS, ...H.settings };
 let settingsRev = 0;
+/** QS_FAKE_REJECT_SETTINGS=1: the "detector" refuses every revision (to see the rejected state). */
+const REJECT_SETTINGS = process.env.QS_FAKE_REJECT_SETTINGS === "1";
+function crossKeyOk(s: Record<string, any>): boolean {
+  return s.lta_s >= 5 * s.sta_s && s.detrig_ratio < s.trigger_ratio && s.mmi_stop >= s.mmi_slow && s.vote_k <= H.stations.length;
+}
 
 const encode = (type: string, fields: Record<string, unknown>) => JSON.stringify({ type, seq: seq++, t: nowNs().toString(), ...fields }) + "\n";
 const send = (s: net.Socket, type: string, fields: Record<string, unknown>) => s.write(encode(type, fields));
@@ -259,9 +270,18 @@ const server = net.createServer((sock) => {
       } else if (v.cmd === "settings") {
         if (play) send(sock, "reply", { ok: false, error: "E_BUSY", ...req });
         else {
-          settings = v.args[0] as Record<string, unknown>;
-          settingsRev++;
+          const merged = { ...settings, ...(v.args[0] as Record<string, unknown>) };
+          if (!crossKeyOk(merged)) {
+            send(sock, "reply", { ok: false, error: "E_ARG", ...req });
+            continue;
+          }
           send(sock, "reply", { ok: true, ...req });
+          if (REJECT_SETTINGS) {
+            broadcast("settings", { settings, settings_rev: settingsRev, rejected_rev: settingsRev + 1, detail: "dev fixture: rejected on request (QS_FAKE_REJECT_SETTINGS)" });
+            continue;
+          }
+          settings = merged;
+          settingsRev++;
           broadcast("settings", { settings, settings_rev: settingsRev });
         }
       } else {

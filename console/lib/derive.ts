@@ -53,6 +53,7 @@ export function systemOf(s: ConsoleState): { kind: StatusKind; label: string } {
   if (!s.everConnected) return { kind: "normal", label: "No target" };
   const assets = assetList(s);
   if (assets.some((a) => assetStatus(a.state) === "fault" && a.state !== "unknown")) return { kind: "fault", label: "Fault" };
+  if (assets.some((a) => assetStatus(a.state) === "degraded")) return { kind: "degraded", label: "Protection degraded" };
   const level = Math.max(s.state?.level ?? 0, s.live?.phase === "running" ? s.live.decision?.level ?? 0 : 0);
   const c = commandedCounts(s);
   if (level >= 1 || (s.live?.decision?.level ?? 0) >= 1) {

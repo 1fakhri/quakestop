@@ -1,7 +1,7 @@
 // Bridge client: one WebSocket (read-only stream) + HTTP for history and commands.
 // The reducer is pure (tested); waveforms live in ring buffers outside React state and are drawn by rAF.
 import type {
-  AssetView, BridgeMsg, ConnInfo, CorpusEvent, Hello, LiveEvent, ProcessLine, StateLine, StoredEvent, WaveChunk, WireLine,
+  AssetView, BridgeMsg, ConnInfo, CorpusEvent, Hello, LiveEvent, ProcessLine, SettingsInfo, StateLine, StoredEvent, ValidationRunView, WaveChunk, WireLine,
 } from "./types";
 import { nsToMs } from "./format";
 
@@ -35,6 +35,12 @@ export interface ConsoleState {
   /** last history load failed (events/corpus); "loaded" is still true so nothing waits forever */
   eventsError?: string;
   corpusError?: string;
+  /** validation runs (GET /api/runs, then kind "run" progress), newest first */
+  runs: ValidationRunView[];
+  runsLoaded: boolean;
+  runsError?: string;
+  /** active settings, from the bridge's kind "settings" (hello, then every `settings` line) */
+  settings: SettingsInfo | null;
 }
 
 export const initialState: ConsoleState = {
@@ -53,6 +59,9 @@ export const initialState: ConsoleState = {
   eventsLoaded: false,
   corpus: [],
   corpusLoaded: false,
+  runs: [],
+  runsLoaded: false,
+  settings: null,
 };
 
 export type Action =
@@ -60,6 +69,7 @@ export type Action =
   | { type: "bridge"; status: ConsoleState["bridge"]; retryAt?: number; now: number }
   | { type: "events"; events?: StoredEvent[]; error?: string }
   | { type: "corpus"; corpus?: CorpusEvent[]; error?: string }
+  | { type: "runs"; runs?: ValidationRunView[]; error?: string }
   | { type: "dismissBanner" };
 
 const str = (x: unknown): string | undefined => (typeof x === "string" ? x : typeof x === "number" ? String(x) : undefined);
@@ -85,6 +95,10 @@ function upsertEvent(list: StoredEvent[], ev: StoredEvent): StoredEvent[] {
   out.sort((a, b) => Number(b.started_at ?? 0) - Number(a.started_at ?? 0));
   return out;
 }
+
+const byNewest = (a: ValidationRunView, b: ValidationRunView) => (Number(b.started_at) || 0) - (Number(a.started_at) || 0);
+const isRun = (x: unknown): x is ValidationRunView =>
+  isObj(x) && typeof x.id === "string" && typeof x.status === "string" && Array.isArray(x.results ?? []);
 
 function newLive(eventId: string | undefined, corpusId: string | undefined, t: unknown): LiveEvent {
   return { event_id: eventId, corpus_id: corpusId, phase: "running", started_wall_ns: ns(t), triggers: [], commands: {} };
@@ -192,6 +206,9 @@ export function reduce(s: ConsoleState, a: Action): ConsoleState {
     case "corpus":
       if (a.error !== undefined || !a.corpus) return { ...s, corpusLoaded: true, corpusError: a.error ?? "no data" };
       return { ...s, corpus: a.corpus, corpusLoaded: true, corpusError: undefined };
+    case "runs":
+      if (a.error !== undefined || !a.runs) return { ...s, runsLoaded: true, runsError: a.error ?? "no data" };
+      return { ...s, runs: a.runs.filter(isRun).map((r) => ({ ...r, results: r.results ?? [] })).sort(byNewest), runsLoaded: true, runsError: undefined };
     case "dismissBanner":
       return { ...s, bannerDismissed: true };
     case "msg":
@@ -235,6 +252,19 @@ export function reduce(s: ConsoleState, a: Action): ConsoleState {
     }
     case "event":
       return msg.event && typeof msg.event.id === "string" ? { ...s, events: upsertEvent(s.events, msg.event) } : s;
+    case "run": {
+      if (!isRun(msg.run)) return s;
+      const run = { ...msg.run, results: msg.run.results ?? [] };
+      return { ...s, runs: [...s.runs.filter((r) => r.id !== run.id), run].sort(byNewest) };
+    }
+    case "settings": {
+      if (typeof msg.settings_hash !== "string") return s;
+      const info: SettingsInfo = { values: isObj(msg.settings) ? msg.settings : null, hash: msg.settings_hash, n: (s.settings?.n ?? 0) + 1 };
+      if (num(msg.settings_rev) !== undefined) info.rev = msg.settings_rev;
+      if (num(msg.rejected_rev) !== undefined) info.rejectedRev = msg.rejected_rev;
+      if (typeof msg.detail === "string") info.detail = msg.detail;
+      return { ...s, settings: info };
+    }
     case "line":
       return msg.line && typeof msg.line.type === "string" ? { ...applyLine(s, msg.line, now), lastDataAt: now } : s;
     default:
@@ -444,6 +474,17 @@ export class ConsoleStore {
     this.timer = setTimeout(() => this.open(), delay);
   }
 
+  /** GET a bridge path as JSON (screens that load their own data: event review, validation set). */
+  async getJson<T>(path: string): Promise<{ ok: true; data: T } | { ok: false; status: number; error: string }> {
+    try {
+      const r = await fetch(`${this.base}${path}`, { cache: "no-store" });
+      if (!r.ok) return { ok: false, status: r.status, error: `HTTP ${r.status}` };
+      return { ok: true, data: (await r.json()) as T };
+    } catch (e) {
+      return { ok: false, status: 0, error: e instanceof TypeError ? "bridge unreachable" : e instanceof Error ? e.message : "failed" };
+    }
+  }
+
   /** GET events + corpus. Each settles to data or an error; neither leaves a screen loading forever. */
   async loadHistory() {
     const get = async (path: string): Promise<unknown[]> => {
@@ -454,15 +495,17 @@ export class ConsoleStore {
       return body;
     };
     const why = (e: unknown) => (e instanceof TypeError ? "bridge unreachable" : e instanceof Error ? e.message : "failed");
-    const [ev, corpus] = await Promise.allSettled([get("/api/events?limit=200"), get("/api/corpus")]);
+    const [ev, corpus, runs] = await Promise.allSettled([get("/api/events?limit=200"), get("/api/corpus"), get("/api/runs?limit=100")]);
     if (ev.status === "fulfilled") this.dispatch({ type: "events", events: (ev.value as StoredEvent[]).filter((e) => isObj(e) && typeof e.id === "string") });
     else this.dispatch({ type: "events", error: why(ev.reason) });
     if (corpus.status === "fulfilled") this.dispatch({ type: "corpus", corpus: (corpus.value as CorpusEvent[]).filter((e) => isObj(e) && typeof e.id === "string") });
     else this.dispatch({ type: "corpus", error: why(corpus.reason) });
+    if (runs.status === "fulfilled") this.dispatch({ type: "runs", runs: runs.value as ValidationRunView[] });
+    else this.dispatch({ type: "runs", error: why(runs.reason) });
   }
 
   /** POST /api/commands with the console key. Never throws. */
-  async command(cmd: string, args: unknown[] = []): Promise<{ ok: boolean; status: number; error?: string }> {
+  async command(cmd: string, args: unknown[] = []): Promise<{ ok: boolean; status: number; error?: string; detail?: string; run_id?: string }> {
     try {
       const r = await fetch(`${this.base}/api/commands`, {
         method: "POST",
@@ -470,7 +513,13 @@ export class ConsoleStore {
         body: JSON.stringify({ cmd, args }),
       });
       const body = await r.json().catch(() => ({}));
-      return { ok: r.ok && body.ok !== false, status: r.status, error: typeof body.error === "string" ? body.error : undefined };
+      return {
+        ok: r.ok && body.ok !== false,
+        status: r.status,
+        error: typeof body.error === "string" ? body.error : undefined,
+        detail: typeof body.detail === "string" ? body.detail : undefined,
+        run_id: typeof body.run_id === "string" ? body.run_id : undefined,
+      };
     } catch {
       return { ok: false, status: 0, error: "bridge unreachable" };
     }

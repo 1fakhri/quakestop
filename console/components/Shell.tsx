@@ -34,7 +34,11 @@ export function Shell({ children }: { children: ReactNode }) {
         if (path?.startsWith("/line")) window.dispatchEvent(new Event("qs:open-replay"));
         else router.push("/line#replay");
       }
-      // V (validate) and D (drills) arrive with their screens (Tasks 11+).
+      // V opens Validation (a run is started from its primary action, never by a key alone). D (drills): Task 12.
+      if (e.key === "v" || e.key === "V") {
+        e.preventDefault();
+        router.push("/validation");
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
