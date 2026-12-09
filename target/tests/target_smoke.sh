@@ -15,6 +15,8 @@
 #   QS_SERVICE_UID   section 4 statusd / detector / asset service uid (default 1002)
 #   QS_SERVICE_GID   section 4 statusd service gid (default 1002)
 #   QS_STATUSD_PORT  section 4 TCP port            (default 5544; needs nc on the target)
+# Section 5 starts its own supervisor (a crash-loop table, then $QS/procs.conf) and runs the drills
+# over qsctl (about 8 minutes).
 # Sections 1, 2 and 3 attach qs/statusd (and section 1 qs/detector, section 2 qs/forecaster and
 # qs/asset/probe) themselves as listeners, and section 4 starts its own statusd, so run them with
 # the QuakeStop processes stopped.
@@ -779,13 +781,102 @@ section4() {
     s4_restore
 }
 
-SECTIONS=${*:-1 2 3 4}
+# --------------------------------------------------------------------------------------------
+# Section 5: the supervisor (Task 7). Needs the QuakeStop processes stopped (sh $QS/start.sh stop).
+#   - crash loop: a process that exits at once is restarted with growing backoff
+#     (100, 200, 400 ... 5000 ms) and a restart_storm is logged at 5 restarts within 30 s
+#   - the real $QS/procs.conf: statusd, the assets, station_rm and the detector come up at their
+#     procs.conf priorities; drills over qsctl: cpu_hog, flatline_station and kill_asset pass;
+#     kill_forecaster and all need the forecaster (Task 8b): without it they fail with
+#     "forecaster not running" (KNOWN, not a failure)
+#   - SIGTERM: the children stop in reverse order, nothing is left running
+# --------------------------------------------------------------------------------------------
+s5_wait_log() { # s5_wait_log <pattern> <file> <seconds>
+    n=0
+    while ! grep -q "$1" "$2" 2>/dev/null && [ $n -lt "$3" ]; do sleep 1; n=$((n + 1)); done
+    grep -q "$1" "$2" 2>/dev/null
+}
+s5_running() { [ -n "$(slay -p "$1" 2>/dev/null)" ]; }   # slay -p prints pids, never signals
+s5_drill() { # s5_drill <name> <expect: pass|fail-noforecaster>
+    "$BIN/qsctl" drill "$1" >"$S5/q.$1" 2>&1
+    if ! grep -q '^ok' "$S5/q.$1"; then bad "qsctl drill $1: $(cat "$S5/q.$1")"; return; fi
+    if ! s5_wait_log "drill end name=$1 " "$S5/sup.log" 400; then bad "drill $1: no end within 400 s"; return; fi
+    line=$(grep "drill end name=$1 " "$S5/sup.log" | tail -1 | sed 's/.*drill end //')
+    start=$(grep "drill start name=$1 " "$S5/sup.log" | tail -1 | sed 's/.*drill start //')
+    case "$2:$line" in
+        pass:*result=pass*) ok "drill $1: $line ($start)" ;;
+        fail-noforecaster:*result=fail*"forecaster not running"*) known "drill $1 without a forecaster (Task 8b): $line" ;;
+        *) bad "drill $1: $line ($start)" ;;
+    esac
+}
+section5() {
+    echo "== section 5: supervisor (backoff, restart_storm, drills, reverse-order stop) =="
+    for b in supervisor qs_hog qsctl statusd detector asset_ctl station_rm replayer; do
+        [ -x "$BIN/$b" ] || { bad "$BIN/$b missing"; return; }
+    done
+    if s5_running supervisor; then bad "a supervisor is running: sh $QS/start.sh stop first"; return; fi
+    S5=$TMP/s5; mkdir -p "$S5"
+
+    # ---- crash loop: qs_hog with a bad argument exits 1 at once
+    ( umask 022; printf 'boot_event=none\nproc name=crasher role=other path=%s prio=10 uid=0 args=-t 0\n' "$BIN/qs_hog" >"$S5/crash.conf" )
+    "$BIN/supervisor" -c "$S5/crash.conf" >"$S5/crash.log" 2>&1 & SUP=$!; bg $SUP
+    s5_wait_log "died name=crasher .*streak=10" "$S5/crash.log" 30
+    kill -TERM $SUP 2>/dev/null; wait $SUP 2>/dev/null
+    deaths=$(grep -c "died name=crasher" "$S5/crash.log")
+    BO=$(grep "died name=crasher" "$S5/crash.log" | sed -n 's/.*restart_in_ms=\([0-9]*\).*/\1/p' | head -10 | tr '\n' ' ')
+    [ "$deaths" -ge 10 ] && [ "$BO" = "100 200 400 800 1600 3200 5000 5000 5000 5000 " ] \
+        && ok "crash loop: $deaths deaths, backoff ms $BO" || { bad "crash loop: $deaths deaths, backoff ms '$BO'"; tail -5 "$S5/crash.log" | sed 's/^/       /'; }
+    grep -q "restart_storm name=crasher restarts_30s=5" "$S5/crash.log" && ok "restart_storm at 5 restarts in 30 s: $(grep -m1 'restart_storm name=crasher' "$S5/crash.log" | sed 's/.*restart_storm/restart_storm/')" \
+        || bad "no restart_storm line"
+
+    # ---- the real table
+    [ -f "$QS/procs.conf" ] || { bad "$QS/procs.conf missing (deploy-target.sh)"; return; }
+    "$BIN/supervisor" -c "$QS/procs.conf" >"$S5/sup.log" 2>&1 & SUP=$!; bg $SUP
+    wait_dev /dev/name/local/qs/supervisor || { bad "supervisor did not attach qs/supervisor"; sed 's/^/       /' "$S5/sup.log"; return; }
+    s5_wait_log "spawn name=detector " "$S5/sup.log" 15
+    sleep 3
+    grep -q "supervisor: start .*prio=40 sched=FIFO" "$S5/sup.log" && ok "supervisor up (FIFO 40, root)" || bad "supervisor not at FIFO 40"
+    for n in statusd asset-T1 station_rm detector; do
+        grep -q "spawn name=$n " "$S5/sup.log" && ok "spawned: $(grep "spawn name=$n " "$S5/sup.log" | head -1 | sed 's/.*spawn //')" || bad "$n not spawned"
+    done
+    if grep -q "optional name=forecaster not installed" "$S5/sup.log"; then
+        known "forecaster not installed (optional until Task 8b): reported, not restarted"
+        FC=fail-noforecaster
+    else FC=pass; fi
+    pidin -p detector -F "%a %b %p %N" 2>/dev/null | sed 's/^/       /' | head -5
+
+    s5_drill cpu_hog pass
+    grep -q "baseline: clean replay first" "$S5/sup.log" && ok "first drill ran its own clean baseline replay" || bad "first drill: no baseline note"
+    grep -q "drill fault cpu_hog pid=[0-9]* prio=15" "$S5/sup.log" && ok "qs_hog ran at FIFO 15" || bad "no qs_hog fault line"
+    s5_drill flatline_station pass
+    grep -q "drill start name=flatline_station .*baseline: reused" "$S5/sup.log" && ok "flatline_station reused the baseline" || bad "baseline not reused"
+    s5_drill kill_asset pass
+    grep -q "drill fault kill_asset name=asset-T2 pid=[0-9]* (SIGKILL)" "$S5/sup.log" && ok "kill_asset: asset-T2 SIGKILLed mid-event" || bad "no kill_asset fault line"
+    s5_drill kill_forecaster $FC
+    s5_drill all $FC
+
+    # ---- reverse-order stop
+    kill -TERM $SUP 2>/dev/null
+    n=0; while kill -0 $SUP 2>/dev/null && [ $n -lt 40 ]; do sleep 1; n=$((n + 1)); done
+    kill -0 $SUP 2>/dev/null && bad "supervisor still running 40 s after SIGTERM"
+    left=""
+    for b in statusd detector station_rm asset_ctl replayer qs_hog forecaster; do s5_running $b && left="$left $b"; done
+    [ -z "$left" ] && ok "SIGTERM: supervisor and every child stopped" || bad "left running:$left"
+    ORDER=$(sed -n 's/.*supervisor: stop name=\([^ ]*\) .*/\1/p' "$S5/sup.log" | tr '\n' ' ')
+    case "$ORDER" in
+        detector\ station_rm\ *statusd\ ) ok "stop order (reverse procs.conf): $ORDER" ;;
+        *) bad "stop order: '$ORDER'" ;;
+    esac
+}
+
+SECTIONS=${*:-1 2 3 4 5}
 for s in $SECTIONS; do
     case $s in
         1) section1 ;;
         2) section2 ;;
         3) section3 ;;
         4) section4 ;;
+        5) section5 ;;
         *) echo "unknown section $s" ; FAIL=$((FAIL + 1)) ;;
     esac
 done

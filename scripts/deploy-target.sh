@@ -14,6 +14,9 @@
 #   /data/quakestop/model/        model/out/forecaster.onnx + model/forecaster.meta.json (if built)
 #   /data/quakestop/tests/        target/tests/target_smoke.sh
 #   /data/quakestop/line.conf, policy.conf   target/conf/ (the demo line and the asset policy)
+#   /data/quakestop/procs.conf    target/conf/procs.conf (the supervisor's table; root-owned, 0644)
+#   /data/quakestop/start.sh      target/start.sh (start|stop|restart|status of the supervisor)
+# The supervisor is stopped first (it would restart anything slain under it), then any leftover.
 # Usage: scripts/deploy-target.sh [event_id ...]   (default: $QS_DEPLOY_EVENTS)
 # Events are looked up in corpus/out/<id>/ then corpus/out/hero/<id>/.
 # Transport: scp/ssh over the QEMU forward 127.0.0.1:2222 through the WSL ssh alias `qnx`
@@ -74,9 +77,28 @@ echo "deploy -> $HOST:$DEST  (${#BINS[@]} binaries, ${#EVDIRS[@]} events)"
 mk="mkdir -p $DEST/bin $DEST/model $DEST/tests"
 for d in "${EVDIRS[@]}"; do mk="$mk $DEST/corpus/$(basename "$d")"; done
 ssh "$HOST" "$mk"
-# statusd must not run while its binary and run/ are replaced (the run/ block below relies on it).
-# Stop its supervisor first if one restarts it (Task 7).
-ssh "$HOST" "slay -f statusd >/dev/null 2>&1 || true; sleep 1"
+# Nothing of QuakeStop may run while its binaries and run/ are replaced (the run/ block below relies
+# on statusd being stopped). The supervisor goes FIRST: it would restart whatever is slain under it.
+# Its SIGTERM stops its children in reverse procs.conf order (SIGTERM, SIGKILL after 2 s each).
+# `slay -p NAME` only prints pids and never signals; its exit status is the number slain (0 with
+# -p), so "is it running" is tested on its output.
+ssh "$HOST" sh -s <<'REMOTE'
+running() { [ -n "$(slay -p "$1" 2>/dev/null)" ]; }
+if running supervisor; then
+  slay -f -Q -s TERM supervisor >/dev/null 2>&1
+  i=0; while running supervisor && [ $i -lt 30 ]; do sleep 1; i=$((i + 1)); done
+  if running supervisor; then echo "  supervisor did not stop in 30 s: SIGKILL" >&2; slay -f -Q -s KILL supervisor >/dev/null 2>&1; sleep 1; fi
+  echo "  supervisor stopped (its children with it)"
+fi
+for n in statusd detector station_rm asset_ctl replayer qs_hog forecaster; do
+  running "$n" && slay -f -Q "$n" >/dev/null 2>&1
+done
+sleep 1
+for n in statusd detector station_rm asset_ctl replayer qs_hog forecaster; do
+  running "$n" && slay -f -Q -s KILL "$n" >/dev/null 2>&1
+done
+exit 0
+REMOTE
 
 # shellcheck disable=SC2086
 scp -q $SCP_OPTS "${BINS[@]}" "$HOST:$DEST/bin/"
@@ -101,7 +123,10 @@ fi
 # shellcheck disable=SC2086
 scp -q $SCP_OPTS "$HERE/target/tests/target_smoke.sh" "$HOST:$DEST/tests/"
 # shellcheck disable=SC2086
-scp -q $SCP_OPTS "$HERE/target/conf/line.conf" "$HERE/target/conf/policy.conf" "$HOST:$DEST/"
+scp -q $SCP_OPTS "$HERE/target/conf/line.conf" "$HERE/target/conf/policy.conf" "$HERE/target/conf/procs.conf" \
+  "$HERE/target/start.sh" "$HOST:$DEST/"
+# the supervisor (root) trusts procs.conf only if root-owned and not group/world writable
+ssh "$HOST" "chown 0:0 $DEST/procs.conf $DEST/start.sh && chmod 644 $DEST/procs.conf $DEST/line.conf $DEST/policy.conf && chmod 755 $DEST/start.sh"
 # statusd's token: only the QS_TOKEN line of app/.env, piped (never on a command line or in the output)
 if [ -f "$HERE/.env" ] && grep -q '^QS_TOKEN=' "$HERE/.env"; then
   grep '^QS_TOKEN=' "$HERE/.env" | head -1 | ssh "$HOST" "umask 077; cat > $DEST/qs.env.tmp && mv $DEST/qs.env.tmp $DEST/qs.env"
@@ -119,7 +144,7 @@ umask 077
 [ -d "$D" ] && [ ! -L "$D" ] || { echo "  $D is not a real directory" >&2; exit 1; }
 # Deploy runs with statusd stopped (slain at the start of this script): no service-uid process is
 # left to race the checks below, and run/ is root-owned while they run anyway.
-if slay -p statusd >/dev/null 2>&1; then echo "  statusd is still running: stop it (and its supervisor) first" >&2; exit 1; fi
+if [ -n "$(slay -p statusd 2>/dev/null)" ]; then echo "  statusd is still running: stop it (and its supervisor) first" >&2; exit 1; fi
 
 # ---- the service group (numeric gid G, named quakestop); setgid() works on the number either way
 if [ -f /etc/group ] && [ ! -L /etc/group ]; then
@@ -163,5 +188,5 @@ else
   echo "  run/settings.conf: kept ($(ls -l "$F" | awk '{print $1, $3, $4}'))"
 fi
 REMOTE
-ssh "$HOST" "chmod 755 $DEST/bin/* $DEST/tests/*.sh"
-echo "done. On the target: sh $DEST/tests/target_smoke.sh"
+ssh "$HOST" "chown 0:0 $DEST/bin/* && chmod 755 $DEST/bin/* $DEST/tests/*.sh"
+echo "done. Start: ssh $HOST sh $DEST/start.sh   (or scripts/run-quakestop.sh); tests: sh $DEST/tests/target_smoke.sh"

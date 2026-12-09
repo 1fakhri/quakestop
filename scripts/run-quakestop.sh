@@ -1,0 +1,172 @@
+#!/usr/bin/env bash
+# QuakeStop in one command (host side; Git Bash on Windows, or a Linux shell with node/pnpm):
+#   1. app/.env must hold QS_TOKEN (never printed; the bridge and deploy read it themselves)
+#   2. QEMU: started with scripts/qemu-run.sh if it is not running (inside WSL, as root)
+#   3. SSH to the target (ssh alias `qnx`, 127.0.0.1:2222); if it fails, says why and how to fix it
+#   4. deploy (scripts/deploy-target.sh) if the QNX build or the target config is newer than the
+#      last deploy, or the target has no supervisor yet
+#   5. on the target: sh /data/quakestop/start.sh (the supervisor starts statusd, the assets, the
+#      forecaster if installed, station_rm and the detector)
+#   6. the bridge (pnpm bridge, 127.0.0.1:4311) and the console (pnpm start, or pnpm dev without a
+#      production build, 127.0.0.1:4310), in the background, logs in console/.run/
+#   7. prints the console URL
+# Usage: scripts/run-quakestop.sh [--no-deploy] [--deploy]      (also ./run-quakestop.sh in app/)
+#        scripts/run-quakestop.sh stop     stops the target's supervisor (and its children)
+# Environment: QS_WSL_DIST (default qnx-ubuntu), QS_SSH_HOST (default qnx), QS_QSTI_DIR (default
+# /root/qsti/qemu), QS_CONSOLE_PORT (4310), QS_BRIDGE_PORT (4311).
+set -euo pipefail
+
+HERE="$(cd "$(dirname "$0")/.." && pwd)"
+DIST="${QS_WSL_DIST:-qnx-ubuntu}"
+SSH_HOST="${QS_SSH_HOST:-qnx}"
+QSTI="${QS_QSTI_DIR:-/root/qsti/qemu}"
+CPORT="${QS_CONSOLE_PORT:-4310}"
+BPORT="${QS_BRIDGE_PORT:-4311}"
+DEST=/data/quakestop
+
+say()  { printf '%s\n' "$*"; }
+fail() { printf 'run-quakestop: %s\n' "$*" >&2; exit 1; }
+
+# ------------------------------------------------------------------ target part (runs in WSL / Linux)
+ssh_fix_help() {
+  cat >&2 <<EOF
+  One-time SSH key setup:
+    1. In WSL as root:  bash $HERE/scripts/wsl-setup.sh
+       (creates /root/.ssh/qs_qnx and the 'Host qnx' alias, and prints the public key)
+    2. On the target's serial console:  socat - UNIX-CONNECT:$QSTI/serial.sock
+       append that public key to /root/.ssh/authorized_keys (mkdir -p /root/.ssh; chmod 700 /root/.ssh)
+    3. Check:  ssh qnx uname -a   (expect QNX ... 8.0), then run this script again.
+EOF
+}
+
+target_part() {
+  local mode="$1" deploy="$2"
+  # QEMU
+  local up=0
+  if [ -f "$QSTI/qemu.pid" ] && kill -0 "$(cat "$QSTI/qemu.pid")" 2>/dev/null; then up=1; fi
+  if [ "$mode" = stop ]; then
+    [ $up -eq 1 ] || { say "QEMU is not running: nothing to stop"; return 0; }
+    ssh -o BatchMode=yes -o ConnectTimeout=5 "$SSH_HOST" "sh $DEST/start.sh stop" || fail "could not stop the target over ssh"
+    return 0
+  fi
+  if [ $up -eq 0 ]; then
+    say "QEMU: starting (scripts/qemu-run.sh)"
+    bash "$HERE/scripts/qemu-run.sh" || fail "qemu-run.sh failed"
+  else
+    say "QEMU: running (pid $(cat "$QSTI/qemu.pid"))"
+  fi
+  # SSH (the QSTI takes a while to boot): wait for sshd, then check the key works
+  local i=0 out="" rc=1
+  while [ $i -lt 40 ]; do
+    if out=$(ssh -o BatchMode=yes -o ConnectTimeout=3 "$SSH_HOST" true 2>&1); then rc=0; break; fi
+    case "$out" in
+      *"Permission denied"*|*"Host key verification failed"*|*"Could not resolve hostname"*|*"no such identity"*) break ;;
+    esac
+    sleep 3; i=$((i + 1))
+  done
+  if [ $rc -ne 0 ]; then
+    case "$out" in
+      *"Permission denied"*)
+        say "SSH to the target failed: the target refused the key (Permission denied)." >&2; ssh_fix_help ;;
+      *"Could not resolve hostname"*|*"no such identity"*)
+        say "SSH to the target failed: no 'Host qnx' alias or key in /root/.ssh (WSL root)." >&2; ssh_fix_help ;;
+      *"Host key verification failed"*)
+        say "SSH to the target failed: host key mismatch (a re-created QEMU overlay has a new key)." >&2
+        say "  Fix: ssh-keygen -f /root/.ssh/known_hosts_qnx -R '[127.0.0.1]:2222' (in WSL as root), then run this again." >&2 ;;
+      *)
+        say "SSH to the target failed: no answer on 127.0.0.1:2222 after 120 s (QEMU not booted? see $QSTI/serial.sock)." >&2
+        say "  ssh said: $(printf '%s' "$out" | tail -n 1)" >&2 ;;
+    esac
+    exit 1
+  fi
+  say "SSH: ok ($SSH_HOST)"
+  # deploy if newer
+  local build="$HERE/target/build/qnx" stamp="$HERE/target/build/qnx/.deployed"
+  [ -f "$build/supervisor" ] || fail "no QNX build with a supervisor in $build: run scripts/build-target.sh qnx first"
+  local need=0 why=""
+  if [ "$deploy" = yes ]; then need=1; why="--deploy"
+  elif [ "$deploy" = no ]; then need=0
+  elif [ ! -f "$stamp" ]; then need=1; why="never deployed from here"
+  elif [ -n "$(find "$build" "$HERE/target/conf" "$HERE/target/start.sh" "$HERE/target/tests/target_smoke.sh" \
+               -type f -newer "$stamp" ! -name '.deployed' 2>/dev/null | head -n 1)" ]; then need=1; why="build or config newer than the last deploy"
+  elif ! ssh -o BatchMode=yes "$SSH_HOST" "test -x $DEST/bin/supervisor -a -f $DEST/procs.conf -a -f $DEST/start.sh"; then
+    need=1; why="the target has no supervisor yet"
+  fi
+  if [ $need -eq 1 ]; then
+    say "deploy: $why"
+    bash "$HERE/scripts/deploy-target.sh" || fail "deploy failed"
+    touch "$stamp"
+  else
+    say "deploy: up to date (use --deploy to force)"
+  fi
+  # start
+  ssh -o BatchMode=yes "$SSH_HOST" "sh $DEST/start.sh start" || fail "the target did not start (ssh $SSH_HOST tail -n 40 $DEST/log/supervisor.log)"
+}
+
+# ------------------------------------------------------------------ arguments
+MODE=start DEPLOY=auto INNER=0
+for a in "$@"; do
+  case "$a" in
+    stop) MODE=stop ;;
+    --deploy) DEPLOY=yes ;;
+    --no-deploy) DEPLOY=no ;;
+    --target-only) INNER=1 ;;
+    -h|--help) sed -n '2,17p' "$0"; exit 0 ;;
+    *) fail "unknown argument: $a (see --help)" ;;
+  esac
+done
+
+if [ $INNER -eq 1 ]; then target_part "$MODE" "$DEPLOY"; exit 0; fi
+
+# ------------------------------------------------------------------ host part
+if [ "$MODE" = start ]; then
+  [ -f "$HERE/.env" ] || fail "app/.env missing: cp .env.example .env and set QS_TOKEN (32+ random characters)"
+  grep -q '^QS_TOKEN=..' "$HERE/.env" || fail "app/.env has no QS_TOKEN line"
+  grep -q '^QS_TOKEN=replace-with' "$HERE/.env" && fail "app/.env still has the example QS_TOKEN: set a real one"
+fi
+
+case "$(uname -s)" in
+  MINGW*|MSYS*|CYGWIN*)
+    self="$(cd "$(dirname "$0")" && pwd -W)/$(basename "$0")"
+    self="${self//\\//}"
+    wself="/mnt/$(echo "${self:0:1}" | tr 'A-Z' 'a-z')${self:2}"
+    args=(--target-only)
+    [ "$MODE" = stop ] && args+=(stop)
+    [ "$DEPLOY" = yes ] && args+=(--deploy)
+    [ "$DEPLOY" = no ] && args+=(--no-deploy)
+    MSYS_NO_PATHCONV=1 wsl.exe -d "$DIST" -u root -- \
+      env QS_SSH_HOST="$SSH_HOST" QS_QSTI_DIR="$QSTI" bash "$wself" "${args[@]}" || exit 1
+    ;;
+  *)
+    if [ "$(id -u)" -ne 0 ]; then fail "run as root inside WSL (QEMU and the ssh key are root's), or from Git Bash"; fi
+    target_part "$MODE" "$DEPLOY"
+    ;;
+esac
+[ "$MODE" = stop ] && exit 0
+
+# bridge + console (here: Windows node via Git Bash, or Linux node)
+listening() { (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
+command -v pnpm >/dev/null 2>&1 || fail "pnpm not found: install Node 22+ and pnpm, then run: cd console && pnpm install"
+[ -d "$HERE/console/node_modules" ] || fail "console dependencies missing: cd console && pnpm install"
+RUN="$HERE/console/.run"
+mkdir -p "$RUN"
+cd "$HERE/console"
+if listening "$BPORT"; then say "bridge: already listening on 127.0.0.1:$BPORT"
+else
+  nohup pnpm bridge >"$RUN/bridge.log" 2>&1 &
+  disown || true
+  say "bridge: starting (log console/.run/bridge.log)"
+fi
+if listening "$CPORT"; then say "console: already listening on 127.0.0.1:$CPORT"
+else
+  if [ -f "$HERE/console/.next/BUILD_ID" ]; then script=start; else script=dev; fi
+  nohup pnpm "$script" >"$RUN/console.log" 2>&1 &
+  disown || true
+  say "console: starting (pnpm $script, log console/.run/console.log)"
+fi
+i=0
+while [ $i -lt 60 ] && ! { listening "$BPORT" && listening "$CPORT"; }; do sleep 1; i=$((i + 1)); done
+listening "$BPORT" || fail "the bridge did not come up: tail console/.run/bridge.log"
+listening "$CPORT" || fail "the console did not come up: tail console/.run/console.log"
+say ""
+say "QuakeStop is up.  Console: http://127.0.0.1:$CPORT/line"

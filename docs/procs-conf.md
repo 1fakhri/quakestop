@@ -1,0 +1,58 @@
+# procs.conf (the supervisor's process table)
+
+`/data/quakestop/procs.conf`, deployed from `target/conf/procs.conf`, read once by `supervisor` at start (parser: `qs_sup_conf_parse` in `target/supervisor/sup_core.c`, tested by `test_sup`, which also parses the shipped file). The supervisor runs as root, so it trusts the file only if it is a regular, root-owned file that is not group- or world-writable. Each binary it names must pass the same check, or it is not spawned. An error rejects the whole file: `line N: <reason>`, and the supervisor does not start.
+
+## Syntax
+One item per line. `#` starts a comment line. Blank lines are ignored. Lines may be at most 511 bytes.
+
+### Globals (`key=value`)
+| key | default | meaning |
+|---|---|---|
+| `corpus` | `/data/quakestop/corpus` | absolute path; `{corpus}` in args |
+| `boot_event` | = `drill_event` | the event whose stations station_rm and the detector start with at boot (`none`: they wait for the first replay) |
+| `drill_event` | `hero-ridgecrest-38457511` | the event every drill replays (`[a-z0-9_-]{1,64}`) |
+| `drill_asset` | none | the asset id `kill_asset` kills; must be an `asset=` of an entry |
+| `drill_duration_s` | 70 | `--duration` for drill replays (20..600) |
+
+### Processes (`proc field=value ...`)
+At most 24 entries. Fields come in any order, with `args=` last (it takes the rest of the line).
+
+| field | required | values |
+|---|---|---|
+| `name` | yes | `[A-Za-z0-9_.-]{1,31}`, unique; the `process` line's name |
+| `role` | yes | `statusd`, `asset`, `forecaster`, `station_rm`, `detector`, `replayer`, `hog`, `other`. At most one of each, except `asset` and `other` |
+| `path` | yes | absolute path (< 128 chars) |
+| `prio` | yes | 1..254, set at spawn (`POSIX_SPAWN_SETSCHEDPARAM`) |
+| `policy` | no | `fifo` (default), `rr`, `other` (`POSIX_SPAWN_SETSCHEDULER`) |
+| `uid` / `gid` | no | 0..65535 (default 0; gid defaults to uid). A non-zero value is applied with `POSIX_SPAWN_SETCRED`. QuakeStop's own programs start as root and drop to their `-u` service uid themselves, after they take their channels and real-time threads |
+| `restart` | no | `always` (default) or `never`. A `replayer` or `hog` must be `never`, and defaults to it |
+| `optional` | no | `0` (default) or `1`. A missing binary (ENOENT) on an optional entry is reported once (`process` line `state:"dead"`, `optional`, `missing`) and is not retried |
+| `asset` | for role `asset` | the asset id (`--id`), also used for `QS_PC_RESET` and `kill_asset` |
+| `args` | no | space-separated arguments. Tokens: `{stations}` (station_rm, detector: the run's NET.STA list, sorted), `{event}` and `{limit}` (replayer: the event id, and `--duration <drill_duration_s>` on drill runs or nothing otherwise), `{asset}` (asset), `{corpus}` (any). An unknown `{token}` is an error |
+
+## What the supervisor does with it
+- **Boot**: spawns `statusd`, every `asset`, the `forecaster` and every `other` in table order. Then it spawns `station_rm` for `boot_event`'s stations (read from the `.qsr` headers in `<corpus>/<event>/`, sorted, like statusd's `/dev/qs/station/` scan). The `detector` follows once `/dev/qs/station/<id>` all exist (3 s at most), with the same list.
+- **Restart** (`restart=always`, any death it did not ask for): the first restart comes after 0.1 s, then 0.2, 0.4, 0.8, 1.6 and 3.2 s, capped at 5 s. The streak resets once a process has been up for 10 s. 5 restarts within 30 s log `restart_storm name=<n>` and set `storm:true` on the process line until it has been up for 10 s. Restarts keep going (with backoff): a demo should heal on its own.
+- **Replay** (statusd's `replay`): the supervisor replies `OK`, `BUSY` (a replay or drill is running) or `BADARG` (bad id, no corpus directory, no `event.conf`, no `.qsr`) at once. Then, without blocking the caller, it SIGTERMs the old replayer, hog, detector and station_rm, restarts `station_rm` for exactly the event's stations, and restarts the detector with them once the devices exist. After 1.5 s it spawns the replayer. statusd has already sent `QS_PC_RESET` before forwarding, and the supervisor does not repeat it. These intended restarts do not count as restarts.
+- **Stop**: SIGTERM to the replayer and the hog, the flatline injection cleared, and a running drill ended as `fail` "stopped by operator".
+- **Shutdown** (SIGTERM/SIGINT to the supervisor): stops the entries one at a time in reverse table order (SIGTERM, then SIGKILL after 2 s), then exits.
+
+## Drills
+`drill <name>` replays `drill_event` with a fault, compared with a baseline. The baseline is the last clean, unfaulted replay of `drill_event` in this supervisor's life: a console replay counts. A settings change the detector applied (`QS_DN_SETTINGS` a=1) drops it. Without a baseline, the drill first runs one, and the start line's detail says so (`baseline: clean replay first`, or `baseline: reused (clean replay N s ago)`). Each drill run sends `QS_PC_RESET` 0 to every asset twice after the detector settles, before the replay starts.
+
+Faults are timed from the baseline, relative to the replay's t0 (the replayer's `START` status):
+| drill | fault |
+|---|---|
+| `cpu_hog` | `qs_hog -t 4 -p 15 -s 20` (the `hog` entry), spawned 3 s before the baseline's first trigger |
+| `flatline_station` | `DCMD_QS_INJECT` flatline, 3 s before the first trigger, on the station that triggered second in the baseline's deciding event; cleared at the end |
+| `kill_forecaster` | SIGKILL to the forecaster 0.5 s after the first trigger. With no forecaster running, the drill fails at once with "forecaster not running" |
+| `kill_asset` | SIGKILL to `drill_asset`'s controller 2 s after the baseline's decision (mid-braking) |
+| `all` | all four |
+
+The drill passes when all of these hold:
+- The level is the same as the baseline's.
+- `|Δt| ≤ 20 ms`, where t is the decision latency measured from each run's own first trigger of the deciding event.
+- Every asset reached its safe state during the faulted run.
+- Every killed process was restarted (restarts ≥ 1) and is running.
+
+The end line's detail starts with the first failed check, then the numbers, all truncated to 63 characters: `[<reason>; ]level <run>=<base>, dt <±x.x> ms, <n>/<N> safe[, rst <name>=<k> ...]`.
