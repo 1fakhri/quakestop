@@ -13,6 +13,7 @@
 #   QS_LINE          section 3 line.conf            (default $QS/line.conf, deployed from target/conf)
 #   QS_KILL_ASSET    section 3 asset killed + restarted mid-event (default: the last train in line.conf)
 #   QS_SERVICE_UID   section 4 statusd / detector / asset service uid (default 1002)
+#   QS_SERVICE_GID   section 4 statusd service gid (default 1002)
 #   QS_STATUSD_PORT  section 4 TCP port            (default 5544; needs nc on the target)
 # Sections 1, 2 and 3 attach qs/statusd (and section 1 qs/detector, section 2 qs/forecaster and
 # qs/asset/probe) themselves as listeners, and section 4 starts its own statusd, so run them with
@@ -29,8 +30,16 @@ FAIL=0
 PIDS=""
 mkdir -p "$TMP"
 
+S4_CONF=""          # section 4: run/settings.conf to restore on every exit path
+s4_restore() {
+    [ -n "$S4_CONF" ] || return 0
+    if [ -f "$TMP/s4/settings.conf.saved" ]; then mv -f "$TMP/s4/settings.conf.saved" "$S4_CONF"
+    else rm -f "$S4_CONF"; fi
+    S4_CONF=""
+}
 cleanup() {
     for p in $PIDS; do kill "$p" 2>/dev/null; done
+    s4_restore
     rm -rf "$TMP"
 }
 trap cleanup EXIT
@@ -652,8 +661,13 @@ section4() {
     if [ ! -d "$RUN" ] || [ "$(ls -ld "$RUN" | awk '{print $1}')" != "drwxr-x---" ]; then
         bad "$RUN missing or not mode 0750 (run deploy-target.sh)"; ls -ld "$RUN" 2>&1 | sed 's/^/       /'; return
     fi
-    [ -f "$CONF" ] && cp -p "$CONF" "$S4/settings.conf.saved"
-    write_conf "$CONF"; chown "$SUID" "$CONF"; chmod 640 "$CONF"
+    # never chown/chmod a path inside run/ (the service uid controls it): save the deployed file by
+    # renaming it out, build the test file in $S4 and rename it in; s4_restore (also from the EXIT
+    # trap) renames the saved one back
+    if [ -f "$CONF" ] && [ ! -L "$CONF" ]; then mv -f "$CONF" "$S4/settings.conf.saved"; else rm -rf "$CONF"; fi
+    S4_CONF=$CONF
+    write_conf "$S4/settings.conf.new"; chown "$SUID:${QS_SERVICE_GID:-1002}" "$S4/settings.conf.new"
+    chmod 640 "$S4/settings.conf.new"; mv -f "$S4/settings.conf.new" "$CONF"
     STS=$(event_stations "$CORPUS/$EV") || { bad "cannot read $CORPUS/$EV"; return; }
 
     # ---- token rules
@@ -670,11 +684,11 @@ section4() {
     for a in $ASSETS; do
         "$BIN/asset_ctl" --id "$a" --line "$LINE" --fresh -u "$SUID" >"$S4/$a.log" 2>&1 & bg $!
     done
-    "$BIN/statusd" -u "$SUID" -r "$WUID" -e "$S4/qs.env" -l "$LINE" -c "$CONF" -C "$CORPUS" -P "$PORT" -v >"$S4/sd.log" 2>&1 & SD=$!; bg $SD
+    "$BIN/statusd" -u "$SUID" -g "${QS_SERVICE_GID:-1002}" -r "$WUID" -e "$S4/qs.env" -l "$LINE" -c "$CONF" -C "$CORPUS" -P "$PORT" -v >"$S4/sd.log" 2>&1 & SD=$!; bg $SD
     wait_dev /dev/name/local/qs/statusd || { bad "statusd did not attach qs/statusd"; sed 's/^/       /' "$S4/sd.log"; return; }
     "$BIN/detector" -c "$CONF" -a "$ALIST" -u "$SUID" $STS >"$S4/det.log" 2>&1 & DET=$!; bg $DET
     sleep 3
-    grep -q "statusd: start .*sched=FIFO uid=$SUID" "$S4/sd.log" && ok "statusd up (FIFO, uid $SUID)" \
+    grep -q "statusd: start .*sched=FIFO uid=$SUID gid=${QS_SERVICE_GID:-1002} " "$S4/sd.log" && ok "statusd up (FIFO, uid $SUID, gid ${QS_SERVICE_GID:-1002})" \
         || { bad "statusd not up as uid $SUID"; sed 's/^/       /' "$S4/sd.log"; }
     grep -q "$TOKEN" "$S4/sd.log" && bad "statusd logged the token" || ok "token not in statusd's log"
 
@@ -695,6 +709,7 @@ section4() {
     # ---- 4 unauthenticated squatters do not lock the bridge out
     for i in 1 2 3 4; do { sleep 3; } | nc 127.0.0.1 "$PORT" >/dev/null 2>&1 & bg $!; done
     sleep 1
+    # (the squatters had a read pass and are >= 250 ms old by now: evictable)
     { echo "$AUTH"; sleep 1; } | nc 127.0.0.1 "$PORT" >"$S4/squat" 2>&1
     grep -q '"type":"hello"' "$S4/squat" && grep -q 'evicted (not authenticated)' "$S4/sd.log" \
         && ok "4 unauthenticated squatters: the oldest evicted, real client admitted" || { bad "squatters locked the client out"; head -2 "$S4/squat"; }
@@ -752,7 +767,7 @@ section4() {
     grep -E 'statusd: (exit|refused|client .* (closed|refused|failed|evicted))' "$S4/sd.log" | tail -10 | sed 's/^/       /'
     kill -TERM $DET 2>/dev/null; wait $DET 2>/dev/null
     kill $rm_pid 2>/dev/null; wait $rm_pid 2>/dev/null
-    if [ -f "$S4/settings.conf.saved" ]; then cp -p "$S4/settings.conf.saved" "$CONF"; else rm -f "$CONF"; fi
+    s4_restore
 }
 
 SECTIONS=${*:-1 2 3 4}

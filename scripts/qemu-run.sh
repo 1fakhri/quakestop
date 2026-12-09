@@ -3,7 +3,7 @@
 #   wsl.exe -d qnx-ubuntu -u root -- bash /mnt/c/.../app/scripts/qemu-run.sh).
 # The downloaded disk stays untouched: all writes go to a qcow2 overlay in $QS_QSTI_DIR.
 # User-mode networking (no bridge, no sudo on the host): SSH 2222->22 and statusd 5544->5544 are
-# forwarded to the WSL/host loopback. Serial console (root ksh) on a unix socket
+# forwarded to the WSL/host loopback only (hostfwd bound to 127.0.0.1). Serial console (root ksh) on a unix socket
 # ($QS_QSTI_DIR/serial.sock, e.g. `socat - UNIX-CONNECT:.../serial.sock`), QEMU monitor on
 # monitor.sock. Runs daemonized; the pid is in $QS_QSTI_DIR/qemu.pid.
 # Environment (defaults suit a memory-constrained host; the plan's full size is 4 CPUs / 4 GB):
@@ -23,7 +23,7 @@ fi
 ACCEL="-enable-kvm -cpu host"; [ -e /dev/kvm ] || ACCEL="-cpu max"
 exec qemu-system-x86_64 $ACCEL -smp "$CPUS" -m "$MEM" \
   -drive file="$WORK/overlay.qcow2",format=qcow2,if=ide \
-  -netdev user,id=net0,hostfwd=tcp::2222-:22,hostfwd=tcp::5544-:5544 \
+  -netdev user,id=net0,hostfwd=tcp:127.0.0.1:2222-:22,hostfwd=tcp:127.0.0.1:5544-:5544 \
   -device virtio-net-pci,netdev=net0 \
   -display none -vga none \
   -serial unix:"$WORK/serial.sock",server,nowait \

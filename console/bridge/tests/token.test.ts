@@ -20,6 +20,17 @@ describe("token", () => {
     expect(() => assertToken(EXAMPLE_TOKEN + "x")).not.toThrow(/example/i);
     expect(() => assertToken(` ${EXAMPLE_TOKEN} `)).toThrow();
   });
+  it("refuses what statusd refuses: quotes, backslashes, inner whitespace/control chars, > 256 bytes", () => {
+    const ok = "0123456789abcdef0123456789abcdef";
+    expect(() => assertToken(ok + '"')).toThrow(/quote|backslash/);
+    expect(() => assertToken(ok + "\\")).toThrow(/quote|backslash/);
+    expect(() => assertToken("0123456789abcdef 0123456789abcdef")).toThrow(/whitespace|control/);
+    expect(() => assertToken("0123456789abcdef\t0123456789abcdef")).toThrow(/whitespace|control/);
+    expect(() => assertToken(ok + "\u007f")).toThrow(/whitespace|control/);
+    expect(assertToken("a".repeat(256))).toBe("a".repeat(256));
+    expect(() => assertToken("a".repeat(257))).toThrow(/256/);
+    expect(() => assertToken("é".repeat(129))).toThrow(/256/);              // 258 UTF-8 bytes
+  });
   it("accepts 32+ random chars and returns it", () => {
     const t = randomBytes(32).toString("hex");
     expect(assertToken(t)).toBe(t);

@@ -102,8 +102,10 @@ extern size_t qs_ct_last_walk;
 void qs_wipe(void *p, size_t n);
 
 /* ---- per-client session ---- */
-/* Before auth a line may be at most QS_PREAUTH_LINE_MAX bytes (the largest valid auth line is
- * QS_TOKEN_MAX + 11): longer -> E_SIZE and the connection is closed. */
+/* Before auth a line may be at most QS_PREAUTH_LINE_MAX bytes: longer -> E_SIZE and the connection
+ * is closed. The largest valid auth line is {"auth":"<token>"} = QS_TOKEN_MAX + 11 = 267 bytes,
+ * because a token never needs escaping: qs_token_ok() rejects '"', '\\', whitespace and control
+ * characters (and the bridge's token.ts the same), and JSON leaves other bytes as they are. */
 #define QS_PREAUTH_LINE_MAX 300
 enum { QS_SS_AUTH = 0, QS_SS_OPEN, QS_SS_CLOSED };
 typedef struct { int st; } qs_sess_t;
@@ -133,10 +135,17 @@ void qs_lineacc_set_max(qs_lineacc_t *a, size_t max);   /* <= QS_LINE_MAX; appli
 int  qs_lineacc_feed(qs_lineacc_t *a, const char *data, size_t n, qs_line_fn fn, void *ctx);
 
 /* ---- admission of a new TCP connection ---- */
-typedef struct { int used, authed; uint64_t since_ns; } qs_slot_t;
-/* The slot for a new connection: a free one (*evict = 0); else, when some clients have not
- * authenticated yet, the slot of the one connected longest ago (*evict = 1: close it first), so
- * unauthenticated peers can never lock the bridge out; else -1 (every slot authenticated: refuse
- * the new connection with E_BUSY). */
-int qs_admit(const qs_slot_t *slots, int n, int *evict);
+typedef struct {
+    int      used, authed;
+    int      polled;      /* the client has had at least one read pass since it was accepted */
+    uint64_t since_ns;    /* accept time (monotonic) */
+} qs_slot_t;
+/* A pending (unauthenticated) client is evictable only once it has had a read pass and is at least
+ * this old, so a connect flood cannot evict the bridge before its auth line (written on connect,
+ * already in the socket) is read. */
+#define QS_EVICT_MIN_AGE_NS 250000000ull
+/* The slot for a new connection at monotonic time now: a free one (*evict = 0); else the slot of the
+ * oldest evictable pending client (*evict = 1: close it first), so silent or slow peers cannot
+ * lock the bridge out; else -1 (refuse the newcomer with E_BUSY and close it). */
+int qs_admit(const qs_slot_t *slots, int n, uint64_t now, int *evict);
 #endif

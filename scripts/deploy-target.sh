@@ -3,9 +3,13 @@
 #   /data/quakestop/bin/          every binary in target/build/qnx/ (run build-target.sh qnx first)
 #   /data/quakestop/corpus/<id>/  the .qsr files + event.conf (statusd's metadata) of each chosen event
 #   /data/quakestop/qs.env        QS_TOKEN only, from app/.env (mode 600, never printed)
-#   /data/quakestop/run/          owned by the statusd service uid, group root, mode 0750
+#   /data/quakestop/run/          owned by the statusd service uid:gid, mode 0750
 #   /data/quakestop/run/settings.conf  seeded from target/conf/settings.conf (detector defaults) only
-#                                 if absent: statusd rewrites it on `settings` commands
+#                                 if absent (or not a plain file): statusd rewrites it on `settings`
+#                                 commands. Paths inside run/ are never chown'd/chmod'ed: the service
+#                                 uid controls that directory and could plant a symlink there.
+# Every other path written here is inside root-owned directories (bin/, tests/, corpus/, model/,
+# /data/quakestop itself), so no other uid can redirect it.
 #   /data/quakestop/model/        model/out/forecaster.onnx + model/forecaster.meta.json (if built)
 #   /data/quakestop/tests/        target/tests/target_smoke.sh
 #   /data/quakestop/line.conf, policy.conf   target/conf/ (the demo line and the asset policy)
@@ -20,6 +24,7 @@
 #   QS_SCP_OPTS       extra scp flags (e.g. -O if the target has no sftp-server)
 #   QS_WSL_DIST       WSL distro      (default qnx-ubuntu)
 #   QS_SERVICE_UID    statusd service uid (default 1002; owner of run/)
+#   QS_SERVICE_GID    statusd service gid (default 1002; group of run/, added to /etc/group as quakestop)
 set -euo pipefail
 
 case "$(uname -s)" in
@@ -29,7 +34,7 @@ case "$(uname -s)" in
     wself="/mnt/$(echo "${self:0:1}" | tr 'A-Z' 'a-z')${self:2}"
     MSYS_NO_PATHCONV=1 exec wsl.exe -d "${QS_WSL_DIST:-qnx-ubuntu}" -u root -- \
       env QS_DEPLOY_EVENTS="${QS_DEPLOY_EVENTS:-}" QS_SSH_HOST="${QS_SSH_HOST:-}" QS_SCP_OPTS="${QS_SCP_OPTS:-}" \
-      QS_SERVICE_UID="${QS_SERVICE_UID:-}" \
+      QS_SERVICE_UID="${QS_SERVICE_UID:-}" QS_SERVICE_GID="${QS_SERVICE_GID:-}" \
       bash "$wself" "$@"
     ;;
 esac
@@ -41,6 +46,8 @@ SCP_OPTS="${QS_SCP_OPTS:-}"
 DEST=/data/quakestop
 SUID="${QS_SERVICE_UID:-1002}"
 [[ "$SUID" =~ ^[1-9][0-9]{0,4}$ ]] || { echo "bad QS_SERVICE_UID: $SUID" >&2; exit 2; }
+SGID="${QS_SERVICE_GID:-1002}"
+[[ "$SGID" =~ ^[1-9][0-9]{0,4}$ ]] || { echo "bad QS_SERVICE_GID: $SGID" >&2; exit 2; }
 EVENTS=("$@")
 if [ ${#EVENTS[@]} -eq 0 ]; then
   read -r -a EVENTS <<< "${QS_DEPLOY_EVENTS:-hero-cianjur-20221121 hero-napa-72282711 hero-ridgecrest-38457511}"
@@ -101,8 +108,35 @@ fi
 # run/: statusd's settings.conf (QS_SETTINGS_CONF_DEFAULT), writable by the service uid only
 # shellcheck disable=SC2086
 scp -q $SCP_OPTS "$HERE/target/conf/settings.conf" "$HOST:$DEST/settings.conf.default"
-ssh "$HOST" "mkdir -p $DEST/run && chown $SUID:0 $DEST/run && chmod 750 $DEST/run && \
-  if [ ! -f $DEST/run/settings.conf ]; then cp $DEST/settings.conf.default $DEST/run/settings.conf && echo '  run/settings.conf: seeded with the detector defaults'; \
-  else echo '  run/settings.conf: kept'; fi && chown $SUID:0 $DEST/run/settings.conf && chmod 640 $DEST/run/settings.conf"
+ssh "$HOST" sh -s -- "$DEST" "$SUID" "$SGID" <<'REMOTE'
+set -eu
+D=$1; U=$2; G=$3; R=$D/run; F=$R/settings.conf
+umask 077
+[ -d "$D" ] && [ ! -L "$D" ] || { echo "  $D is not a real directory" >&2; exit 1; }
+# the service group (numeric gid), named quakestop; setgid() works on the number either way
+grep -q "^[^:]*:[^:]*:$G:" /etc/group 2>/dev/null || { echo "quakestop:x:$G:" >>/etc/group && echo "  /etc/group: added quakestop ($G)"; } \
+  || echo "  /etc/group not writable: gid $G used without a name" >&2
+# run/ itself sits in root-owned $D, so only root can replace it: a symlink or non-directory there
+# is removed; the directory is created owned and moded before it appears (mkdir + mv)
+if [ -L "$R" ] || { [ -e "$R" ] && [ ! -d "$R" ]; }; then rm -f "$R"; fi
+if [ ! -d "$R" ]; then
+  mkdir "$R.new.$$" && chown "$U:$G" "$R.new.$$" && chmod 750 "$R.new.$$" && mv "$R.new.$$" "$R"
+else
+  chown "$U:$G" "$R" && chmod 750 "$R"      # a real directory in a root-owned parent: safe
+fi
+# run/settings.conf: never chown/chmod what is there. A symlink, a non-file or a hard-linked file
+# is removed and re-seeded; the seed is built in root-owned $D and renamed into place (rename
+# replaces a symlink planted meanwhile instead of following it).
+if [ -L "$F" ] || { [ -e "$F" ] && [ ! -f "$F" ]; }; then rm -rf "$F"; echo "  run/settings.conf: not a plain file, replaced"; fi
+if [ -f "$F" ] && [ "$(ls -ld "$F" | awk '{print $2}')" != 1 ]; then rm -f "$F"; echo "  run/settings.conf: hard-linked, replaced"; fi
+if [ ! -e "$F" ]; then
+  T=$D/.settings.conf.new.$$
+  cp "$D/settings.conf.default" "$T" && chown "$U:$G" "$T" && chmod 640 "$T" && mv -f "$T" "$F"
+  [ -f "$F" ] && [ ! -L "$F" ] || { echo "  run/settings.conf: seeding failed" >&2; exit 1; }
+  echo "  run/settings.conf: seeded with the detector defaults"
+else
+  echo "  run/settings.conf: kept ($(ls -l "$F" | awk '{print $1, $3, $4}'))"
+fi
+REMOTE
 ssh "$HOST" "chmod 755 $DEST/bin/* $DEST/tests/*.sh"
 echo "done. On the target: sh $DEST/tests/target_smoke.sh"

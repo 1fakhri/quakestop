@@ -290,6 +290,7 @@ int qs_token_ok(const char *tok, const char **why)
     for (size_t i = 0; i < n; i++) {
         unsigned char c = (unsigned char)tok[i];
         if (c <= 0x20 || c == 0x7f) { *why = "QS_TOKEN contains whitespace or control characters"; return -1; }
+        if (c == '"' || c == '\\') { *why = "QS_TOKEN contains a quote or backslash (would need JSON escaping)"; return -1; }
     }
     if (n < QS_TOKEN_MIN) { *why = "QS_TOKEN is shorter than 32 characters"; return -1; }
     *why = NULL;
@@ -397,13 +398,16 @@ int qs_lineacc_feed(qs_lineacc_t *a, const char *data, size_t n, qs_line_fn fn, 
 }
 
 /* ------------------------------------------------------------------ admission */
-int qs_admit(const qs_slot_t *slots, int n, int *evict)
+int qs_admit(const qs_slot_t *slots, int n, uint64_t now, int *evict)
 {
     *evict = 0;
     for (int i = 0; i < n; i++) if (!slots[i].used) return i;
     int best = -1;
-    for (int i = 0; i < n; i++)
-        if (!slots[i].authed && (best < 0 || slots[i].since_ns < slots[best].since_ns)) best = i;
+    for (int i = 0; i < n; i++) {
+        const qs_slot_t *s = &slots[i];
+        if (s->authed || !s->polled || now < s->since_ns || now - s->since_ns < QS_EVICT_MIN_AGE_NS) continue;
+        if (best < 0 || s->since_ns < slots[best].since_ns) best = i;
+    }
     if (best >= 0) *evict = 1;
     return best;
 }

@@ -2,12 +2,18 @@ import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 
 export const EXAMPLE_TOKEN = "replace-with-at-least-32-random-characters";
 export const MIN_TOKEN_LEN = 32;
+export const MAX_TOKEN_BYTES = 256;
 
-/** Throws unless QS_TOKEN is present, >= 32 chars and not the .env.example value. Never echoes the value. */
+/** Throws unless QS_TOKEN is present, 32..256 bytes, has no whitespace, control characters, quote or
+ * backslash, and is not the .env.example value: statusd's qs_token_ok() rules, so the auth line
+ * never needs escaping and fits statusd's 300-byte pre-auth cap. Never echoes the value. */
 export function assertToken(token: string | undefined): string {
   if (!token) throw new Error("QS_TOKEN is missing: set it in .env (32+ random characters)");
   if (token.trim() === EXAMPLE_TOKEN) throw new Error("QS_TOKEN equals the .env.example value: generate a real one");
   if (token !== token.trim()) throw new Error("QS_TOKEN must not have leading or trailing whitespace");
+  if (/[\u0000-\u0020\u007f]/.test(token)) throw new Error("QS_TOKEN contains whitespace or control characters");
+  if (/["\\]/.test(token)) throw new Error("QS_TOKEN contains a quote or backslash");
+  if (Buffer.byteLength(token, "utf8") > MAX_TOKEN_BYTES) throw new Error(`QS_TOKEN is longer than ${MAX_TOKEN_BYTES} bytes`);
   if (token.length < MIN_TOKEN_LEN) throw new Error(`QS_TOKEN is shorter than ${MIN_TOKEN_LEN} characters`);
   return token;
 }

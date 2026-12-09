@@ -148,25 +148,38 @@ static void preauth_line_cap_and_wipe(void)
 /* ------------------------------------------------------------------ admission */
 static void admission_policy(void)
 {
+    const uint64_t NOW = 10ull * 1000000000ull, OLD = NOW - QS_EVICT_MIN_AGE_NS;
     qs_slot_t sl[4];
     int ev;
     memset(sl, 0, sizeof sl);
-    CHECK(qs_admit(sl, 4, &ev) == 0 && ev == 0);                         /* free slot */
-    for (int i = 0; i < 4; i++) { sl[i].used = 1; sl[i].authed = 1; sl[i].since_ns = 100 + i; }
+    CHECK(qs_admit(sl, 4, NOW, &ev) == 0 && ev == 0);                    /* free slot */
+    for (int i = 0; i < 4; i++) { sl[i].used = 1; sl[i].authed = 1; sl[i].polled = 1; sl[i].since_ns = OLD - 100 + i; }
     sl[2].used = 0;
-    CHECK(qs_admit(sl, 4, &ev) == 2 && ev == 0);
+    CHECK(qs_admit(sl, 4, NOW, &ev) == 2 && ev == 0);
     sl[2].used = 1;
-    CHECK(qs_admit(sl, 4, &ev) == -1 && ev == 0);                        /* 4 authenticated: refuse */
+    CHECK(qs_admit(sl, 4, NOW, &ev) == -1 && ev == 0);                   /* 4 authenticated: refuse */
     sl[3].authed = 0;
-    CHECK(qs_admit(sl, 4, &ev) == 3 && ev == 1);                         /* evict the unauthenticated one */
-    sl[1].authed = 0; sl[1].since_ns = 500;                              /* two pending: the oldest goes */
-    CHECK(qs_admit(sl, 4, &ev) == 3 && ev == 1);
-    sl[3].since_ns = 900;
-    CHECK(qs_admit(sl, 4, &ev) == 1 && ev == 1);
+    CHECK(qs_admit(sl, 4, NOW, &ev) == 3 && ev == 1);                    /* evict the unauthenticated one */
+    sl[1].authed = 0; sl[1].since_ns = OLD - 50;                         /* two pending: the oldest goes */
+    CHECK(qs_admit(sl, 4, NOW, &ev) == 3 && ev == 1);
+    sl[3].since_ns = OLD - 10;
+    CHECK(qs_admit(sl, 4, NOW, &ev) == 1 && ev == 1);
     for (int i = 0; i < 4; i++) sl[i].authed = 0;                        /* 4 squatters: still admitted */
-    sl[0].since_ns = 50;
-    CHECK(qs_admit(sl, 4, &ev) == 0 && ev == 1);
-    CHECK(qs_admit(sl, 0, &ev) == -1);
+    sl[0].since_ns = OLD - 1000;
+    CHECK(qs_admit(sl, 4, NOW, &ev) == 0 && ev == 1);
+    CHECK(qs_admit(sl, 0, NOW, &ev) == -1);
+
+    /* a just-admitted client (the bridge, its auth line already in the socket) is protected until it
+     * has had a read pass AND is QS_EVICT_MIN_AGE_NS old: a connect flood cannot evict it */
+    for (int i = 0; i < 4; i++) { sl[i].used = 1; sl[i].authed = 1; sl[i].polled = 1; sl[i].since_ns = OLD - 1000; }
+    sl[3].authed = 0; sl[3].polled = 0; sl[3].since_ns = OLD - 1000;    /* old but never read */
+    CHECK(qs_admit(sl, 4, NOW, &ev) == -1 && ev == 0);
+    sl[3].polled = 1; sl[3].since_ns = NOW - QS_EVICT_MIN_AGE_NS + 1;    /* read, but 1 ns too young */
+    CHECK(qs_admit(sl, 4, NOW, &ev) == -1 && ev == 0);                   /* the youngest is protected: refuse */
+    sl[3].since_ns = OLD;
+    CHECK(qs_admit(sl, 4, NOW, &ev) == 3 && ev == 1);                    /* exactly 250 ms and read: evictable */
+    sl[2].authed = 0; sl[2].polled = 1; sl[2].since_ns = NOW - 1000;    /* a young one never shields an old one */
+    CHECK(qs_admit(sl, 4, NOW, &ev) == 3 && ev == 1);
 }
 
 /* ------------------------------------------------------------------ auth */
@@ -246,6 +259,14 @@ static void token_rules(void)
     memset(tok, 'a', QS_TOKEN_MAX + 1);
     tok[QS_TOKEN_MAX + 1] = 0;
     CHECK(qs_token_ok(tok, &why) != 0);                                        /* too long */
+    tok[QS_TOKEN_MAX] = 0;
+    CHECK(qs_token_ok(tok, &why) == 0);                                        /* 256: the longest */
+    /* " and \ would be escaped on the wire: rejected at load, so an auth line is <= 256 + 11 bytes */
+    CHECK(qs_token_ok("0123456789abcdef0123456789abcdef\"", &why) != 0 && strstr(why, "quote"));
+    CHECK(qs_token_ok("0123456789abcdef\\0123456789abcdef", &why) != 0);
+    char line[QS_TOKEN_MAX + 32];
+    int ln = snprintf(line, sizeof line, "{\"auth\":\"%s\"}", tok);
+    CHECK(ln > 0 && ln <= QS_PREAUTH_LINE_MAX);
     /* qs.env parsing */
     char out[QS_TOKEN_MAX + 1];
     CHECK(qs_token_from_env("# c\nQS_TOKEN=abc\n", out, sizeof out, &why) == 0 && !strcmp(out, "abc"));

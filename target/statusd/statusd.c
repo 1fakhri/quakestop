@@ -4,7 +4,7 @@
  * lines, events, budgets and commands is made by the portable core (statusd/{json,cmd,state}.c,
  * host-tested in statusd/tests/); this file is QNX glue only.
  *
- *   statusd [-p 30] [-u service_uid] [-r writer_uid] [-P 5544] [-b 0.0.0.0] [-e /data/quakestop/qs.env]
+ *   statusd [-p 30] [-u service_uid] [-g service_gid] [-r writer_uid] [-P 5544] [-b 0.0.0.0] [-e /data/quakestop/qs.env]
  *           [-l /data/quakestop/line.conf] [-c /data/quakestop/run/settings.conf]
  *           [-C /data/quakestop/corpus] [-v]
  *
@@ -28,9 +28,10 @@
  *  - network (-p): poll() over the listen socket, a wake pipe and <= 4 clients. Non-blocking
  *    sockets; per-client 512 KB output ring (holds the whole connect burst): a client that cannot
  *    keep up is dropped, never waited for. Input lines capped while reading: 300 bytes before auth,
- *    16 KB after (E_SIZE + close). Auth first, within 2 s, or the connection is closed. With every
- *    slot taken, a new connection evicts the oldest unauthenticated client (qs_admit); only when all
- *    4 are authenticated does it get a reply E_BUSY line and is closed. Nothing but that E_BUSY line
+ *    16 KB after (E_SIZE + close). Auth first, within 2 s, or the connection is closed. Each pass
+ *    reads clients before accepting. With every slot taken, a new connection evicts the oldest
+ *    unauthenticated client that has had a read pass and is >= 250 ms old (qs_admit); if there is
+ *    none it gets a reply E_BUSY line and is closed. Nothing but that E_BUSY line
  *    and the auth reply is sent before a successful auth (hello comes after it).
  *  - worker (-p): runs validated commands, one at a time (queue of 8; full -> E_BUSY): replay /
  *    drill / stop are forwarded to qs/supervisor as qs_sup_cmd_t (MsgSend bounded by TimerTimeout
@@ -45,8 +46,11 @@
  *    reader its own cursor).
  * Privileges: the socket is bound, the name attached, the threads created and every file needed at
  * start read as root; then the non-root domain keeps only PROCMGR_AID_CONNECTION (name_open of
- * root-owned channels; all else denied, both domains locked) and statusd does setuid(service uid)
- * (default 1002; -u 0 keeps root, logged as a warning). The service uid must be the -u of the
+ * root-owned channels; all else denied, both domains locked) and statusd drops its supplementary
+ * groups, does setgid(service gid, -g, default 1002) and setuid(service uid, -u, default 1002;
+ * -u 0 keeps root, logged as a warning). After the drop it still reads /dev/qs/station/<id>
+ * (0644), corpus/<id>/event.conf (world-readable, deployed by root) and writes QS_RUN_DIR
+ * (owned by the service uid:gid); qs.env (0600 root), line.conf and the boot id were read before. The service uid must be the -u of the
  * detector and the asset controllers (they accept pulses only from root or that uid) and owns
  * QS_RUN_DIR (/data/quakestop/run, settings.conf).
  * Exit: 0 on SIGINT/SIGTERM, 1 on a setup error. */
@@ -64,6 +68,7 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+#include <grp.h>
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
@@ -92,11 +97,13 @@ _Static_assert(OUT_RING >= QS_SD_CONNECT_MAX + 64 * 1024, "OUT_RING must hold th
 #define WAVE_PRIO       20
 #define SVC_UID_DEFAULT 1002
 #define WRITER_UID_DEFAULT 1001
+#define SVC_GID_DEFAULT 1002
 #define JOBQ            8
 
 static int g_verbose, g_prio = 30;
 static long g_svc_uid = SVC_UID_DEFAULT;
-static long g_writer_uid = WRITER_UID_DEFAULT;   /* -r: the replayer's uid (QS_ST_REPLAY sender) */
+static long g_writer_uid = WRITER_UID_DEFAULT;
+static long g_svc_gid = SVC_GID_DEFAULT;        /* -g: the service gid (owner group of QS_RUN_DIR) */   /* -r: the replayer's uid (QS_ST_REPLAY sender) */
 static const char *g_conf = QS_SETTINGS_CONF_DEFAULT;
 static const char *g_corpus = "/data/quakestop/corpus";
 static char g_token[QS_TOKEN_MAX + 1];
@@ -108,6 +115,12 @@ static qs_det_conf_t g_conf_base;          /* settings.conf at start: mode / sta
 static int g_wake[2] = { -1, -1 };
 static atomic_int g_wave_rescan;
 static atomic_int g_ready;                 /* set after the uid drop: the worker runs nothing before */
+
+/* worker, network and wave threads start before the uid drop (SCHED_FIFO) but do nothing until it */
+static void wait_ready(void)
+{
+    while (!atomic_load(&g_ready) && !g_stop) { struct timespec ts = { 0, 10000000L }; nanosleep(&ts, NULL); }
+}
 
 static void logf_(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 static void logf_(const char *fmt, ...)
@@ -170,6 +183,7 @@ typedef struct {
     uint32_t gen;
     uint64_t deadline;
     uint64_t since;                   /* accept time (monotonic): eviction order */
+    int      polled;                  /* had a read pass since accept (qs_admit) */
     qs_sess_t sess;
     qs_lineacc_t acc;
     size_t   head, len;               /* output ring */
@@ -404,7 +418,7 @@ static void *worker_thread(void *arg)
 {
     (void)arg;
     for (int i = 0; i < QS_SD_MAX_AS; i++) g_asset_coid[i] = -1;
-    while (!atomic_load(&g_ready)) { struct timespec ts = { 0, 10000000L }; nanosleep(&ts, NULL); }
+    wait_ready();
     for (;;) {
         pthread_mutex_lock(&g_jm);
         while (g_jlen == 0) pthread_cond_wait(&g_jc, &g_jm);
@@ -532,8 +546,9 @@ static void accept_clients(void)
             slots[i].used = g_cl[i].used;
             slots[i].authed = g_cl[i].authed;
             slots[i].since_ns = g_cl[i].since;
+            slots[i].polled = g_cl[i].polled;
         }
-        int slot = qs_admit(slots, MAX_CLIENTS, &evict);
+        int slot = qs_admit(slots, MAX_CLIENTS, mono, &evict);
         if (slot >= 0) {
             client_t *c = &g_cl[slot];
             if (evict) evicted = slot_free_locked(c);
@@ -542,6 +557,7 @@ static void accept_clients(void)
             c->authed = c->dead = c->close_after = 0;
             c->head = c->len = 0;
             c->since = mono;
+            c->polled = 0;
             c->deadline = mono + AUTH_DEADLINE_NS;
             qs_sess_init(&c->sess);
             qs_lineacc_init(&c->acc);
@@ -551,14 +567,14 @@ static void accept_clients(void)
         if (evicted) logf_("statusd: client %d evicted (not authenticated) for a new connection", slot);
         char ip[INET_ADDRSTRLEN] = "?";
         inet_ntop(AF_INET, &sa.sin_addr, ip, sizeof ip);
-        if (slot < 0) {                                   /* 5th client: E_BUSY, closed */
+        if (slot < 0) {                     /* 4 authenticated or protected clients: E_BUSY, closed */
             char b[256];
             pthread_mutex_lock(&g_core);
             int n = qs_sd_reply(&g_sd, qs_wall_ns(), QS_E_BUSY, "too many clients", NULL, b, sizeof b);
             pthread_mutex_unlock(&g_core);
             if (n > 0) (void)!send(fd, b, (size_t)n, MSG_NOSIGNAL);
             close(fd);
-            logf_("statusd: refused client from %s (4 authenticated clients connected)", ip);
+            logf_("statusd: refused client from %s (4 clients, none evictable)", ip);
             continue;
         }
         logf_("statusd: client %d connected from %s", slot, ip);
@@ -587,6 +603,7 @@ static void *net_thread(void *arg)
 {
     (void)arg;
     static char rb[4096];
+    wait_ready();                     /* nothing is accepted or read before the privilege drop */
     while (!g_stop) {
         struct pollfd pf[2 + MAX_CLIENTS];
         int map[2 + MAX_CLIENTS], np = 0;
@@ -609,9 +626,12 @@ static void *net_thread(void *arg)
             continue;
         }
         uint64_t mono = qs_now_ns();
+        /* clients first, accepts last: a client's auth line already in its socket is read before a
+         * new connection can be weighed against it (qs_admit: evictable only after a read pass) */
+        int want_accept = 0;
         for (int k = 0; k < np; k++) {
             short re = pf[k].revents;
-            if (map[k] == -1) { if (re & POLLIN) accept_clients(); continue; }
+            if (map[k] == -1) { want_accept = (re & POLLIN) != 0; continue; }
             if (map[k] == -2) { if (re & POLLIN) while (read(g_wake[0], rb, sizeof rb) > 0) {} continue; }
             int i = map[k];
             client_t *c = &g_cl[i];
@@ -636,6 +656,11 @@ static void *net_thread(void *arg)
             }
             if (re & (POLLERR | POLLHUP | POLLNVAL)) { client_close(i, "hangup"); continue; }
         }
+        pthread_mutex_lock(&g_net);
+        for (int k = 2; k < np; k++)          /* every polled client has now had its read pass */
+            if (g_cl[map[k]].used && g_cl[map[k]].gen == gens[k]) g_cl[map[k]].polled = 1;
+        pthread_mutex_unlock(&g_net);
+        if (want_accept) accept_clients();
         /* writes, deadlines, drops */
         for (int i = 0; i < MAX_CLIENTS; i++) {
             client_t *c = &g_cl[i];
@@ -698,6 +723,7 @@ static void *wave_thread(void *arg)
     uint32_t rev = 0;
     uint64_t next_open = 0;
     for (int i = 0; i < QS_SD_MAX_ST; i++) fds[i] = -1;
+    wait_ready();                     /* opens nothing before the privilege drop */
     while (!g_stop) {
         uint64_t mono = qs_now_ns();
         int any = 0;
@@ -765,7 +791,7 @@ static void on_signal(int s) { (void)s; g_stop = 1; }
 #define SND_CACHE 64
 static struct { int used, scoid; uid_t euid; pid_t pid; } g_snd[SND_CACHE];
 static pid_t g_refused[16];
-static int g_refused_n;
+static int g_refused_n, g_refused_next;     /* filled entries; next slot to overwrite (ring) */
 
 static int sender_info(int scoid, uid_t *euid, pid_t *pid)
 {
@@ -791,8 +817,9 @@ static int uid_may_send(uid_t u) { return uid_is_svc(u) || (g_writer_uid >= 0 &&
 static void log_refused(pid_t pid, uid_t euid, const char *what)
 {
     for (int i = 0; i < g_refused_n; i++) if (g_refused[i] == pid) return;
-    g_refused[g_refused_n++ % 16] = pid;
-    if (g_refused_n > 16) g_refused_n = 16;
+    g_refused[g_refused_next] = pid;
+    g_refused_next = (g_refused_next + 1) % 16;
+    if (g_refused_n < 16) g_refused_n++;
     logf_("statusd: refused %s from pid %d euid %d (allowed: 0, %ld, writer %ld)", what, (int)pid, (int)euid,
           g_svc_uid, g_writer_uid);
 }
@@ -878,7 +905,7 @@ static void replay_start(const qs_replay_status_t *rs, uint64_t now)
 
 static void usage(void)
 {
-    fprintf(stderr, "usage: statusd [-p 30] [-u service_uid] [-r writer_uid|-1] [-P 5544] [-b 0.0.0.0] [-e qs.env] [-l line.conf]\n"
+    fprintf(stderr, "usage: statusd [-p 30] [-u service_uid] [-g service_gid] [-r writer_uid|-1] [-P 5544] [-b 0.0.0.0] [-e qs.env] [-l line.conf]\n"
                     "               [-c settings.conf] [-C corpus_dir] [-v]\n");
     exit(1);
 }
@@ -896,10 +923,11 @@ int main(int argc, char **argv)
 {
     const char *envp = "/data/quakestop/qs.env", *linep = "/data/quakestop/line.conf", *bind_addr = "0.0.0.0";
     int port = 5544, opt;
-    while ((opt = getopt(argc, argv, "p:u:r:P:b:e:l:c:C:v")) != -1) {
+    while ((opt = getopt(argc, argv, "p:u:g:r:P:b:e:l:c:C:v")) != -1) {
         switch (opt) {
         case 'p': g_prio = (int)num_arg(optarg, 1, 254); break;
         case 'u': g_svc_uid = num_arg(optarg, 0, 65535); break;
+        case 'g': g_svc_gid = num_arg(optarg, 1, 65535); break;
         case 'r': g_writer_uid = num_arg(optarg, -1, 65535); break;
         case 'P': port = (int)num_arg(optarg, 1, 65535); break;
         case 'b': bind_addr = optarg; break;
@@ -1017,6 +1045,9 @@ int main(int argc, char **argv)
         if (procmgr_ability(0, PROCMGR_ADN_NONROOT | PROCMGR_AOP_ALLOW | PROCMGR_AOP_LOCK | PROCMGR_AID_CONNECTION,
                             PROCMGR_ADN_NONROOT | PROCMGR_AOP_DENY | PROCMGR_AOP_LOCK | PROCMGR_AID_EOL) != EOK)
             fprintf(stderr, "statusd: procmgr_ability(non-root: CONNECTION only) failed: pulses to root channels may fail\n");
+        /* groups first (needs root): no supplementary groups, gid = the service gid, not 0 */
+        if (setgroups(0, NULL) == -1) { perror("statusd: setgroups"); return 1; }
+        if (setgid((gid_t)g_svc_gid) == -1) { perror("statusd: setgid"); return 1; }
         if (setuid((uid_t)g_svc_uid) == -1) { perror("statusd: setuid"); return 1; }
         if (procmgr_ability(0, PROCMGR_ADN_ROOT | PROCMGR_AOP_DENY | PROCMGR_AOP_LOCK | PROCMGR_AID_EOL) != EOK)
             fprintf(stderr, "statusd: could not lock root abilities (continuing)\n");
@@ -1028,9 +1059,9 @@ int main(int argc, char **argv)
     int pol = 0;
     pthread_getschedparam(pthread_self(), &pol, &got);
     logf_("statusd: start boot_id=%s port=%d bind=%s clients_max=%d line=%s assets=%d stations=%d settings_rev=%u"
-          " prio=%d sched=%s uid=%d svc_uid=%ld writer_uid=%ld chan=fixed_priority",
+          " prio=%d sched=%s uid=%d gid=%d svc_uid=%ld writer_uid=%ld chan=fixed_priority",
           boot, port, bind_addr, MAX_CLIENTS, linep, line.n_as, nst, (unsigned)rev, got.sched_priority,
-          pol == SCHED_FIFO ? "FIFO" : "other", (int)getuid(), g_svc_uid, g_writer_uid);
+          pol == SCHED_FIFO ? "FIFO" : "other", (int)getuid(), (int)getgid(), g_svc_uid, g_writer_uid);
 
     union { struct _pulse pulse; uint16_t type; char buf[QS_ST_MSG_MAX]; } msg;
     while (!g_stop) {

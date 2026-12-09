@@ -411,7 +411,7 @@ static void budget_math(void)
           strstr(cap_line(2), "\"phase\":\"end\"") && strstr(cap_line(2), "\"aborted\":true"));
     CHECK(strstr(cap_line(1), "\"escalated_by_ai\":true") && strstr(cap_line(1), "\"final_level\":2"));
 
-    /* no metadata at all: wave_s and warning_s null, no label */
+    /* no metadata at all: wave_s and link_ms null (warning_s absent: level 1 only), no label */
     setup();
     qs_replay_status_t r2 = replay_msg(QS_REPLAY_START, W0);
     qs_sd_on_replay(&sd, &r2, NULL, W0);
