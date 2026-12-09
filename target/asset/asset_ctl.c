@@ -1,0 +1,474 @@
+/* asset_ctl: one QuakeStop asset controller (QNX 8.0): a train, an elevator, an escalator or a set
+ * of platform doors. Every decision is made by the portable core (asset_core.h, host-tested in
+ * asset/tests/test_asset.c); this file is only QNX glue. One process per asset.
+ *
+ *   asset_ctl --id <id> [--type train|elevator|escalator|doors] [--station <id|index>]
+ *             [--policy file] [--line /data/quakestop/line.conf] [--pos-km X] [--dir D]
+ *             [--speed KMH] [--cruise KMH] [--height-m H] [-p 55] [-u service_uid] [-v]
+ *
+ * Configuration: the asset's own `asset=` entry in line.conf (by --id), then the CLI flags on top.
+ * An id missing from line.conf needs --type (and --pos-km or --station for a train). Policy:
+ * --policy <file> (must parse, else exit 1), else /data/quakestop/policy.conf if present (an
+ * invalid default file is reported and the compiled defaults are used), else the defaults.
+ *
+ * Structure (main thread SCHED_FIFO -p, default 55, mlockall):
+ *  - name_attach("qs/asset/<id>") and one MsgReceive loop on its channel. Pulses:
+ *      QS_PC_DECISION  (detector; value = level)   -> qs_asset_decision (t_cmd = receipt wall time)
+ *      QS_PC_HEARTBEAT (detector every 50 ms; value = current level) -> qs_asset_heartbeat (watchdog)
+ *      QS_PC_RESET     (statusd / supervisor)      -> qs_asset_reset
+ *    DECISION / HEARTBEAT / RESET are accepted only from a sender whose effective uid
+ *    (ConnectClientInfo on the pulse's scoid) is root or the -u service uid; others are dropped
+ *    and logged (pulse_dropped). The receipt times (wall + monotonic) are read right after
+ *    MsgReceive returns, before anything else.
+ *    QS_PC_TICK: a CLOCK_MONOTONIC timer (timer_create, SIGEV_PULSE at -p) every 20 ms on a side
+ *    connection to the same channel steps the physics and the watchdog. The core integrates the
+ *    monotonic clock, so an extra tick pulse from anyone only adds a step (harmless).
+ *    _IO_CONNECT is replied EOK (name_open), disconnect pulses detach, other messages ENOSYS.
+ *  - Status: QS_ST_ASSET (qs_status_t.u.asset) to qs/statusd on every state change and every
+ *    100 ms, posted to a qs_link (SCHED_FIFO 10, bounded MsgSend, drop-oldest): the control loop
+ *    never blocks on statusd.
+ *  - Log: key=value lines (asset: start|state|watchdog|pulse_dropped|stats|exit ...) into a
+ *    single-producer ring drained by a SCHED_FIFO 10 thread to stdout and slog2 (buffer set
+ *    "quakestop_asset"); the control loop does no stdio after start-up.
+ *  - A MsgReceive that keeps failing (10 in a row, not EINTR) declares a controller fault: the
+ *    core takes the fail-safe action (safe state) and reports `fault` until QS_PC_RESET.
+ * Exit: 0 on SIGINT/SIGTERM, 1 on a setup error. */
+#include <errno.h>
+#include <pthread.h>
+#include <sched.h>
+#include <signal.h>
+#include <stdarg.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <time.h>
+#include <unistd.h>
+#include <sys/dispatch.h>
+#include <sys/iomsg.h>
+#include <sys/neutrino.h>
+#include <sys/slog2.h>
+
+#include "qs_proto.h"
+#include "qs_time.h"
+#include "qs_link.h"
+#include "asset_core.h"
+
+#define LINE_DEFAULT    "/data/quakestop/line.conf"
+#define POLICY_DEFAULT  "/data/quakestop/policy.conf"
+#define CONF_MAX        16384
+#define LINK_PRIO       10
+#define LINK_TMO_MS     200
+#define LOG_PRIO        10
+#define STATUS_NS       100000000ull      /* periodic status to statusd */
+#define STATS_NS        10000000000ull    /* -v stats line */
+#define RECV_FAIL_MAX   10
+#define LOGQ            128               /* log ring slots (power of two) */
+#define LOG_LINE        224
+
+static qs_asset_t g_a;
+static qs_link_t *g_statusd;
+static int g_prio = 55;
+static long g_svc_uid = -1;
+static int g_verbose;
+static volatile sig_atomic_t g_stop;
+static uint32_t g_n_hb, g_n_dec, g_n_reset, g_n_tick, g_n_drop, g_n_bad, g_n_status;
+
+static void on_signal(int sig) { (void)sig; g_stop = 1; }
+
+/* ------------------------------------------------------------------ log ring (SPSC) */
+static char g_logq[LOGQ][LOG_LINE];
+static _Atomic uint32_t g_lhead, g_ltail, g_ldrop;
+static _Atomic int g_log_final, g_log_done;
+static slog2_buffer_t g_slog;
+
+static void log_text(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static void log_text(const char *fmt, ...)
+{
+    uint32_t h = atomic_load_explicit(&g_lhead, memory_order_relaxed);
+    uint32_t t = atomic_load_explicit(&g_ltail, memory_order_acquire);
+    if (h - t >= LOGQ) { atomic_fetch_add(&g_ldrop, 1); return; }
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(g_logq[h & (LOGQ - 1)], LOG_LINE, fmt, ap);
+    va_end(ap);
+    atomic_store_explicit(&g_lhead, h + 1, memory_order_release);
+}
+
+static void *log_thread(void *arg)
+{
+    (void)arg;
+    uint32_t reported = 0;
+    for (;;) {
+        int fin = atomic_load(&g_log_final);
+        uint32_t t = atomic_load_explicit(&g_ltail, memory_order_relaxed);
+        uint32_t h = atomic_load_explicit(&g_lhead, memory_order_acquire);
+        if (t == h) {
+            uint32_t d = atomic_load(&g_ldrop);
+            if (d != reported) { printf("asset: log ring full: %u lines dropped so far\n", d); reported = d; }
+            if (fin) break;
+            struct timespec ts = { 0, 20000000L };
+            nanosleep(&ts, NULL);
+            continue;
+        }
+        const char *line = g_logq[t & (LOGQ - 1)];
+        puts(line);
+        if (g_slog) slog2c(g_slog, 0, SLOG2_INFO, line);
+        atomic_store_explicit(&g_ltail, t + 1, memory_order_release);
+    }
+    fflush(stdout);
+    atomic_store(&g_log_done, 1);
+    return NULL;
+}
+
+static void log_init(const char *id)
+{
+    static char bufname[QS_ASSET_ID_MAX];
+    snprintf(bufname, sizeof bufname, "%s", id);
+    slog2_buffer_set_config_t c;
+    memset(&c, 0, sizeof c);
+    c.num_buffers = 1;
+    c.buffer_set_name = "quakestop_asset";
+    c.verbosity_level = SLOG2_INFO;
+    c.buffer_config[0].buffer_name = bufname;
+    c.buffer_config[0].num_pages = 4;
+    if (slog2_register(&c, &g_slog, 0) == -1) { perror("asset: slog2_register (stdout only)"); g_slog = NULL; }
+}
+
+/* ------------------------------------------------------------------ status */
+static const char *src_name(int s)
+{
+    return s == QS_CMD_DECISION ? "decision" : s == QS_CMD_HEARTBEAT ? "heartbeat" : "none";
+}
+
+static void send_status(uint64_t wall)
+{
+    qs_status_t st;
+    qs_asset_status(&g_a, &st, wall);
+    qs_link_post(g_statusd, &st, sizeof st);
+    g_n_status++;
+}
+
+static int g_last_wd, g_last_safe, g_last_fault;
+
+/* After every event: on a state change, an immediate status and a log line. */
+static void report(uint64_t wall)
+{
+    if (!qs_asset_take_dirty(&g_a)) return;
+    send_status(wall);
+    const qs_asset_t *a = &g_a;
+    char extra[96] = "";
+    if (a->wd && !g_last_wd)
+        snprintf(extra, sizeof extra, " watchdog=tripped hb_age_ms=%llu",
+                 (unsigned long long)((a->mono_ns - a->last_hb_mono) / 1000000ull));
+    else if (!a->wd && g_last_wd) snprintf(extra, sizeof extra, " watchdog=recovered");
+    if (a->safe_reached && !g_last_safe && a->t_cmd_ns && a->t_safe_ns >= a->t_cmd_ns)
+        snprintf(extra + strlen(extra), sizeof extra - strlen(extra), " t_safe_minus_cmd_ms=%.1f",
+                 (double)(a->t_safe_ns - a->t_cmd_ns) / 1e6);
+    if (a->fault && !g_last_fault) snprintf(extra + strlen(extra), sizeof extra - strlen(extra), " fault=latched");
+    g_last_wd = a->wd;
+    g_last_safe = a->safe_reached;
+    g_last_fault = a->fault;
+    log_text("asset: state id=%s kind=%s state=%s level=%d cmd_level=%d cmd_src=%s t_cmd=%llu t_safe=%llu"
+             " speed_kmh=%.1f pos_km=%.3f floor=%d wd=%d fault=%d%s",
+             a->cfg.id, qs_asset_kind_name(a->cfg.kind), qs_asset_state_str(a), a->level, a->cmd_level,
+             src_name(a->cmd_src), (unsigned long long)a->t_cmd_ns, (unsigned long long)a->t_safe_ns,
+             qs_asset_speed_kmh(a), qs_asset_pos_km(a), qs_asset_floor(a), a->wd, a->fault, extra);
+}
+
+/* ------------------------------------------------------------------ pulses */
+/* DECISION / HEARTBEAT / RESET only from root or the -u service uid (the sender's effective uid). */
+static int pulse_sender_ok(const struct _pulse *p, uid_t *euid, int *err)
+{
+    struct _client_info info;
+    *euid = (uid_t)-1;
+    *err = 0;
+    if (ConnectClientInfo(p->scoid, &info, 0) == -1) { *err = errno; return 0; }
+    *euid = info.cred.euid;
+    return info.cred.euid == 0 || (g_svc_uid >= 0 && info.cred.euid == (uid_t)g_svc_uid);
+}
+
+static void handle_pulse(const struct _pulse *p, uint64_t wall, uint64_t mono)
+{
+    int code = p->code, value = p->value.sival_int;
+    if (code == QS_PC_DECISION || code == QS_PC_HEARTBEAT || code == QS_PC_RESET) {
+        uid_t euid;
+        int err;
+        if (!pulse_sender_ok(p, &euid, &err)) {
+            g_n_drop++;
+            if (g_n_drop <= 5 || g_n_drop % 100 == 0)
+                log_text("asset: pulse_dropped id=%s code=%d value=%d euid=%d err=%d (%s) count=%u", g_a.cfg.id, code,
+                         value, (int)euid, err, err ? strerror(err) : "root or the service uid only", g_n_drop);
+            return;
+        }
+    }
+    int rc = 0;
+    switch (code) {
+    case QS_PC_TICK:
+        g_n_tick++;
+        qs_asset_step(&g_a, wall, mono);
+        break;
+    case QS_PC_HEARTBEAT:
+        g_n_hb++;
+        rc = qs_asset_heartbeat(&g_a, value, wall, mono);
+        break;
+    case QS_PC_DECISION:
+        g_n_dec++;
+        rc = qs_asset_decision(&g_a, value, wall, mono);
+        if (rc >= 0) log_text("asset: decision id=%s level=%d raised=%d latched=%d", g_a.cfg.id, value, rc, g_a.level);
+        break;
+    case QS_PC_RESET:
+        g_n_reset++;
+        qs_asset_reset(&g_a, wall, mono);
+        log_text("asset: reset id=%s state=%s", g_a.cfg.id, qs_asset_state_str(&g_a));
+        break;
+    case _PULSE_CODE_DISCONNECT:
+        ConnectDetach(p->scoid);
+        break;
+    default:
+        break;
+    }
+    if (rc < 0) {
+        g_n_bad++;
+        if (g_n_bad <= 5 || g_n_bad % 100 == 0)
+            log_text("asset: bad_level id=%s code=%d value=%d (want 0/1/2) count=%u", g_a.cfg.id, code, value, g_n_bad);
+    }
+}
+
+/* ------------------------------------------------------------------ configuration */
+static int read_file(const char *path, char *buf, size_t cap, char *err, size_t errlen)
+{
+    FILE *f = fopen(path, "r");
+    if (!f) { snprintf(err, errlen, "%s: %s", path, strerror(errno)); return -1; }
+    size_t n = fread(buf, 1, cap, f);
+    fclose(f);
+    if (n >= cap) { snprintf(err, errlen, "%s: larger than %zu bytes", path, cap - 1); return -1; }
+    buf[n] = 0;
+    return 0;
+}
+
+static void usage(void)
+{
+    fprintf(stderr, "usage: asset_ctl --id <id> [--type train|elevator|escalator|doors] [--station <id|index>]\n"
+                    "                 [--policy file] [--line file] [--pos-km X] [--dir D] [--speed KMH]\n"
+                    "                 [--cruise KMH] [--height-m H] [-p prio] [-u service_uid] [-v]\n");
+    exit(1);
+}
+
+static double num_arg(const char *s)
+{
+    char *end;
+    double v = strtod(s, &end);
+    if (!*s || *end) usage();
+    return v;
+}
+
+static int start_thread(void *(*fn)(void *), void *arg, int prio)
+{
+    pthread_attr_t a;
+    pthread_attr_init(&a);
+    pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
+    pthread_attr_setinheritsched(&a, PTHREAD_EXPLICIT_SCHED);
+    pthread_attr_setschedpolicy(&a, SCHED_FIFO);
+    struct sched_param sp = { .sched_priority = prio };
+    pthread_attr_setschedparam(&a, &sp);
+    pthread_t t;
+    int rc = pthread_create(&t, &a, fn, arg);
+    pthread_attr_destroy(&a);
+    if (rc != EOK) { errno = rc; return -1; }
+    return 0;
+}
+
+int main(int argc, char **argv)
+{
+    const char *id = NULL, *type = NULL, *station = NULL, *policy = NULL, *line_path = LINE_DEFAULT;
+    int has_pos = 0, has_dir = 0, has_speed = 0, has_cruise = 0, has_height = 0;
+    double pos_km = 0, speed = 0, cruise = 0, height = 0;
+    int dir = 0;
+    for (int i = 1; i < argc; i++) {
+        const char *o = argv[i];
+        const char *v = i + 1 < argc ? argv[i + 1] : NULL;
+        if (!strcmp(o, "-v")) { g_verbose = 1; continue; }
+        if (!v) usage();
+        i++;
+        if (!strcmp(o, "--id")) id = v;
+        else if (!strcmp(o, "--type")) type = v;
+        else if (!strcmp(o, "--station")) station = v;
+        else if (!strcmp(o, "--policy")) policy = v;
+        else if (!strcmp(o, "--line")) line_path = v;
+        else if (!strcmp(o, "--pos-km")) { pos_km = num_arg(v); has_pos = 1; }
+        else if (!strcmp(o, "--dir")) { dir = (int)num_arg(v); has_dir = 1; if (dir < -1 || dir > 1) usage(); }
+        else if (!strcmp(o, "--speed")) { speed = num_arg(v); has_speed = 1; if (speed < 0 || speed > 160) usage(); }
+        else if (!strcmp(o, "--cruise")) { cruise = num_arg(v); has_cruise = 1; if (cruise < 20 || cruise > 160) usage(); }
+        else if (!strcmp(o, "--height-m")) { height = num_arg(v); has_height = 1; if (height < 0) usage(); }
+        else if (!strcmp(o, "-p")) { g_prio = atoi(v); if (g_prio < 1 || g_prio > 254) usage(); }
+        else if (!strcmp(o, "-u")) { g_svc_uid = atol(v); if (g_svc_uid < 0) usage(); }
+        else usage();
+    }
+    if (!id || strlen(id) >= QS_ASSET_ID_MAX) usage();
+    for (const char *c = id; *c; c++)
+        if (!((*c >= 'a' && *c <= 'z') || (*c >= 'A' && *c <= 'Z') || (*c >= '0' && *c <= '9') || *c == '_' || *c == '-')) usage();
+    setvbuf(stdout, NULL, _IOLBF, 0);
+
+    static char buf[CONF_MAX];
+    char err[160];
+    /* policy */
+    qs_asset_policy_t pol;
+    qs_asset_policy_default(&pol);
+    const char *pol_src = "defaults";
+    if (policy) {
+        if (read_file(policy, buf, sizeof buf, err, sizeof err) || qs_asset_policy_parse(buf, &pol, err, sizeof err)) {
+            fprintf(stderr, "asset_ctl: policy %s: %s\n", policy, err);
+            return 1;
+        }
+        pol_src = policy;
+    } else if (access(POLICY_DEFAULT, F_OK) == 0) {
+        if (read_file(POLICY_DEFAULT, buf, sizeof buf, err, sizeof err) || qs_asset_policy_parse(buf, &pol, err, sizeof err)) {
+            fprintf(stderr, "asset_ctl: policy %s: %s; using the compiled defaults\n", POLICY_DEFAULT, err);
+            qs_asset_policy_default(&pol);
+        } else pol_src = POLICY_DEFAULT;
+    }
+    /* line.conf, then the CLI on top */
+    static qs_line_t line;
+    int line_ok = 0;
+    if (read_file(line_path, buf, sizeof buf, err, sizeof err) == 0 && qs_line_parse(buf, &line, err, sizeof err) == 0) line_ok = 1;
+    else fprintf(stderr, "asset_ctl: line %s: %s (CLI flags only)\n", line_path, err);
+    qs_asset_cfg_t c;
+    int in_line = line_ok && qs_asset_cfg_from_line(&line, id, &pol, &c, err, sizeof err) == 0;
+    if (!in_line) {
+        if (line_ok) fprintf(stderr, "asset_ctl: %s\n", err);
+        memset(&c, 0, sizeof c);
+        snprintf(c.id, sizeof c.id, "%s", id);
+        c.kind = -1;
+        c.index = -1;
+        c.line_lo_km = line_ok ? line.st[0].km : 0.0;
+        c.line_hi_km = line_ok ? line.st[line.n_st - 1].km : 12.0;
+        c.station_km = c.pos_km = c.line_lo_km;
+        c.speed_kmh = -1.0;
+    }
+    if (type) {
+        int k = qs_asset_kind_parse(type);
+        if (k < 0) usage();
+        if (in_line && k != c.kind) fprintf(stderr, "asset_ctl: --type %s overrides line.conf kind %s\n", type, qs_asset_kind_name(c.kind));
+        if (!in_line) c.dir = k == QS_AK_TRAIN ? 1 : 0;
+        c.kind = k;
+    }
+    if (c.kind < 0) { fprintf(stderr, "asset_ctl: %s is not in %s: give --type\n", id, line_path); return 1; }
+    if (station) {
+        int si = line_ok ? qs_line_find_station(&line, station) : -1;
+        if (si < 0 && line_ok) { char *e; long n = strtol(station, &e, 10); if (!*e && n >= 0 && n < line.n_st) si = (int)n; }
+        if (si < 0) { fprintf(stderr, "asset_ctl: --station %s: not a station of %s\n", station, line_path); return 1; }
+        c.station_km = line.st[si].km;
+        if (c.kind == QS_AK_TRAIN && !has_pos) c.pos_km = c.station_km;
+    }
+    if (has_pos) c.pos_km = pos_km;
+    if (has_dir) c.dir = dir;
+    if (has_speed) c.speed_kmh = speed;
+    if (has_cruise) c.cruise_kmh = cruise;
+    if (has_height) c.height_m = height;
+    if (c.kind == QS_AK_TRAIN) {
+        if (!in_line && !has_pos && !station) { fprintf(stderr, "asset_ctl: train %s: give --pos-km or --station\n", id); return 1; }
+        if (c.pos_km < c.line_lo_km || c.pos_km > c.line_hi_km) {
+            fprintf(stderr, "asset_ctl: pos_km %.3f off the line [%.3f, %.3f]\n", c.pos_km, c.line_lo_km, c.line_hi_km);
+            return 1;
+        }
+        if (c.dir == 0) c.dir = 1;
+    }
+    if (c.kind == QS_AK_ELEVATOR && c.height_m > (pol.elev_floors - 1) * pol.elev_floor_h + 1e-9) {
+        fprintf(stderr, "asset_ctl: height %.2f m above the top floor\n", c.height_m);
+        return 1;
+    }
+
+    if (mlockall(MCL_CURRENT | MCL_FUTURE) == -1) perror("asset_ctl: mlockall (continuing)");
+    struct sched_param sp = { .sched_priority = g_prio };
+    if ((errno = pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp)) != EOK) perror("asset_ctl: SCHED_FIFO");
+
+    /* SIGINT/SIGTERM: only the main thread takes them (MsgReceive returns EINTR). */
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_handler = on_signal;
+    sigaction(SIGINT, &sa, NULL);
+    sigaction(SIGTERM, &sa, NULL);
+    sigset_t blk;
+    sigemptyset(&blk); sigaddset(&blk, SIGINT); sigaddset(&blk, SIGTERM);
+    pthread_sigmask(SIG_BLOCK, &blk, NULL);
+    g_statusd = qs_link_start(QS_CH_STATUSD, LINK_PRIO, LINK_TMO_MS);
+    if (!g_statusd) { perror("asset_ctl: statusd link"); return 1; }
+    log_init(id);
+    if (start_thread(log_thread, NULL, LOG_PRIO) != 0) { perror("asset_ctl: log thread"); return 1; }
+    pthread_sigmask(SIG_UNBLOCK, &blk, NULL);
+
+    char name[64];
+    snprintf(name, sizeof name, "%s%s", QS_CH_ASSET_PREFIX, id);
+    name_attach_t *att = name_attach(NULL, name, 0);
+    if (!att) { perror("asset_ctl: name_attach"); return 1; }
+    /* physics tick: a periodic CLOCK_MONOTONIC timer pulse into our own channel */
+    int tcoid = ConnectAttach(0, 0, att->chid, _NTO_SIDE_CHANNEL, 0);
+    if (tcoid == -1) { perror("asset_ctl: ConnectAttach (tick)"); return 1; }
+    struct sigevent ev;
+    SIGEV_PULSE_INIT(&ev, tcoid, g_prio, QS_PC_TICK, 0);
+    timer_t timer;
+    if (timer_create(CLOCK_MONOTONIC, &ev, &timer) == -1) { perror("asset_ctl: timer_create"); return 1; }
+    struct itimerspec its = { { 0, (long)QS_ASSET_TICK_NS }, { 0, (long)QS_ASSET_TICK_NS } };
+
+    uint64_t wall = qs_wall_ns(), mono = qs_now_ns();
+    qs_asset_init(&g_a, &c, &pol, wall, mono);
+    if (timer_settime(timer, 0, &its, NULL) == -1) { perror("asset_ctl: timer_settime"); return 1; }
+    struct sched_param got;
+    int policy_got = 0;
+    pthread_getschedparam(pthread_self(), &policy_got, &got);
+    log_text("asset: start id=%s kind=%s index=%d name=%s station_km=%.3f pos_km=%.3f dir=%d speed_kmh=%.1f cruise_kmh=%.1f"
+             " line=%s policy=%s prio=%d sched=%s tick_ms=%llu wd_ms=%llu svc_uid=%ld state=%s",
+             c.id, qs_asset_kind_name(c.kind), c.index, name, c.station_km, qs_asset_pos_km(&g_a), c.dir,
+             qs_asset_speed_kmh(&g_a), g_a.pol.train_cruise_kmh, line_ok ? line_path : "-", pol_src, got.sched_priority,
+             policy_got == SCHED_FIFO ? "FIFO" : "other", (unsigned long long)(QS_ASSET_TICK_NS / 1000000ull),
+             (unsigned long long)(QS_WD_TIMEOUT_NS / 1000000ull), g_svc_uid, qs_asset_state_str(&g_a));
+    report(wall);
+    uint64_t next_status = mono + STATUS_NS, next_stats = mono + STATS_NS;
+    int recv_fail = 0;
+
+    union { struct _pulse pulse; uint16_t type; char buf[256]; } msg;
+    while (!g_stop) {
+        rcvid_t rcvid = MsgReceive(att->chid, &msg, sizeof msg, NULL);
+        wall = qs_wall_ns();                   /* receipt time: first, before anything else */
+        mono = qs_now_ns();
+        if (rcvid == -1) {
+            if (errno == EINTR) continue;
+            log_text("asset: MsgReceive: %s (failure %d in a row)", strerror(errno), recv_fail + 1);
+            if (++recv_fail == RECV_FAIL_MAX) {
+                qs_asset_fault(&g_a, wall, mono);
+                report(wall);
+            }
+            continue;
+        }
+        recv_fail = 0;
+        if (rcvid == 0) handle_pulse(&msg.pulse, wall, mono);
+        else if (msg.type == _IO_CONNECT) MsgReply(rcvid, EOK, NULL, 0);   /* name_open() */
+        else MsgError(rcvid, ENOSYS);          /* an asset takes pulses only */
+        report(wall);
+        if (mono >= next_status) {
+            next_status = mono + STATUS_NS;
+            send_status(wall);
+        }
+        if (g_verbose && mono >= next_stats) {
+            next_stats = mono + STATS_NS;
+            log_text("asset: stats id=%s state=%s level=%d hb=%u decisions=%u resets=%u ticks=%u dropped=%u bad=%u"
+                     " wd_trips=%u faults=%u statusd_dropped=%u", g_a.cfg.id, qs_asset_state_str(&g_a), g_a.level, g_n_hb,
+                     g_n_dec, g_n_reset, g_n_tick, g_n_drop, g_n_bad, g_a.n_wd_trips, g_a.n_faults, qs_link_dropped(g_statusd));
+        }
+    }
+    timer_delete(timer);
+    log_text("asset: exit id=%s state=%s level=%d hb=%u decisions=%u resets=%u ticks=%u pulse_dropped=%u bad_level=%u"
+             " wd_trips=%u faults=%u status=%u statusd_dropped=%u log_dropped=%u", g_a.cfg.id, qs_asset_state_str(&g_a),
+             g_a.level, g_n_hb, g_n_dec, g_n_reset, g_n_tick, g_n_drop, g_n_bad, g_a.n_wd_trips, g_a.n_faults, g_n_status,
+             qs_link_dropped(g_statusd), atomic_load(&g_ldrop));
+    atomic_store(&g_log_final, 1);
+    for (int i = 0; i < 50 && !atomic_load(&g_log_done); i++) {
+        struct timespec ts = { 0, 10000000L };
+        nanosleep(&ts, NULL);
+    }
+    qs_link_flush(g_statusd, 300);
+    name_detach(att, 0);
+    return 0;
+}

@@ -122,7 +122,7 @@ typedef struct {
     uint32_t pad_;
     uint64_t t_ns;
     union {
-        struct {                  /* QS_ST_ASSET (Task 5); source = asset index in line.conf (0xFFFF: none) */
+        struct qs_asset_st {      /* QS_ST_ASSET (Task 5); source = asset index in line.conf (0xFFFF: none) */
             char     id[QS_ASSET_ID_MAX];  /* asset id, NUL-terminated ([A-Za-z0-9_-]{1,31}) */
             uint64_t t_cmd_ns;    /* wall ns: receipt of the command that raised the level to cmd_level
                                    * (statusd: decide_to_cmd = t_cmd_ns - t_decision); 0 = none since reset */

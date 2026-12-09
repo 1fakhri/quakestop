@@ -22,6 +22,14 @@
  *       trigger), st_mode=, st_fallback=, st_ai=), QS_ST_TRIGGER (st_trig=), QS_ST_DETNOTE
  *       (esc_acc=, esc_rej_r<reason>=, fb_on=, settings_ok=, settings_rej=, pulse_dropped=,
  *       drop_euid=, drop_err= (of the last drop), spike_veto=, glitch_veto=, st_lost=, st_opened=).
+ *       Also (assets, Task 5): QS_ST_ASSET per asset. SIGUSR1 prints a block "mark n=K", one
+ *       "asset id=<id> ..." line per asset seen since the previous mark, "end n=K", and starts a new
+ *       block; the last block is printed at exit. Per asset: n= (statuses), state= kind= level=
+ *       wd= fault= speed10= (km/h x 10) of the last status; states= (distinct consecutive states,
+ *       '>'-joined); wd_trips= (wd 0 -> 1), wd_age_ms= (hb_age_ms of the block's first wd=1 status),
+ *       wd_accel= (1 if speed rose between two wd=1 statuses), d2c_us= (the block's first t_cmd with
+ *       cmd_level 2 minus the latest level-2 QS_ST_DECISION t_decision; -1 = none), cmd_src=,
+ *       safe_n= (distinct t_safe values), safe_ms= (last t_safe - its t_cmd).
  *   qs_probe pulse <name> <code> <value> [uid]  name_open(<name>) and send one pulse (e.g.
  *       QS_PC_ESCALATE=5 or QS_PC_SETTINGS=7 to qs/detector); with uid, as that uid (root
  *       keeps PROCMGR_AID_CONNECTION for it, then setuid), to test the detector's sender check.
@@ -343,6 +351,83 @@ static int cmd_read_close(int argc, char **argv)
     return 1;
 }
 
+/* ---- asset status tracking (listen) */
+#define PA_MAX 16
+typedef struct {
+    char id[QS_ASSET_ID_MAX];
+    int used, kind, state, level, wd, fault, cmd_src, wd_age_ms, wd_accel, have_wd_speed;
+    uint32_t n, wd_trips, safe_n;
+    float speed, wd_speed;
+    uint64_t t_cmd2, last_safe, last_safe_cmd;
+    char states[160];
+} pa_t;
+static pa_t g_pa[PA_MAX];
+static uint64_t g_t_dec2;               /* latest level-2 t_decision */
+static volatile sig_atomic_t g_mark;
+static int g_mark_n;
+static void on_usr1(int sig) { (void)sig; g_mark = 1; }
+
+static void pa_update(const qs_status_t *st)
+{
+    pa_t *p = NULL;
+    for (int i = 0; i < PA_MAX && !p; i++)
+        if (g_pa[i].used && !strncmp(g_pa[i].id, st->u.asset.id, QS_ASSET_ID_MAX)) p = &g_pa[i];
+    for (int i = 0; i < PA_MAX && !p; i++)
+        if (!g_pa[i].used) {
+            p = &g_pa[i];
+            memset(p, 0, sizeof *p);
+            p->used = 1;
+            p->state = -1;
+            p->wd_age_ms = -1;
+            memcpy(p->id, st->u.asset.id, QS_ASSET_ID_MAX);
+            p->id[QS_ASSET_ID_MAX - 1] = 0;
+        }
+    if (!p) return;
+    const struct qs_asset_st *a = &st->u.asset;
+    p->n++;
+    if (a->state != p->state) {
+        const char *nm = qs_asset_state_name(a->kind, a->state);
+        size_t len = strlen(p->states);
+        if (len + strlen(nm) + 2 < sizeof p->states) snprintf(p->states + len, sizeof p->states - len, "%s%s", len ? ">" : "", nm);
+    }
+    if (a->wd && !p->wd) { p->wd_trips++; if (p->wd_age_ms < 0) p->wd_age_ms = a->hb_age_ms; }
+    if (a->wd) {
+        if (p->have_wd_speed && a->speed_kmh > p->wd_speed + 0.05f) p->wd_accel = 1;
+        p->wd_speed = a->speed_kmh;
+        p->have_wd_speed = 1;
+    } else p->have_wd_speed = 0;
+    if (a->cmd_level == 2 && a->t_cmd_ns && !p->t_cmd2) { p->t_cmd2 = a->t_cmd_ns; p->cmd_src = a->cmd_src; }
+    if (a->t_safe_ns && a->t_safe_ns != p->last_safe) { p->safe_n++; p->last_safe = a->t_safe_ns; p->last_safe_cmd = a->t_cmd_ns; }
+    p->kind = a->kind; p->state = a->state; p->level = a->level; p->wd = a->wd; p->fault = a->fault; p->speed = a->speed_kmh;
+}
+
+static void pa_print_block(void)
+{
+    g_mark_n++;
+    printf("mark n=%d\n", g_mark_n);
+    for (int i = 0; i < PA_MAX; i++) {
+        pa_t *p = &g_pa[i];
+        if (!p->used || !p->n) continue;
+        long long d2c = p->t_cmd2 && g_t_dec2 ? (long long)((int64_t)(p->t_cmd2 - g_t_dec2) / 1000) : -1;
+        double safe_ms = p->last_safe && p->last_safe_cmd && p->last_safe >= p->last_safe_cmd
+                             ? (double)(p->last_safe - p->last_safe_cmd) / 1e6 : -1.0;
+        printf("asset id=%s kind=%s n=%u state=%s level=%d wd=%d fault=%d speed10=%d states=%s wd_trips=%u wd_age_ms=%d"
+               " wd_accel=%d d2c_us=%lld cmd_src=%d safe_n=%u safe_ms=%.1f\n",
+               p->id, qs_asset_kind_name(p->kind), p->n, qs_asset_state_name(p->kind, p->state), p->level, p->wd, p->fault,
+               (int)(p->speed * 10.0f + 0.5f), p->states[0] ? p->states : "-", p->wd_trips, p->wd_age_ms, p->wd_accel, d2c,
+               p->cmd_src, p->safe_n, safe_ms);
+        /* next block: keep the identity and the last state (so a change is a change), reset the rest */
+        int kind = p->kind, state = p->state, wd = p->wd;
+        char id[QS_ASSET_ID_MAX];
+        memcpy(id, p->id, sizeof id);
+        memset(p, 0, sizeof *p);
+        p->used = 1; p->kind = kind; p->state = state; p->wd = wd; p->wd_age_ms = -1;
+        memcpy(p->id, id, sizeof id);
+        snprintf(p->states, sizeof p->states, "%s", qs_asset_state_name(kind, state));
+    }
+    printf("end n=%d\n", g_mark_n);
+}
+
 static int cmd_listen(int argc, char **argv)
 {
     if (argc < 4) return 2;
@@ -362,7 +447,13 @@ static int cmd_listen(int argc, char **argv)
     uint64_t end = qs_now_ns() + (uint64_t)(secs * 1e9);
     union { struct _pulse pulse; uint16_t type; qs_status_t st; qs_replay_status_t rs;
             qs_decision_status_t ds; qs_det_note_t dn; char buf[512]; } m;
+    struct sigaction usr;
+    memset(&usr, 0, sizeof usr);
+    usr.sa_handler = on_usr1;             /* no SA_RESTART: MsgReceive returns EINTR */
+    sigaction(SIGUSR1, &usr, NULL);
+    int assets_seen = 0;
     for (;;) {
+        if (g_mark) { g_mark = 0; pa_print_block(); }
         uint64_t now = qs_now_ns();
         if (now >= end) break;
         uint64_t to = end - now;
@@ -389,8 +480,10 @@ static int cmd_listen(int argc, char **argv)
             else if (m.rs.phase == QS_REPLAY_END) rend++;
             else rabort++;
         } else if (m.type == QS_ST_HEALTH) health++;
+        else if (m.type == QS_ST_ASSET) { pa_update(&m.st); assets_seen = 1; }
         else if (m.type == QS_ST_DECISION) {
             st_dec++;
+            if (m.ds.level == 2) g_t_dec2 = m.ds.t_ns;
             if (m.ds.level > st_max) st_max = m.ds.level;
             if (m.ds.level == 2 && st_lat_ms < 0) {
                 st_lat_ms = (long long)((int64_t)(m.ds.t_ns - m.ds.event_ns) / 1000000);
@@ -421,6 +514,7 @@ static int cmd_listen(int argc, char **argv)
            ticks, rstart, rend, rabort, health, other, held, hb, (double)hb_gap / 1e6, decp, dec_max, dec_last,
            trigp, st_dec, st_max, st_lat_ms, st_mode, st_fb, st_ai, st_trig, esc_acc, esc_rej[1], esc_rej[2],
            esc_rej[3], esc_rej[4], esc_rej[5], fb_on, set_ok, set_rej, p_drop, drop_euid, drop_err, s_veto, g_veto, st_lost, st_open);
+    if (assets_seen) pa_print_block();
     return 0;
 }
 
