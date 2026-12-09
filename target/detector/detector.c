@@ -1,7 +1,7 @@
 /* detector: QuakeStop deterministic detector (QNX 8.0). Every decision is made by the portable
  * core (detector_core.h, host-tested on the real corpus); this file is only QNX glue.
  *
- *   detector [-c /data/quakestop/settings.conf] [-a asset,...] [-p 60] [-u service_uid] [-v] [NET.STA ...]
+ *   detector [-c /data/quakestop/run/settings.conf] [-a asset,...] [-p 60] [-u service_uid] [-v] [NET.STA ...]
  *
  * Stations (= detector station index order): the command line, else `stations=` in the conf, else
  * every NET.STA under /dev/qs/station/ sorted by name (the order replayer/station_rm use when
@@ -69,7 +69,7 @@
 #include "qs_link.h"
 #include "detector_core.h"
 
-#define CONF_DEFAULT  "/data/quakestop/settings.conf"
+#define CONF_DEFAULT  QS_SETTINGS_CONF_DEFAULT
 #define STATION_DIR   "/dev/qs/station"
 #define LINK_PRIO     10
 #define LINK_TMO_MS   200

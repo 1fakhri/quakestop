@@ -395,10 +395,13 @@ static void budget_fields(qs_sd_t *sd, qs_jw_t *w, int in_event)
     }
     qs_jw_obj_end(w);
     if (have) { qs_jw_key(w, in_event ? "decide_to_cmd_us_worst" : "worst_us"); qs_jw_i64(w, worst); }
-    qs_jw_key(w, "warning_s");
-    if (e->ndec && meta_ok(sd) && sd->meta.have_strong)
-        qs_jw_fix(w, ((double)replay_wall(sd, sd->meta.t_strong_ns) - (double)e->t_dec_first) / 1e9, 3);
-    else qs_jw_null(w);
+    /* the warning a stop gave before strong shaking: from the level-2 decision; none yet -> absent */
+    if (e->t_dec_level[2]) {
+        qs_jw_key(w, "warning_s");
+        if (meta_ok(sd) && sd->meta.have_strong)
+            qs_jw_fix(w, ((double)replay_wall(sd, sd->meta.t_strong_ns) - (double)e->t_dec_level[2]) / 1e9, 3);
+        else qs_jw_null(w);
+    }
 }
 
 static void budget_line(qs_sd_t *sd, uint64_t now, int final)

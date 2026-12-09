@@ -19,8 +19,8 @@
  * reader) else event.conf link_delay_ms; vote_s = first decision - first trigger;
  * decide_to_cmd_us[asset] = t_cmd - t_decision of the first decision that reached the asset's
  * cmd_level (assets whose level came from a heartbeat, cmd_src HEARTBEAT, are left out);
- * worst_us = max; warning_s = t_strong at the site - first decision (null when the event never
- * reaches strong shaking). origin and t_strong come from the replayed event's event.conf (offsets
+ * worst_us = max; warning_s = t_strong at the site - the first level-2 (stop) decision: absent
+ * while there is no level-2 decision, null when the event never reaches strong shaking. origin and t_strong come from the replayed event's event.conf (offsets
  * from the record's sample 0, scaled by 1/speed onto the replay's wall clock). Provisional lines
  * (final:false) go out at each decision and whenever another asset's command lands; the final one
  * at close. Unknown values are null. */
@@ -41,6 +41,15 @@
 #define QS_SD_EV_MAX    12288            /* one serialised event object */
 #define QS_SD_LINE_MAX  (16 * 1024)      /* one line, excluding '\n' */
 #define QS_SD_MAX_PROC  32
+/* Worst-case bytes of the burst qs_sd_connect() writes to one client (statusd's per-client output
+ * ring must hold it, plus live lines arriving meanwhile): hello and settings (each bounded by one
+ * line), 32 ring events (the event object is bounded by QS_SD_EV_MAX, its line header by 160 bytes)
+ * and one process line (<= 256 bytes: name <= 31) per process slot, each with its '\n'. */
+#define QS_SD_EVLINE_MAX  (QS_SD_EV_MAX + 160)
+#define QS_SD_PROCLINE_MAX 256
+#define QS_SD_CONNECT_MAX (2 * (QS_SD_LINE_MAX + 1) + QS_SD_RING * (QS_SD_EVLINE_MAX + 1) + \
+                           QS_SD_MAX_PROC * (QS_SD_PROCLINE_MAX + 1))
+_Static_assert(QS_SD_EVLINE_MAX <= QS_SD_LINE_MAX, "an event line must fit one line");
 #define QS_SD_ID_MAX    40               /* "ev-<13 digits>-<6>" */
 #define QS_SD_ASSET_STALE_NS 1000000000ull   /* no asset status for 1 s -> state "offline" */
 #define QS_SD_STATE_MIN_NS     50000000ull   /* state lines at most every 50 ms (10 Hz timer) */

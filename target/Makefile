@@ -165,7 +165,7 @@ test: $(TESTS)
 	$(OUT)/test_detector $(wildcard $(CORPUS_OUT))
 	$(OUT)/test_physics
 	$(OUT)/test_asset $(HERE)conf
-	$(OUT)/test_cmd
+	$(OUT)/test_cmd $(HERE)conf/settings.conf
 	$(OUT)/test_state $(SD_STREAM) $(wildcard $(SD_GOLDEN))
 
 statusd-golden: $(OUT)/test_state

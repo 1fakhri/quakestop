@@ -3,6 +3,9 @@
 #   /data/quakestop/bin/          every binary in target/build/qnx/ (run build-target.sh qnx first)
 #   /data/quakestop/corpus/<id>/  the .qsr files + event.conf (statusd's metadata) of each chosen event
 #   /data/quakestop/qs.env        QS_TOKEN only, from app/.env (mode 600, never printed)
+#   /data/quakestop/run/          owned by the statusd service uid, group root, mode 0750
+#   /data/quakestop/run/settings.conf  seeded from target/conf/settings.conf (detector defaults) only
+#                                 if absent: statusd rewrites it on `settings` commands
 #   /data/quakestop/model/        model/out/forecaster.onnx + model/forecaster.meta.json (if built)
 #   /data/quakestop/tests/        target/tests/target_smoke.sh
 #   /data/quakestop/line.conf, policy.conf   target/conf/ (the demo line and the asset policy)
@@ -16,6 +19,7 @@
 #   QS_SSH_HOST       ssh alias       (default qnx)
 #   QS_SCP_OPTS       extra scp flags (e.g. -O if the target has no sftp-server)
 #   QS_WSL_DIST       WSL distro      (default qnx-ubuntu)
+#   QS_SERVICE_UID    statusd service uid (default 1002; owner of run/)
 set -euo pipefail
 
 case "$(uname -s)" in
@@ -25,6 +29,7 @@ case "$(uname -s)" in
     wself="/mnt/$(echo "${self:0:1}" | tr 'A-Z' 'a-z')${self:2}"
     MSYS_NO_PATHCONV=1 exec wsl.exe -d "${QS_WSL_DIST:-qnx-ubuntu}" -u root -- \
       env QS_DEPLOY_EVENTS="${QS_DEPLOY_EVENTS:-}" QS_SSH_HOST="${QS_SSH_HOST:-}" QS_SCP_OPTS="${QS_SCP_OPTS:-}" \
+      QS_SERVICE_UID="${QS_SERVICE_UID:-}" \
       bash "$wself" "$@"
     ;;
 esac
@@ -34,6 +39,8 @@ HOST="${QS_SSH_HOST:-qnx}"
 [ -n "$HOST" ] || HOST=qnx
 SCP_OPTS="${QS_SCP_OPTS:-}"
 DEST=/data/quakestop
+SUID="${QS_SERVICE_UID:-1002}"
+[[ "$SUID" =~ ^[1-9][0-9]{0,4}$ ]] || { echo "bad QS_SERVICE_UID: $SUID" >&2; exit 2; }
 EVENTS=("$@")
 if [ ${#EVENTS[@]} -eq 0 ]; then
   read -r -a EVENTS <<< "${QS_DEPLOY_EVENTS:-hero-cianjur-20221121 hero-napa-72282711 hero-ridgecrest-38457511}"
@@ -91,5 +98,11 @@ if [ -f "$HERE/.env" ] && grep -q '^QS_TOKEN=' "$HERE/.env"; then
 else
   echo "  qs.env: app/.env has no QS_TOKEN: statusd will refuse to start" >&2
 fi
+# run/: statusd's settings.conf (QS_SETTINGS_CONF_DEFAULT), writable by the service uid only
+# shellcheck disable=SC2086
+scp -q $SCP_OPTS "$HERE/target/conf/settings.conf" "$HOST:$DEST/settings.conf.default"
+ssh "$HOST" "mkdir -p $DEST/run && chown $SUID:0 $DEST/run && chmod 750 $DEST/run && \
+  if [ ! -f $DEST/run/settings.conf ]; then cp $DEST/settings.conf.default $DEST/run/settings.conf && echo '  run/settings.conf: seeded with the detector defaults'; \
+  else echo '  run/settings.conf: kept'; fi && chown $SUID:0 $DEST/run/settings.conf && chmod 640 $DEST/run/settings.conf"
 ssh "$HOST" "chmod 755 $DEST/bin/* $DEST/tests/*.sh"
 echo "done. On the target: sh $DEST/tests/target_smoke.sh"

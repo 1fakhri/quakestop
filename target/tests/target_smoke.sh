@@ -618,8 +618,12 @@ section3() {
 # --------------------------------------------------------------------------------------------
 # Section 4: statusd over TCP (netcat on 127.0.0.1:$QS_STATUSD_PORT)
 #   - refuses to start with the .env.example token; starts with a random 40-char one as uid $SUID
-#   - unauthenticated / wrong-token commands get E_AUTH and the connection is closed
+#   - unauthenticated / wrong-token commands get E_AUTH and the connection is closed; no auth
+#     within 2 s -> closed; a pre-auth line over 300 bytes -> E_SIZE
+#   - 4 unauthenticated squatters cannot lock a real client out (the oldest is evicted)
 #   - with 4 authenticated clients connected, a 5th gets E_BUSY and is closed
+#   - settings live in $QS/run/settings.conf (run/ owned by the service uid, 0750; deploy-target.sh
+#     creates it); the deployed file is saved before and restored after the section
 #   - settings over TCP: reply ok, settings.conf rewritten, `settings` line with settings_rev 1
 #     after the detector's QS_DN_SETTINGS
 #   - replay over TCP: forwarded to qs/supervisor (absent before Task 7: E_BUSY "no supervisor",
@@ -639,12 +643,17 @@ section4() {
         [ -x "$BIN/$b" ] || { bad "$BIN/$b missing"; return; }
     done
     [ -f "$CORPUS/$EV/event.conf" ] || echo "  note: $CORPUS/$EV/event.conf missing (budget wave_s/warning_s null)"
-    S4=$TMP/s4; mkdir -p "$S4"; chown "$SUID" "$S4"
+    S4=$TMP/s4; mkdir -p "$S4"
     ASSETS=$(sed -n 's/^asset=\([^,]*\),.*/\1/p' "$LINE")
     NAS=$(echo $ASSETS | wc -w)
     ALIST=$(echo $ASSETS | tr ' ' ',')
-    CONF=$S4/settings.conf
-    write_conf "$CONF"; chown "$SUID" "$CONF"
+    RUN=$QS/run
+    CONF=$RUN/settings.conf
+    if [ ! -d "$RUN" ] || [ "$(ls -ld "$RUN" | awk '{print $1}')" != "drwxr-x---" ]; then
+        bad "$RUN missing or not mode 0750 (run deploy-target.sh)"; ls -ld "$RUN" 2>&1 | sed 's/^/       /'; return
+    fi
+    [ -f "$CONF" ] && cp -p "$CONF" "$S4/settings.conf.saved"
+    write_conf "$CONF"; chown "$SUID" "$CONF"; chmod 640 "$CONF"
     STS=$(event_stations "$CORPUS/$EV") || { bad "cannot read $CORPUS/$EV"; return; }
 
     # ---- token rules
@@ -661,7 +670,7 @@ section4() {
     for a in $ASSETS; do
         "$BIN/asset_ctl" --id "$a" --line "$LINE" --fresh -u "$SUID" >"$S4/$a.log" 2>&1 & bg $!
     done
-    "$BIN/statusd" -u "$SUID" -e "$S4/qs.env" -l "$LINE" -c "$CONF" -C "$CORPUS" -P "$PORT" -v >"$S4/sd.log" 2>&1 & SD=$!; bg $SD
+    "$BIN/statusd" -u "$SUID" -r "$WUID" -e "$S4/qs.env" -l "$LINE" -c "$CONF" -C "$CORPUS" -P "$PORT" -v >"$S4/sd.log" 2>&1 & SD=$!; bg $SD
     wait_dev /dev/name/local/qs/statusd || { bad "statusd did not attach qs/statusd"; sed 's/^/       /' "$S4/sd.log"; return; }
     "$BIN/detector" -c "$CONF" -a "$ALIST" -u "$SUID" $STS >"$S4/det.log" 2>&1 & DET=$!; bg $DET
     sleep 3
@@ -677,8 +686,19 @@ section4() {
         | nc 127.0.0.1 "$PORT" >"$S4/wrong" 2>&1
     [ "$(grep -c '"type":"reply"' "$S4/wrong")" = 1 ] && grep -q E_AUTH "$S4/wrong" \
         && ok "wrong token: one E_AUTH reply, closed" || { bad "wrong token not refused"; cat "$S4/wrong"; }
-    { sleep 7; } | nc 127.0.0.1 "$PORT" >"$S4/slow" 2>&1    # never authenticates: closed at ~5 s
-    grep -q 'auth timeout' "$S4/slow" && ok "no auth within 5 s: closed" || bad "auth deadline not enforced"
+    { sleep 4; } | nc 127.0.0.1 "$PORT" >"$S4/slow" 2>&1    # never authenticates: closed at ~2 s
+    grep -q 'auth timeout' "$S4/slow" && ok "no auth within 2 s: closed" || bad "auth deadline not enforced"
+    LONG=$(printf '%0400d' 0)
+    { echo "{\"auth\":\"$LONG\"}"; sleep 1; } | nc 127.0.0.1 "$PORT" >"$S4/long" 2>&1
+    grep -q '"error":"E_SIZE"' "$S4/long" && ok "pre-auth line over 300 bytes: E_SIZE" || { bad "pre-auth line cap"; cat "$S4/long"; }
+
+    # ---- 4 unauthenticated squatters do not lock the bridge out
+    for i in 1 2 3 4; do { sleep 3; } | nc 127.0.0.1 "$PORT" >/dev/null 2>&1 & bg $!; done
+    sleep 1
+    { echo "$AUTH"; sleep 1; } | nc 127.0.0.1 "$PORT" >"$S4/squat" 2>&1
+    grep -q '"type":"hello"' "$S4/squat" && grep -q 'evicted (not authenticated)' "$S4/sd.log" \
+        && ok "4 unauthenticated squatters: the oldest evicted, real client admitted" || { bad "squatters locked the client out"; head -2 "$S4/squat"; }
+    sleep 2
 
     # ---- 4 clients + a 5th
     for i in 1 2 3 4; do { echo "$AUTH"; sleep 6; } | nc 127.0.0.1 "$PORT" >"$S4/c$i" 2>&1 & bg $!; done
@@ -729,9 +749,10 @@ section4() {
         && ok "qsctl rejects a bad id locally (E_ARG)" || { bad "qsctl bad id"; cat "$S4/qsctl2"; }
 
     kill -TERM $SD 2>/dev/null; wait $SD 2>/dev/null
-    grep -E 'statusd: (exit|client .* (closed|refused|failed))' "$S4/sd.log" | tail -8 | sed 's/^/       /'
+    grep -E 'statusd: (exit|refused|client .* (closed|refused|failed|evicted))' "$S4/sd.log" | tail -10 | sed 's/^/       /'
     kill -TERM $DET 2>/dev/null; wait $DET 2>/dev/null
     kill $rm_pid 2>/dev/null; wait $rm_pid 2>/dev/null
+    if [ -f "$S4/settings.conf.saved" ]; then cp -p "$S4/settings.conf.saved" "$CONF"; else rm -f "$CONF"; fi
 }
 
 SECTIONS=${*:-1 2 3 4}

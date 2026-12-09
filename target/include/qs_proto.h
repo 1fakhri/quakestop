@@ -366,4 +366,11 @@ _Static_assert(sizeof(qs_det_note_t) <= QS_ST_MSG_MAX, "qs_det_note_t exceeds QS
 #define QS_CH_SUPERVISOR       "qs/supervisor"
 #define QS_CH_FORECASTER       "qs/forecaster"
 
+/* Detector settings, written by statusd (atomically: tmp + rename in the same directory) and read by
+ * the detector. QS_RUN_DIR is owned by statusd's service uid, mode 0750, group root (the detector
+ * runs as root); scripts/deploy-target.sh creates it and seeds settings.conf from target/conf/. Both
+ * statusd and the detector default to this path (-c overrides); the supervisor passes the same. */
+#define QS_RUN_DIR               "/data/quakestop/run"
+#define QS_SETTINGS_CONF_DEFAULT QS_RUN_DIR "/settings.conf"
+
 #endif

@@ -4,8 +4,8 @@
  * lines, events, budgets and commands is made by the portable core (statusd/{json,cmd,state}.c,
  * host-tested in statusd/tests/); this file is QNX glue only.
  *
- *   statusd [-p 30] [-u service_uid] [-P 5544] [-b 0.0.0.0] [-e /data/quakestop/qs.env]
- *           [-l /data/quakestop/line.conf] [-c /data/quakestop/settings.conf]
+ *   statusd [-p 30] [-u service_uid] [-r writer_uid] [-P 5544] [-b 0.0.0.0] [-e /data/quakestop/qs.env]
+ *           [-l /data/quakestop/line.conf] [-c /data/quakestop/run/settings.conf]
  *           [-C /data/quakestop/corpus] [-v]
  *
  * Start-up refuses to run (exit 1) when QS_TOKEN (from -e, a KEY=VALUE file) is missing, shorter
@@ -20,14 +20,18 @@
  *  - main / channel (-p, 30): ChannelCreate(_NTO_CHF_FIXED_PRIORITY | _NTO_CHF_DISCONNECT) +
  *    name_attach("qs/statusd"), MsgReceive into a QS_ST_MSG_MAX buffer. Status messages are
  *    MsgReply'd EOK first (senders use qs_link with a 200 ms bound: they never wait on the network),
- *    then dispatched to the core. QS_ST_CMD (qsctl): sender checked with ConnectClientInfo (euid 0
- *    or the service uid), validated by cmd.c, replied by the worker once run. A 10 Hz
+ *    then dispatched to the core. Senders are checked once per connection (ConnectClientInfo):
+ *    euid 0, the service uid or the replayer's writer uid (-r) may send status, anyone else gets
+ *    EPERM. QS_ST_CMD (qsctl): euid 0 or the service uid only, validated by cmd.c, replied by the
+ *    worker once run. A 10 Hz
  *    CLOCK_MONOTONIC timer pulse (side channel) emits the `state` line.
  *  - network (-p): poll() over the listen socket, a wake pipe and <= 4 clients. Non-blocking
- *    sockets; per-client 256 KB output ring: a client that cannot keep up is dropped, never waited
- *    for. Input lines capped at 16 KB while reading (E_SIZE + close). Auth first, within 5 s, or the
- *    connection is closed. A 5th client gets a reply E_BUSY line and is closed. Nothing but that
- *    E_BUSY line and the auth reply is sent before a successful auth (hello comes after it).
+ *    sockets; per-client 512 KB output ring (holds the whole connect burst): a client that cannot
+ *    keep up is dropped, never waited for. Input lines capped while reading: 300 bytes before auth,
+ *    16 KB after (E_SIZE + close). Auth first, within 2 s, or the connection is closed. With every
+ *    slot taken, a new connection evicts the oldest unauthenticated client (qs_admit); only when all
+ *    4 are authenticated does it get a reply E_BUSY line and is closed. Nothing but that E_BUSY line
+ *    and the auth reply is sent before a successful auth (hello comes after it).
  *  - worker (-p): runs validated commands, one at a time (queue of 8; full -> E_BUSY): replay /
  *    drill / stop are forwarded to qs/supervisor as qs_sup_cmd_t (MsgSend bounded by TimerTimeout
  *    500 ms; absent or timed out -> E_BUSY "no supervisor"); a replay first sends QS_PC_RESET 0 to
@@ -39,11 +43,12 @@
  *    Z decimation and the station's STA/LTA ratio with the active settings, one `wave` line per
  *    100 ms packet. It never writes to a station or blocks the detector (station_rm gives every
  *    reader its own cursor).
- * Privileges: the socket is bound, the name attached and every file needed at start read as root;
- * then statusd keeps only PROCMGR_AID_CONNECTION (name_open of root-owned channels) for the
- * non-root domain and setuid(service uid) (default 1002; -u 0 keeps root, logged as a warning).
- * The service uid must be the -u of the detector and the asset controllers (they accept pulses
- * only from root or that uid) and must be able to write settings.conf's directory.
+ * Privileges: the socket is bound, the name attached, the threads created and every file needed at
+ * start read as root; then the non-root domain keeps only PROCMGR_AID_CONNECTION (name_open of
+ * root-owned channels; all else denied, both domains locked) and statusd does setuid(service uid)
+ * (default 1002; -u 0 keeps root, logged as a warning). The service uid must be the -u of the
+ * detector and the asset controllers (they accept pulses only from root or that uid) and owns
+ * QS_RUN_DIR (/data/quakestop/run, settings.conf).
  * Exit: 0 on SIGINT/SIGTERM, 1 on a setup error. */
 #include <dirent.h>
 #include <errno.h>
@@ -77,17 +82,22 @@
 #include "state.h"
 
 #define MAX_CLIENTS     4
-#define OUT_RING        (256 * 1024)
-#define AUTH_DEADLINE_NS (5ull * QS_NS_PER_S)
+/* per-client output ring: the whole connect burst (hello, settings, 32 ring events, processes;
+ * QS_SD_CONNECT_MAX ~430 KB worst case) plus room for live lines arriving meanwhile */
+#define OUT_RING        (512 * 1024)
+_Static_assert(OUT_RING >= QS_SD_CONNECT_MAX + 64 * 1024, "OUT_RING must hold the connect burst");
+#define AUTH_DEADLINE_NS (2ull * QS_NS_PER_S)
 #define SUP_TIMEOUT_NS  500000000ull
 #define TICK_NS         100000000ull
 #define WAVE_PRIO       20
 #define SVC_UID_DEFAULT 1002
+#define WRITER_UID_DEFAULT 1001
 #define JOBQ            8
 
 static int g_verbose, g_prio = 30;
 static long g_svc_uid = SVC_UID_DEFAULT;
-static const char *g_conf = "/data/quakestop/settings.conf";
+static long g_writer_uid = WRITER_UID_DEFAULT;   /* -r: the replayer's uid (QS_ST_REPLAY sender) */
+static const char *g_conf = QS_SETTINGS_CONF_DEFAULT;
 static const char *g_corpus = "/data/quakestop/corpus";
 static char g_token[QS_TOKEN_MAX + 1];
 static volatile sig_atomic_t g_stop;
@@ -97,6 +107,7 @@ static pthread_mutex_t g_core, g_net, g_parse;
 static qs_det_conf_t g_conf_base;          /* settings.conf at start: mode / stations / assets kept on rewrite */
 static int g_wake[2] = { -1, -1 };
 static atomic_int g_wave_rescan;
+static atomic_int g_ready;                 /* set after the uid drop: the worker runs nothing before */
 
 static void logf_(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 static void logf_(const char *fmt, ...)
@@ -158,6 +169,7 @@ typedef struct {
     int      used, fd, authed, dead, close_after;
     uint32_t gen;
     uint64_t deadline;
+    uint64_t since;                   /* accept time (monotonic): eviction order */
     qs_sess_t sess;
     qs_lineacc_t acc;
     size_t   head, len;               /* output ring */
@@ -315,7 +327,7 @@ static int write_conf(const qs_det_settings_t *s, uint32_t rev, char *why, size_
     int n = qs_settings_conf_format(&c, rev, text, sizeof text);
     if (n < 0) { snprintf(why, wcap, "settings.conf too large"); return -1; }
     snprintf(tmp, sizeof tmp, "%s.tmp", g_conf);
-    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0640);   /* group root: the detector */
     if (fd == -1) { snprintf(why, wcap, "cannot write settings.conf (%s)", strerror(errno)); return -1; }
     ssize_t w = write(fd, text, (size_t)n);
     int bad = w != n || fsync(fd) == -1;
@@ -392,6 +404,7 @@ static void *worker_thread(void *arg)
 {
     (void)arg;
     for (int i = 0; i < QS_SD_MAX_AS; i++) g_asset_coid[i] = -1;
+    while (!atomic_load(&g_ready)) { struct timespec ts = { 0, 10000000L }; nanosleep(&ts, NULL); }
     for (;;) {
         pthread_mutex_lock(&g_jm);
         while (g_jlen == 0) pthread_cond_wait(&g_jc, &g_jm);
@@ -429,19 +442,26 @@ static void *worker_thread(void *arg)
 /* ================================================================== network thread */
 static int g_lfd = -1;
 
+/* under g_net: frees the slot (a pending partial line, maybe a token, is wiped). 1 if it was in use */
+static int slot_free_locked(client_t *c)
+{
+    if (!c->used) return 0;
+    close(c->fd);
+    c->used = 0;
+    c->authed = 0;
+    c->gen++;
+    c->len = c->head = 0;
+    qs_wipe(c->acc.buf, c->acc.len);
+    c->acc.len = 0;
+    return 1;
+}
+
 static void client_close(int i, const char *why)
 {
     pthread_mutex_lock(&g_net);
-    client_t *c = &g_cl[i];
-    if (c->used) {
-        if (g_verbose || (why && strcmp(why, "eof"))) logf_("statusd: client %d closed (%s)", i, why ? why : "");
-        close(c->fd);
-        c->used = 0;
-        c->authed = 0;
-        c->gen++;
-        c->len = c->head = 0;
-    }
+    int was = slot_free_locked(&g_cl[i]);
     pthread_mutex_unlock(&g_net);
+    if (was && (g_verbose || (why && strcmp(why, "eof")))) logf_("statusd: client %d closed (%s)", i, why ? why : "");
 }
 
 typedef struct { int idx; } linectx_t;
@@ -468,6 +488,7 @@ static int on_client_line(void *ctx, const char *line, size_t len)
         pthread_mutex_lock(&g_net);
         c->authed = 1;
         pthread_mutex_unlock(&g_net);
+        qs_lineacc_set_max(&c->acc, QS_LINE_MAX);          /* 16 KB lines from here on */
         pthread_mutex_unlock(&g_core);
         logf_("statusd: client %d authenticated", idx);
         return 0;
@@ -501,20 +522,33 @@ static void accept_clients(void)
         fcntl(fd, F_SETFL, fl | O_NONBLOCK);
         int one = 1;
         setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
-        int slot = -1;
+        /* admission (cmd.c qs_admit): a free slot, else evict the oldest unauthenticated client,
+         * else (4 authenticated) refuse. Unauthenticated peers can never lock the bridge out. */
+        int evict = 0, evicted = 0;
+        uint64_t mono = qs_now_ns();
+        qs_slot_t slots[MAX_CLIENTS];
         pthread_mutex_lock(&g_net);
-        for (int i = 0; i < MAX_CLIENTS && slot < 0; i++) if (!g_cl[i].used) slot = i;
+        for (int i = 0; i < MAX_CLIENTS; i++) {
+            slots[i].used = g_cl[i].used;
+            slots[i].authed = g_cl[i].authed;
+            slots[i].since_ns = g_cl[i].since;
+        }
+        int slot = qs_admit(slots, MAX_CLIENTS, &evict);
         if (slot >= 0) {
             client_t *c = &g_cl[slot];
+            if (evict) evicted = slot_free_locked(c);
             c->used = 1;
             c->fd = fd;
             c->authed = c->dead = c->close_after = 0;
             c->head = c->len = 0;
-            c->deadline = qs_now_ns() + AUTH_DEADLINE_NS;
+            c->since = mono;
+            c->deadline = mono + AUTH_DEADLINE_NS;
             qs_sess_init(&c->sess);
             qs_lineacc_init(&c->acc);
+            qs_lineacc_set_max(&c->acc, QS_PREAUTH_LINE_MAX);   /* 300 bytes until authenticated */
         }
         pthread_mutex_unlock(&g_net);
+        if (evicted) logf_("statusd: client %d evicted (not authenticated) for a new connection", slot);
         char ip[INET_ADDRSTRLEN] = "?";
         inet_ntop(AF_INET, &sa.sin_addr, ip, sizeof ip);
         if (slot < 0) {                                   /* 5th client: E_BUSY, closed */
@@ -524,7 +558,7 @@ static void accept_clients(void)
             pthread_mutex_unlock(&g_core);
             if (n > 0) (void)!send(fd, b, (size_t)n, MSG_NOSIGNAL);
             close(fd);
-            logf_("statusd: refused client from %s (4 clients connected)", ip);
+            logf_("statusd: refused client from %s (4 authenticated clients connected)", ip);
             continue;
         }
         logf_("statusd: client %d connected from %s", slot, ip);
@@ -556,6 +590,7 @@ static void *net_thread(void *arg)
     while (!g_stop) {
         struct pollfd pf[2 + MAX_CLIENTS];
         int map[2 + MAX_CLIENTS], np = 0;
+        uint32_t gens[2 + MAX_CLIENTS] = { 0 };
         pf[np].fd = g_lfd; pf[np].events = POLLIN; map[np++] = -1;
         pf[np].fd = g_wake[0]; pf[np].events = POLLIN; map[np++] = -2;
         pthread_mutex_lock(&g_net);
@@ -563,6 +598,7 @@ static void *net_thread(void *arg)
             if (!g_cl[i].used) continue;
             pf[np].fd = g_cl[i].fd;
             pf[np].events = (short)((g_cl[i].close_after ? 0 : POLLIN) | (g_cl[i].len ? POLLOUT : 0));
+            gens[np] = g_cl[i].gen;
             map[np++] = i;
         }
         pthread_mutex_unlock(&g_net);
@@ -579,17 +615,20 @@ static void *net_thread(void *arg)
             if (map[k] == -2) { if (re & POLLIN) while (read(g_wake[0], rb, sizeof rb) > 0) {} continue; }
             int i = map[k];
             client_t *c = &g_cl[i];
+            if (!c->used || c->gen != gens[k]) continue;          /* evicted by accept_clients() above */
             if (re & POLLIN) {
                 for (int rounds = 0; rounds < 8 && c->used && !c->close_after; rounds++) {
                     ssize_t r = recv(c->fd, rb, sizeof rb, 0);
                     if (r == 0) { client_close(i, "eof"); break; }
                     if (r < 0) { if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) client_close(i, "recv error"); break; }
                     linectx_t lc = { i };
+                    int pre = !c->authed;
                     int f = qs_lineacc_feed(&c->acc, rb, (size_t)r, on_client_line, &lc);
+                    qs_wipe(rb, (size_t)r);                       /* may hold a presented token */
                     if (f == QS_E_SIZE) {
                         reply_client(i, c->gen, QS_E_SIZE, NULL, NULL);
                         c->close_after = 1;
-                        logf_("statusd: client %d sent a line over 16 KB: closing", i);
+                        logf_("statusd: client %d sent a line over %s: closing", i, pre ? "300 bytes before auth" : "16 KB");
                     }
                     if (f) break;
                 }
@@ -718,13 +757,63 @@ static void *wave_thread(void *arg)
 /* ================================================================== channel (main thread) */
 static void on_signal(int s) { (void)s; g_stop = 1; }
 
+/* Senders on qs/statusd. Status messages: euid 0 (supervisor, detector, assets, station_rm), the
+ * service uid, or the replayer's writer uid (-r). QS_ST_CMD (qsctl): euid 0 or the service uid only.
+ * Checked once per connection (ConnectClientInfo, cached by scoid, also at _IO_CONNECT; a raw
+ * ConnectAttach that skips _IO_CONNECT is checked at its first message); refused senders get
+ * EPERM and are logged once per pid. */
+#define SND_CACHE 64
+static struct { int used, scoid; uid_t euid; pid_t pid; } g_snd[SND_CACHE];
+static pid_t g_refused[16];
+static int g_refused_n;
+
+static int sender_info(int scoid, uid_t *euid, pid_t *pid)
+{
+    for (int i = 0; i < SND_CACHE; i++)
+        if (g_snd[i].used && g_snd[i].scoid == scoid) { *euid = g_snd[i].euid; *pid = g_snd[i].pid; return 0; }
+    struct _client_info ci;
+    if (ConnectClientInfo(scoid, &ci, 0) == -1) return -1;
+    *euid = ci.cred.euid;
+    *pid = ci.pid;
+    for (int i = 0; i < SND_CACHE; i++)
+        if (!g_snd[i].used) { g_snd[i].used = 1; g_snd[i].scoid = scoid; g_snd[i].euid = ci.cred.euid; g_snd[i].pid = ci.pid; break; }
+    return 0;
+}
+
+static void sender_forget(int scoid)
+{
+    for (int i = 0; i < SND_CACHE; i++) if (g_snd[i].used && g_snd[i].scoid == scoid) g_snd[i].used = 0;
+}
+
+static int uid_is_svc(uid_t u) { return u == 0 || (g_svc_uid >= 0 && u == (uid_t)g_svc_uid); }
+static int uid_may_send(uid_t u) { return uid_is_svc(u) || (g_writer_uid >= 0 && u == (uid_t)g_writer_uid); }
+
+static void log_refused(pid_t pid, uid_t euid, const char *what)
+{
+    for (int i = 0; i < g_refused_n; i++) if (g_refused[i] == pid) return;
+    g_refused[g_refused_n++ % 16] = pid;
+    if (g_refused_n > 16) g_refused_n = 16;
+    logf_("statusd: refused %s from pid %d euid %d (allowed: 0, %ld, writer %ld)", what, (int)pid, (int)euid,
+          g_svc_uid, g_writer_uid);
+}
+
+/* 1 if the connection may send status; on 0 the caller replies EPERM */
+static int status_sender_ok(int scoid)
+{
+    uid_t euid = (uid_t)-1;
+    pid_t pid = -1;
+    if (sender_info(scoid, &euid, &pid) != 0) return 0;
+    if (uid_may_send(euid)) return 1;
+    log_refused(pid, euid, "status sender");
+    return 0;
+}
+
 static int sender_ok(int scoid, uid_t *euid)
 {
-    struct _client_info ci;
+    pid_t pid;
     *euid = (uid_t)-1;
-    if (ConnectClientInfo(scoid, &ci, 0) == -1) return 0;
-    *euid = ci.cred.euid;
-    return ci.cred.euid == 0 || (g_svc_uid >= 0 && ci.cred.euid == (uid_t)g_svc_uid);
+    if (sender_info(scoid, euid, &pid) != 0) return 0;
+    return uid_is_svc(*euid);
 }
 
 static void local_cmd(rcvid_t rcvid, const struct _msg_info *info, const qs_st_cmd_t *m, size_t len)
@@ -789,7 +878,7 @@ static void replay_start(const qs_replay_status_t *rs, uint64_t now)
 
 static void usage(void)
 {
-    fprintf(stderr, "usage: statusd [-p 30] [-u service_uid] [-P 5544] [-b 0.0.0.0] [-e qs.env] [-l line.conf]\n"
+    fprintf(stderr, "usage: statusd [-p 30] [-u service_uid] [-r writer_uid|-1] [-P 5544] [-b 0.0.0.0] [-e qs.env] [-l line.conf]\n"
                     "               [-c settings.conf] [-C corpus_dir] [-v]\n");
     exit(1);
 }
@@ -807,10 +896,11 @@ int main(int argc, char **argv)
 {
     const char *envp = "/data/quakestop/qs.env", *linep = "/data/quakestop/line.conf", *bind_addr = "0.0.0.0";
     int port = 5544, opt;
-    while ((opt = getopt(argc, argv, "p:u:P:b:e:l:c:C:v")) != -1) {
+    while ((opt = getopt(argc, argv, "p:u:r:P:b:e:l:c:C:v")) != -1) {
         switch (opt) {
         case 'p': g_prio = (int)num_arg(optarg, 1, 254); break;
         case 'u': g_svc_uid = num_arg(optarg, 0, 65535); break;
+        case 'r': g_writer_uid = num_arg(optarg, -1, 65535); break;
         case 'P': port = (int)num_arg(optarg, 1, 65535); break;
         case 'b': bind_addr = optarg; break;
         case 'e': envp = optarg; break;
@@ -907,16 +997,9 @@ int main(int argc, char **argv)
     timer_t timer;
     if (timer_create(CLOCK_MONOTONIC, &ev, &timer) == -1) { perror("statusd: timer_create"); return 1; }
 
-    /* ---- drop root: keep only CONNECTION for the non-root domain */
-    if (g_svc_uid > 0) {
-        if (procmgr_ability(0, PROCMGR_ADN_NONROOT | PROCMGR_AOP_ALLOW | PROCMGR_AID_CONNECTION, PROCMGR_AID_EOL) != EOK)
-            fprintf(stderr, "statusd: procmgr_ability(CONNECTION) failed: pulses to root channels will fail\n");
-        if (setuid((uid_t)g_svc_uid) == -1) { perror("statusd: setuid"); return 1; }
-        if (procmgr_ability(0, PROCMGR_ADN_ROOT | PROCMGR_AOP_DENY | PROCMGR_AOP_LOCK | PROCMGR_AID_EOL) != EOK)
-            fprintf(stderr, "statusd: could not lock root abilities (continuing)\n");
-    } else logf_("statusd: WARNING running as root (-u 0)");
-
-    /* ---- threads; only the main thread takes SIGINT/SIGTERM */
+    /* ---- threads (explicit SCHED_FIFO) while still root: a non-root process may be refused
+     * real-time scheduling. Only the main thread takes SIGINT/SIGTERM. The worker waits for g_ready
+     * so no command runs before the uid drop. */
     sigset_t blk;
     sigemptyset(&blk);
     sigaddset(&blk, SIGINT);
@@ -925,15 +1008,29 @@ int main(int argc, char **argv)
     if (start_thread(worker_thread, NULL, g_prio) || start_thread(net_thread, NULL, g_prio) ||
         start_thread(wave_thread, NULL, WAVE_PRIO)) { perror("statusd: threads"); return 1; }
     pthread_sigmask(SIG_UNBLOCK, &blk, NULL);
+
+    /* ---- drop root. Abilities kept for the non-root domain: PROCMGR_AID_CONNECTION only
+     * (name_open of the root-owned qs/supervisor, qs/detector, qs/asset/<id>); every other
+     * non-root ability is denied and both domains are locked. Socket, channel, name, timer,
+     * mlockall and the files (qs.env, line.conf) were all acquired above as root. */
+    if (g_svc_uid > 0) {
+        if (procmgr_ability(0, PROCMGR_ADN_NONROOT | PROCMGR_AOP_ALLOW | PROCMGR_AOP_LOCK | PROCMGR_AID_CONNECTION,
+                            PROCMGR_ADN_NONROOT | PROCMGR_AOP_DENY | PROCMGR_AOP_LOCK | PROCMGR_AID_EOL) != EOK)
+            fprintf(stderr, "statusd: procmgr_ability(non-root: CONNECTION only) failed: pulses to root channels may fail\n");
+        if (setuid((uid_t)g_svc_uid) == -1) { perror("statusd: setuid"); return 1; }
+        if (procmgr_ability(0, PROCMGR_ADN_ROOT | PROCMGR_AOP_DENY | PROCMGR_AOP_LOCK | PROCMGR_AID_EOL) != EOK)
+            fprintf(stderr, "statusd: could not lock root abilities (continuing)\n");
+    } else logf_("statusd: WARNING running as root (-u 0)");
+    atomic_store(&g_ready, 1);
     struct itimerspec its = { { 0, (long)TICK_NS }, { 0, (long)TICK_NS } };
     if (timer_settime(timer, 0, &its, NULL) == -1) { perror("statusd: timer_settime"); return 1; }
     struct sched_param got;
     int pol = 0;
     pthread_getschedparam(pthread_self(), &pol, &got);
     logf_("statusd: start boot_id=%s port=%d bind=%s clients_max=%d line=%s assets=%d stations=%d settings_rev=%u"
-          " prio=%d sched=%s uid=%d svc_uid=%ld chan=fixed_priority",
+          " prio=%d sched=%s uid=%d svc_uid=%ld writer_uid=%ld chan=fixed_priority",
           boot, port, bind_addr, MAX_CLIENTS, linep, line.n_as, nst, (unsigned)rev, got.sched_priority,
-          pol == SCHED_FIFO ? "FIFO" : "other", (int)getuid(), g_svc_uid);
+          pol == SCHED_FIFO ? "FIFO" : "other", (int)getuid(), g_svc_uid, g_writer_uid);
 
     union { struct _pulse pulse; uint16_t type; char buf[QS_ST_MSG_MAX]; } msg;
     while (!g_stop) {
@@ -952,10 +1049,14 @@ int main(int argc, char **argv)
                 g_sd.want_conf_write = 0;
                 pthread_mutex_unlock(&g_core);
                 if (rewrite) { job_t j; memset(&j, 0, sizeof j); j.local = 2; job_push(&j); }
-            } else if (msg.pulse.code == _PULSE_CODE_DISCONNECT) ConnectDetach(msg.pulse.scoid);
+            } else if (msg.pulse.code == _PULSE_CODE_DISCONNECT) {
+                sender_forget(msg.pulse.scoid);
+                ConnectDetach(msg.pulse.scoid);
+            }
             continue;
         }
         size_t len = info.msglen < (ssize_t)sizeof msg ? (size_t)info.msglen : sizeof msg;
+        if (!status_sender_ok(info.scoid)) { MsgError(rcvid, EPERM); continue; }
         if (msg.type == _IO_CONNECT) { MsgReply(rcvid, EOK, NULL, 0); continue; }
         if (info.srcmsglen > (ssize_t)sizeof msg) { MsgError(rcvid, EMSGSIZE); continue; }
         if (msg.type == QS_ST_CMD) { local_cmd(rcvid, &info, (const qs_st_cmd_t *)msg.buf, len); continue; }

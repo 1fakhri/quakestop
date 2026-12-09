@@ -9,6 +9,15 @@
 #include "cmd.h"
 #include "json.h"
 
+#define TOKEN "0123456789abcdef0123456789abcdef-token"
+
+static int contains(const char *hay, size_t n, const char *needle)
+{
+    size_t m = strlen(needle);
+    for (size_t i = 0; i + m <= n; i++) if (!memcmp(hay + i, needle, m)) return 1;
+    return 0;
+}
+
 static const char *TOK = "0123456789abcdef0123456789abcdef-token";   /* 38 chars, test only */
 
 /* run one line through a fresh session that is already authenticated */
@@ -83,6 +92,81 @@ static void line_assembler(void)
     qs_lineacc_init(&a);
     CHECK(qs_lineacc_feed(&a, buf, QS_LINE_MAX, count_line, &n) == 0);
     CHECK(qs_lineacc_feed(&a, "z", 1, count_line, &n) == QS_E_SIZE);
+}
+
+
+/* ------------------------------------------------------------------ pre-auth limits, wiping */
+static int keep_line(void *ctx, const char *l, size_t n)
+{
+    char **dst = ctx;
+    *dst = (char *)l;
+    (void)n;
+    return 0;
+}
+
+static void preauth_line_cap_and_wipe(void)
+{
+    static qs_lineacc_t a;
+    qs_lineacc_init(&a);
+    CHECK(a.max == QS_LINE_MAX);
+    qs_lineacc_set_max(&a, QS_PREAUTH_LINE_MAX);
+    static char buf[QS_PREAUTH_LINE_MAX + 2];
+    memset(buf, 'a', sizeof buf);
+    int n = 0;
+    CHECK(qs_lineacc_feed(&a, buf, QS_PREAUTH_LINE_MAX, count_line, &n) == 0);      /* 300 bytes: fine */
+    CHECK(qs_lineacc_feed(&a, buf, 1, count_line, &n) == QS_E_SIZE);                /* 301st: E_SIZE */
+    qs_lineacc_init(&a);
+    qs_lineacc_set_max(&a, QS_PREAUTH_LINE_MAX);
+    buf[QS_PREAUTH_LINE_MAX] = '\n';
+    CHECK(qs_lineacc_feed(&a, buf, QS_PREAUTH_LINE_MAX + 1, count_line, &n) == 0 && n == 1);
+    /* the largest valid auth line fits the pre-auth cap */
+    CHECK(QS_TOKEN_MAX + strlen("{\"auth\":\"\"}") <= QS_PREAUTH_LINE_MAX);
+    /* the session enforces it too (a caller that forgot the assembler cap) */
+    qs_sess_t s;
+    qs_sess_out_t o;
+    qs_sess_init(&s);
+    char big[QS_PREAUTH_LINE_MAX + 40];
+    snprintf(big, sizeof big, "{\"auth\":\"%0*d\"}", QS_PREAUTH_LINE_MAX, 0);
+    qs_sess_line(&s, big, strlen(big), TOKEN, &o);
+    CHECK(o.err == QS_E_SIZE && o.close && s.st == QS_SS_CLOSED);
+    /* after auth, 16 KB lines are fine again */
+    qs_sess_init(&s);
+    char auth[128];
+    snprintf(auth, sizeof auth, "{\"auth\":\"%s\"}", TOKEN);
+    qs_sess_line(&s, auth, strlen(auth), TOKEN, &o);
+    CHECK(o.reply_ok);
+    qs_sess_line(&s, big, strlen(big), TOKEN, &o);
+    CHECK(o.err == QS_E_CMD && !o.close);
+    /* consumed lines are wiped from the assembler's buffer (the presented token does not linger) */
+    qs_lineacc_init(&a);
+    char *seen = NULL;
+    CHECK(qs_lineacc_feed(&a, auth, strlen(auth), keep_line, &seen) == 0 && seen == NULL);
+    CHECK(qs_lineacc_feed(&a, "\n", 1, keep_line, &seen) == 0 && seen == a.buf);
+    CHECK(!contains(a.buf, sizeof a.buf, TOKEN));
+}
+
+/* ------------------------------------------------------------------ admission */
+static void admission_policy(void)
+{
+    qs_slot_t sl[4];
+    int ev;
+    memset(sl, 0, sizeof sl);
+    CHECK(qs_admit(sl, 4, &ev) == 0 && ev == 0);                         /* free slot */
+    for (int i = 0; i < 4; i++) { sl[i].used = 1; sl[i].authed = 1; sl[i].since_ns = 100 + i; }
+    sl[2].used = 0;
+    CHECK(qs_admit(sl, 4, &ev) == 2 && ev == 0);
+    sl[2].used = 1;
+    CHECK(qs_admit(sl, 4, &ev) == -1 && ev == 0);                        /* 4 authenticated: refuse */
+    sl[3].authed = 0;
+    CHECK(qs_admit(sl, 4, &ev) == 3 && ev == 1);                         /* evict the unauthenticated one */
+    sl[1].authed = 0; sl[1].since_ns = 500;                              /* two pending: the oldest goes */
+    CHECK(qs_admit(sl, 4, &ev) == 3 && ev == 1);
+    sl[3].since_ns = 900;
+    CHECK(qs_admit(sl, 4, &ev) == 1 && ev == 1);
+    for (int i = 0; i < 4; i++) sl[i].authed = 0;                        /* 4 squatters: still admitted */
+    sl[0].since_ns = 50;
+    CHECK(qs_admit(sl, 4, &ev) == 0 && ev == 1);
+    CHECK(qs_admit(sl, 0, &ev) == -1);
 }
 
 /* ------------------------------------------------------------------ auth */
@@ -217,6 +301,10 @@ static void allow_list(void)
     CHECK(authed("{\"cmd\":\"nope\",\"req\":\"r1\"}", &o) == QS_E_CMD && o.cmd.has_req && !strcmp(o.cmd.req, "r1"));
     CHECK(cmd_err("{\"cmd\":\"stop\",\"req\":5}") == QS_E_ARG);
     CHECK(cmd_err("{\"cmd\":\"stop\",\"req\":\"a b\"}") == QS_E_ARG);
+    /* req is ^[a-z0-9_-]{1,64}$ (the bridge sends "b<n>") */
+    CHECK(qs_req_valid("b1") && qs_req_valid("b-9_x") && qs_req_valid("0123456789012345678901234567890123456789012345678901234567890123"));
+    CHECK(!qs_req_valid("B1") && !qs_req_valid("a.b") && !qs_req_valid("a:b") && !qs_req_valid("") &&
+          !qs_req_valid("01234567890123456789012345678901234567890123456789012345678901234"));
 }
 
 static void validate_is_the_bridges(void)
@@ -491,11 +579,41 @@ static void json_writer_escaping(void)
     CHECK(qs_jw_finish(&w, 0) == -1);
 }
 
-int main(void)
+/* target/conf/settings.conf (deploy seeds /data/quakestop/run/settings.conf from it) is exactly
+ * what statusd writes for the detector's defaults at rev 0 */
+static const char *g_seed_path;
+static void seed_settings_conf_is_the_defaults(void)
 {
+    if (!g_seed_path) { printf("  (no seed path given: skipped)\n"); return; }
+    qs_det_conf_t c;
+    memset(&c, 0, sizeof c);
+    qs_det_settings_default(&c.s);
+    char want[2048], got[2048] = "";
+    int n = qs_settings_conf_format(&c, 0, want, sizeof want);
+    CHECK(n > 0);
+    FILE *f = fopen(g_seed_path, "rb");
+    CHECK(f != NULL);
+    if (!f) return;
+    size_t k = fread(got, 1, sizeof got - 1, f);
+    fclose(f);
+    got[k] = 0;
+    CHECK(!strcmp(got, want));
+    if (strcmp(got, want)) printf("  want:\n%s\n  got:\n%s\n", want, got);
+    qs_det_conf_t back;
+    memset(&back, 0, sizeof back);
+    qs_det_settings_default(&back.s);
+    char err[128];
+    CHECK(qs_det_conf_parse(got, &back, err, sizeof err) == 0 && back.n_stations == 0 && back.n_assets == 0);
+}
+
+int main(int argc, char **argv)
+{
+    if (argc > 1) g_seed_path = argv[1];
     TH_RUN(brief_cases);
     TH_RUN(line_assembler);
     TH_RUN(auth_first_ordering_and_wrong_token);
+    TH_RUN(preauth_line_cap_and_wipe);
+    TH_RUN(admission_policy);
     TH_RUN(token_compare_constant_time);
     TH_RUN(token_rules);
     TH_RUN(allow_list);
@@ -506,5 +624,6 @@ int main(void)
     TH_RUN(settings_conf_round_trip);
     TH_RUN(json_parser_limits);
     TH_RUN(json_writer_escaping);
+    TH_RUN(seed_settings_conf_is_the_defaults);
     TH_DONE();
 }

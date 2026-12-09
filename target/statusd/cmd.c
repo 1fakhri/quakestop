@@ -54,8 +54,7 @@ int qs_req_valid(const char *s)
     size_t n = strlen(s);
     if (n < 1 || n > QS_REQ_MAX) return 0;
     for (; *s; s++)
-        if (!((*s >= 'a' && *s <= 'z') || (*s >= 'A' && *s <= 'Z') || (*s >= '0' && *s <= '9') || *s == '_' ||
-              *s == '-' || *s == '.' || *s == ':')) return 0;
+        if (!((*s >= 'a' && *s <= 'z') || (*s >= '0' && *s <= '9') || *s == '_' || *s == '-')) return 0;
     return 1;
 }
 
@@ -334,6 +333,12 @@ int qs_token_from_env(const char *text, char *out, size_t cap, const char **why)
 }
 
 /* ------------------------------------------------------------------ session */
+void qs_wipe(void *p, size_t n)
+{
+    volatile unsigned char *v = p;
+    while (n--) *v++ = 0;
+}
+
 void qs_sess_init(qs_sess_t *s) { s->st = QS_SS_AUTH; }
 
 void qs_sess_line(qs_sess_t *s, const char *line, size_t len, const char *token, qs_sess_out_t *out)
@@ -345,12 +350,15 @@ void qs_sess_line(qs_sess_t *s, const char *line, size_t len, const char *token,
     if (s->st == QS_SS_AUTH) {
         static qs_json_t j;
         int ok = 0;
+        if (len > QS_PREAUTH_LINE_MAX) { out->err = QS_E_SIZE; out->close = 1; s->st = QS_SS_CLOSED; return; }
         if (qs_json_parse(&j, line, len) == QS_JE_OK && j.tok[0].type == QS_JT_OBJ && j.tok[0].size == 1) {
             int v = qs_json_get(&j, 0, "auth");
             char pv[QS_TOKEN_MAX + 2];
             int pn = v > 0 ? qs_json_str(&j, v, pv, sizeof pv) : -1;   /* -1: not a string, or too long */
             if (pn >= 0) ok = qs_ct_equal(pv, (size_t)pn, token, strlen(token));
+            qs_wipe(pv, sizeof pv);                                     /* the presented token */
         }
+        qs_wipe(&j, sizeof j);                                          /* offsets into it, and src */
         if (ok) { s->st = QS_SS_OPEN; out->reply_ok = 1; }
         else { s->st = QS_SS_CLOSED; out->err = QS_E_AUTH; out->close = 1; }
         return;
@@ -361,7 +369,9 @@ void qs_sess_line(qs_sess_t *s, const char *line, size_t len, const char *token,
 }
 
 /* ------------------------------------------------------------------ line assembly */
-void qs_lineacc_init(qs_lineacc_t *a) { a->len = 0; }
+void qs_lineacc_init(qs_lineacc_t *a) { a->len = 0; a->max = QS_LINE_MAX; }
+
+void qs_lineacc_set_max(qs_lineacc_t *a, size_t max) { a->max = max > QS_LINE_MAX ? QS_LINE_MAX : max; }
 
 int qs_lineacc_feed(qs_lineacc_t *a, const char *data, size_t n, qs_line_fn fn, void *ctx)
 {
@@ -369,7 +379,7 @@ int qs_lineacc_feed(qs_lineacc_t *a, const char *data, size_t n, qs_line_fn fn, 
     while (i < n) {
         const char *nl = memchr(data + i, '\n', n - i);
         size_t take = nl ? (size_t)(nl - (data + i)) : n - i;
-        if (a->len + take > QS_LINE_MAX) { a->len = 0; return QS_E_SIZE; }   /* cap while reading */
+        if (a->len + take > a->max) { qs_wipe(a->buf, a->len); a->len = 0; return QS_E_SIZE; }   /* cap while reading */
         memcpy(a->buf + a->len, data + i, take);
         a->len += take;
         i += take;
@@ -379,7 +389,21 @@ int qs_lineacc_feed(qs_lineacc_t *a, const char *data, size_t n, qs_line_fn fn, 
         a->len = 0;
         a->buf[l] = 0;
         if (l == 0 || (l == 1 && a->buf[0] == '\r')) continue;
-        if (fn(ctx, a->buf, l)) return 1;
+        int stop = fn(ctx, a->buf, l);
+        qs_wipe(a->buf, l + 1);
+        if (stop) return 1;
     }
     return 0;
+}
+
+/* ------------------------------------------------------------------ admission */
+int qs_admit(const qs_slot_t *slots, int n, int *evict)
+{
+    *evict = 0;
+    for (int i = 0; i < n; i++) if (!slots[i].used) return i;
+    int best = -1;
+    for (int i = 0; i < n; i++)
+        if (!slots[i].authed && (best < 0 || slots[i].since_ns < slots[best].since_ns)) best = i;
+    if (best >= 0) *evict = 1;
+    return best;
 }

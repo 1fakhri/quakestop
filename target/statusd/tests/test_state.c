@@ -373,7 +373,7 @@ static void budget_math(void)
     CHECK(sd.level == 2 && sd.ev.open && !sd.ev.ended);
 
     /* a heartbeat-adopted level stays out of the budget; a level-1 then level-2 asset uses the
-     * level-2 decision; speed 2 halves the origin offset; no t_strong -> warning_s null */
+     * level-2 decision; speed 2 halves the origin offset; level 2 but no t_strong -> warning_s null */
     setup();
     qs_event_meta_t m = ridgecrest_meta();
     m.have_strong = 0;
@@ -419,6 +419,21 @@ static void budget_math(void)
     SEND(d1, tt + MS(500));
     k = cap_find("\"type\":\"budget\"", 0);
     CHECK(k > 0 && strstr(cap_line(k), "\"wave_s\":null,\"link_ms\":null,\"vote_s\":0.5,"));
+
+    /* warning_s is the warning before strong shaking for a stop: from the level-2 decision; absent
+     * while there is none (level 1 only) */
+    setup();
+    m = ridgecrest_meta();
+    rs = replay_msg(QS_REPLAY_START, W0);
+    qs_sd_on_replay(&sd, &rs, &m, W0);
+    SEND(t1, tt);
+    cap_reset();
+    SEND(d1, tt + MS(500));                      /* level 1 */
+    k = cap_find("\"type\":\"budget\"", 0);
+    CHECK(k >= 0 && !strstr(cap_line(k), "warning_s") && strstr(cap_line(k), "\"vote_s\":0.5,"));
+    SEND(d2, tt + MS(900));                      /* level 2: 14.5 s - 3.9 s */
+    k = cap_find("\"type\":\"budget\"", k + 1);
+    CHECK(k > 0 && strstr(cap_line(k), "\"vote_s\":0.5,") && strstr(cap_line(k), "\"warning_s\":10.6}"));
 }
 
 static void replay_without_event(void)
@@ -463,6 +478,15 @@ static void live_event_and_ring_wraps_at_32(void)
     int all_events = 1;
     for (int i = 2; i < 34; i++) if (!strstr(cap_line(i), "\"type\":\"event\"")) all_events = 0;
     CHECK(all_events);
+    /* the connect burst stays within the bound statusd sizes its output rings by: each event line's
+     * header (seq, t, id around the stored object) is within QS_SD_EVLINE_MAX - QS_SD_EV_MAX */
+    int hdr_ok = 1;
+    for (int i = 2; i < 34; i++) {
+        int r = (sd.ring_next - sd.ring_n + (i - 2) + QS_SD_RING) % QS_SD_RING;
+        if (strlen(cap_line(i)) - sd.ring_len[r] > QS_SD_EVLINE_MAX - QS_SD_EV_MAX) hdr_ok = 0;
+    }
+    CHECK(hdr_ok);
+    CHECK(cap_len <= QS_SD_CONNECT_MAX);
 }
 
 static void new_event_closes_the_open_one(void)

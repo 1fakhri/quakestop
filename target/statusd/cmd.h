@@ -7,7 +7,7 @@
  *   1. {"auth":"<QS_TOKEN>"} first. Anything else, or a wrong token -> E_AUTH and the connection
  *      is closed. The comparison is constant-time over the longer of the two strings.
  *   2. {"cmd":"<name>","args":[...],"req":"<id>"} (args may be omitted for []; req optional,
- *      [A-Za-z0-9_.:-]{1,64}, echoed). Allow-list, validated exactly (reject, never sanitise):
+ *      ^[a-z0-9_-]{1,64}$, echoed). Allow-list, validated exactly (reject, never sanitise):
  *        replay   [<id>]  ^[a-z0-9_-]{1,64}$
  *        drill    [<name>] cpu_hog | kill_forecaster | flatline_station | kill_asset | all
  *        settings [<object>] keys and per-key ranges below (console/bridge/validate.ts mirrors them)
@@ -67,7 +67,7 @@ typedef struct {
 
 int qs_id_valid(const char *s);          /* ^[a-z0-9_-]{1,64}$ */
 int qs_drill_valid(const char *s);
-int qs_req_valid(const char *s);         /* [A-Za-z0-9_.:-]{1,64} */
+int qs_req_valid(const char *s);         /* ^[a-z0-9_-]{1,64}$ (the bridge sends "b<n>") */
 
 /* Parse and validate one authenticated command line. Returns QS_E_OK with *out filled, or an
  * error code; out->req/has_req are filled whenever the line had a valid req (so the error reply
@@ -98,7 +98,13 @@ int qs_token_ok(const char *tok, const char **why);
 int qs_ct_equal(const char *a, size_t na, const char *b, size_t nb);
 extern size_t qs_ct_last_walk;
 
+/* Overwrites n bytes so the compiler cannot drop it (presented tokens, parser copies). */
+void qs_wipe(void *p, size_t n);
+
 /* ---- per-client session ---- */
+/* Before auth a line may be at most QS_PREAUTH_LINE_MAX bytes (the largest valid auth line is
+ * QS_TOKEN_MAX + 11): longer -> E_SIZE and the connection is closed. */
+#define QS_PREAUTH_LINE_MAX 300
 enum { QS_SS_AUTH = 0, QS_SS_OPEN, QS_SS_CLOSED };
 typedef struct { int st; } qs_sess_t;
 typedef struct {
@@ -116,10 +122,21 @@ void qs_sess_line(qs_sess_t *s, const char *line, size_t len, const char *token,
 typedef struct {
     char   buf[QS_LINE_MAX + 1];
     size_t len;
+    size_t max;          /* QS_LINE_MAX after init; QS_PREAUTH_LINE_MAX until the client authenticated */
 } qs_lineacc_t;
 typedef int (*qs_line_fn)(void *ctx, const char *line, size_t len);   /* nonzero: stop feeding */
 void qs_lineacc_init(qs_lineacc_t *a);
-/* Feeds bytes; calls fn per complete line. Returns QS_E_SIZE as soon as a line exceeds
- * QS_LINE_MAX bytes (the caller replies E_SIZE and closes), 1 if fn asked to stop, else 0. */
+void qs_lineacc_set_max(qs_lineacc_t *a, size_t max);   /* <= QS_LINE_MAX; applies from the next line on */
+/* Feeds bytes; calls fn per complete line. Returns QS_E_SIZE as soon as a line exceeds a->max
+ * bytes (the caller replies E_SIZE and closes), 1 if fn asked to stop, else 0. A consumed line is
+ * wiped from the buffer after fn returns (fn must copy what it keeps). */
 int  qs_lineacc_feed(qs_lineacc_t *a, const char *data, size_t n, qs_line_fn fn, void *ctx);
+
+/* ---- admission of a new TCP connection ---- */
+typedef struct { int used, authed; uint64_t since_ns; } qs_slot_t;
+/* The slot for a new connection: a free one (*evict = 0); else, when some clients have not
+ * authenticated yet, the slot of the one connected longest ago (*evict = 1: close it first), so
+ * unauthenticated peers can never lock the bridge out; else -1 (every slot authenticated: refuse
+ * the new connection with E_BUSY). */
+int qs_admit(const qs_slot_t *slots, int n, int *evict);
 #endif
