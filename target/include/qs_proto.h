@@ -25,7 +25,7 @@ typedef struct {
 #define QS_PC_DATA       6
 #define QS_PC_SETTINGS   7   /* statusd -> detector: re-read settings.conf; value = statusd's settings_rev */
 #define QS_PC_RESET      8   /* statusd / supervisor -> qs/asset/<id>: release a held safe state (operator
-                              * "reset line", or the start of the next replay). value ignored (send 0).
+                              * "reset line", or the start of the next replay).
                               * Clears the latched level and a latched fault. value 0 = normal,
                               * 1 = FORCE (operator only); other values are dropped.
                               * Normal: REFUSED (logged reset_refused, nothing changes) while a level
@@ -118,13 +118,15 @@ static inline const char *qs_asset_state_name(int kind, int state)
 #define QS_ST_DECISION  (QS_ST_BASE + 1)
 #define QS_ST_ASSET     (QS_ST_BASE + 2)
 #define QS_ST_HEALTH    (QS_ST_BASE + 3)
-#define QS_ST_PROCESS   (QS_ST_BASE + 4)
+#define QS_ST_PROCESS   (QS_ST_BASE + 4)   /* sent as qs_process_status_t (supervisor, Task 7) */
 #define QS_ST_BUDGET    (QS_ST_BASE + 5)
 #define QS_ST_REPLAY    (QS_ST_BASE + 6)   /* sent as qs_replay_status_t (below), not qs_status_t */
 #define QS_ST_TRIGGER   (QS_ST_BASE + 7)   /* sent as qs_trigger_status_t */
 #define QS_ST_DETNOTE   (QS_ST_BASE + 8)   /* sent as qs_det_note_t */
+#define QS_ST_CMD       (QS_ST_BASE + 9)   /* qsctl -> statusd: qs_st_cmd_t, replied qs_st_cmd_reply_t */
+#define QS_ST_DRILL     (QS_ST_BASE + 10)  /* supervisor -> statusd: qs_drill_status_t (Task 7) */
 #define QS_ST_MIN       QS_ST_DECISION
-#define QS_ST_MAX       QS_ST_DETNOTE
+#define QS_ST_MAX       QS_ST_DRILL
 /* QS_ST_DECISION is sent as qs_decision_status_t (below), not qs_status_t. Every message to
  * qs/statusd starts with the same header (uint16 type, uint16 source, uint32, uint64 t_ns);
  * receive into a buffer of QS_ST_MSG_MAX bytes and dispatch on type. */
@@ -158,7 +160,8 @@ typedef struct {
             int8_t   floor;       /* elevator floor index (nearest); -1 for other kinds */
         } asset;
         struct { uint16_t station; uint16_t flags; float lta; } health;
-        struct { uint32_t pid; int32_t state; uint32_t restarts; } process;
+        struct { uint32_t pid; int32_t state; uint32_t restarts; } process;   /* unused: QS_ST_PROCESS is sent
+                                                                             * as qs_process_status_t */
         struct { uint32_t budget_us, used_us, deadline_misses; } budget;
     } u;
 } qs_status_t;
@@ -261,8 +264,94 @@ typedef struct {
     char     text[68];
 } qs_det_note_t;
 
+/* ---- qsctl -> statusd (Task 6) ----
+ * A local operator command: text is one command line in the TCP protocol's form,
+ * {"cmd":"<name>","args":[...]} (no auth: statusd checks the sender with ConnectClientInfo, root
+ * or statusd's own service uid only), validated by the same code (statusd/cmd.c). Replied with
+ * qs_st_cmd_reply_t (MsgReply status EOK) once the command has run (forwarded commands wait for
+ * the supervisor, at most ~1 s). */
+#define QS_CMD_TEXT_MAX  (QS_ST_MSG_MAX - 16)
+typedef struct {
+    uint16_t type;                /* QS_ST_CMD */
+    uint16_t source;              /* 0 */
+    uint32_t len;                 /* bytes of text (excluding the NUL), < QS_CMD_TEXT_MAX */
+    uint64_t t_ns;
+    char     text[QS_CMD_TEXT_MAX];
+} qs_st_cmd_t;
+typedef struct {
+    int32_t ok;                   /* 1 ok, 0 error */
+    char    error[12];            /* "E_CMD" etc.; "" when ok */
+    char    detail[48];           /* e.g. "no supervisor", "event still active" */
+} qs_st_cmd_reply_t;
+
+/* ---- supervisor -> statusd (Task 7) ---- */
+/* QS_ST_PROCESS: one process of the supervisor's table changed (start, death, restart, backoff). */
+#define QS_PROC_RUNNING     0
+#define QS_PROC_DEAD        1
+#define QS_PROC_RESTARTING  2
+#define QS_PROC_BACKOFF     3
+#define QS_POL_FIFO         1     /* SCHED_FIFO */
+#define QS_POL_RR           2     /* SCHED_RR */
+#define QS_POL_OTHER        3
+typedef struct {
+    uint16_t type;                /* QS_ST_PROCESS */
+    uint16_t source;              /* process index in the supervisor's table */
+    uint32_t pid;
+    uint64_t t_ns;
+    uint32_t restarts;
+    int16_t  prio;
+    uint8_t  policy;              /* QS_POL_* */
+    uint8_t  state;               /* QS_PROC_* */
+    char     name[32];            /* [A-Za-z0-9_.-]{1,31}, NUL-terminated */
+} qs_process_status_t;
+/* QS_ST_DRILL: drill lifecycle (statusd `drill` line). */
+#define QS_DRILL_START   0
+#define QS_DRILL_END     1
+#define QS_DRILL_NONE    0        /* result while running */
+#define QS_DRILL_PASS    1
+#define QS_DRILL_FAIL    2
+typedef struct {
+    uint16_t type;                /* QS_ST_DRILL */
+    uint16_t source;              /* 0 */
+    uint16_t phase;               /* QS_DRILL_START | QS_DRILL_END */
+    uint16_t result;              /* QS_DRILL_NONE | PASS | FAIL */
+    uint64_t t_ns;
+    char     name[24];            /* drill name (statusd's allow-list) */
+    char     detail[64];          /* printable ASCII, NUL-terminated */
+} qs_drill_status_t;
+
+/* ---- statusd -> qs/supervisor (Task 7 implements the receiver) ----
+ * statusd forwards the operator's replay / drill / stop with MsgSend (TimerTimeout 500 ms, send +
+ * reply) and maps the reply: QS_SUP_OK -> ok, QS_SUP_BUSY -> E_BUSY, QS_SUP_BADARG -> E_ARG (no
+ * such corpus event / drill), QS_SUP_FAIL -> E_BUSY with the detail; no supervisor or a timeout ->
+ * E_BUSY "no supervisor". Before a replay statusd has already sent QS_PC_RESET (value 0) to every
+ * asset. The supervisor checks the sender (root or the service uid) like every other channel. */
+#define QS_SUP_CMD       0x280    /* message type (above _IO_MAX, distinct from QS_ST_*) */
+#define QS_SUP_REPLAY    1        /* arg = corpus event id ([a-z0-9_-]{1,64}) */
+#define QS_SUP_DRILL     2        /* arg = drill name */
+#define QS_SUP_STOP      3        /* stop the running replay / drill (arg "") */
+#define QS_SUP_OK        0
+#define QS_SUP_BUSY      1
+#define QS_SUP_BADARG    2
+#define QS_SUP_FAIL      3
+typedef struct {
+    uint16_t type;                /* QS_SUP_CMD */
+    uint16_t op;                  /* QS_SUP_REPLAY | DRILL | STOP */
+    uint32_t req;                 /* statusd's request counter (echoed) */
+    uint64_t t_ns;
+    char     arg[72];             /* NUL-terminated */
+} qs_sup_cmd_t;
+typedef struct {
+    int32_t  status;              /* QS_SUP_* */
+    uint32_t req;
+    char     detail[56];          /* printable ASCII, NUL-terminated ("" if none) */
+} qs_sup_reply_t;
+
 /* Every message to qs/statusd fits the receive buffer (QS_ST_MSG_MAX) and a qs_link queue slot
  * (QS_MSGQ_MAX, also 128 in common/qs_msgq.h); test_msgq checks the same at run time. */
+_Static_assert(sizeof(qs_st_cmd_t) <= QS_ST_MSG_MAX, "qs_st_cmd_t exceeds QS_ST_MSG_MAX");
+_Static_assert(sizeof(qs_process_status_t) <= QS_ST_MSG_MAX, "qs_process_status_t exceeds QS_ST_MSG_MAX");
+_Static_assert(sizeof(qs_drill_status_t) <= QS_ST_MSG_MAX, "qs_drill_status_t exceeds QS_ST_MSG_MAX");
 _Static_assert(sizeof(qs_status_t) <= QS_ST_MSG_MAX, "qs_status_t exceeds QS_ST_MSG_MAX");
 _Static_assert(sizeof(qs_replay_status_t) <= QS_ST_MSG_MAX, "qs_replay_status_t exceeds QS_ST_MSG_MAX");
 _Static_assert(sizeof(qs_decision_status_t) <= QS_ST_MSG_MAX, "qs_decision_status_t exceeds QS_ST_MSG_MAX");

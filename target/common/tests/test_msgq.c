@@ -57,7 +57,8 @@ static void status_messages_fit(void)
     /* statusd receives into QS_ST_MSG_MAX bytes */
     CHECK(sizeof(qs_status_t) <= QS_ST_MSG_MAX && sizeof(qs_replay_status_t) <= QS_ST_MSG_MAX &&
           sizeof(qs_decision_status_t) <= QS_ST_MSG_MAX && sizeof(qs_trigger_status_t) <= QS_ST_MSG_MAX &&
-          sizeof(qs_det_note_t) <= QS_ST_MSG_MAX);
+          sizeof(qs_det_note_t) <= QS_ST_MSG_MAX && sizeof(qs_st_cmd_t) <= QS_ST_MSG_MAX &&
+          sizeof(qs_process_status_t) <= QS_ST_MSG_MAX && sizeof(qs_drill_status_t) <= QS_ST_MSG_MAX);
     /* event-carrying pulse values round-trip */
     int v = QS_PV_PACK(0x123456u, 2);
     CHECK(v > 0 && QS_PV_SEQ(v) == 0x123456u && QS_PV_LO(v) == 2u);
@@ -68,7 +69,7 @@ static void status_messages_fit(void)
 static void status_types_above_io_max(void)
 {
     const unsigned t[] = { QS_ST_DECISION, QS_ST_ASSET, QS_ST_HEALTH, QS_ST_PROCESS, QS_ST_BUDGET, QS_ST_REPLAY,
-                           QS_ST_TRIGGER, QS_ST_DETNOTE };
+                           QS_ST_TRIGGER, QS_ST_DETNOTE, QS_ST_CMD, QS_ST_DRILL };
     int ok = 1;
     for (unsigned i = 0; i < sizeof t / sizeof t[0]; i++) {
         if (t[i] <= 0x1FFu || t[i] > 0xFFFFu) ok = 0;            /* fits uint16_t type */
