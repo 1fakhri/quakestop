@@ -1,0 +1,166 @@
+/* QuakeStop asset controller core: policy, state machine, watchdog and simulated physics of one
+ * asset (train, elevator, escalator, platform doors), stepped with explicit time. Portable C11:
+ * no QNX, no I/O, no malloc; host-tested in asset/tests/test_asset.c. asset_ctl.c is the QNX glue
+ * (pulses in, status out). Every time is passed in: wall_ns = CLOCK_REALTIME (stamps t_cmd/t_safe,
+ * the detector's clock for t_decision), mono_ns = CLOCK_MONOTONIC (physics, watchdog). Pass both
+ * read at the same instant.
+ *
+ * Levels (QS_PC_DECISION / QS_PC_HEARTBEAT value): 0 none, 1 slow, 2 stop. Both are raise-only:
+ * a later lower level never releases anything; only qs_asset_reset() (QS_PC_RESET) does. A level
+ * raise stamps t_cmd (receipt time) and cmd_level / cmd_src.
+ *   level 2 (and a latched fault): every kind goes to its safe state and holds it.
+ *   level 1: trains slow to train.slow_kmh at the service rate; elevator / escalator / doors follow
+ *            level1.* (default: continue / run / normal; or park / stop / hold = their safe state).
+ * Watchdog: no heartbeat for QS_WD_TIMEOUT_NS (200 ms, monotonic; armed at init) -> wd = 1, state
+ * protection_degraded; trains brake at the service rate to train.restricted_kmh (25 km/h) and
+ * never accelerate. An asset in or heading to its safe state stays there (state shows that, wd = 1).
+ * Heartbeats continuous for watchdog.recover_s (default 0.5 s) clear wd; a train then resumes
+ * cruise only if the latched level is 0 (the detector is alive and reports no event): during an
+ * event (level >= 1) and while degraded a train never accelerates.
+ * Fault: the core's own step gap exceeding fault.tick_gap_ms (the controller missed its control
+ * deadline), or qs_asset_fault() from the glue: latched, fail-safe (safe state), cleared by reset.
+ * Trains: pos along [line_lo_km, line_hi_km]; normal running brakes for the terminal at the service
+ * rate, waits train.turnaround_s and reverses. During an event a train that reaches a line end
+ * stays there. */
+#ifndef QS_ASSET_CORE_H
+#define QS_ASSET_CORE_H
+#include <stddef.h>
+#include <stdint.h>
+#include "qs_proto.h"
+
+#define QS_WD_TIMEOUT_NS  200000000ull   /* global constraint: asset watchdog trips at 200 ms */
+#define QS_ASSET_TICK_NS   20000000ull   /* physics tick of asset_ctl (timer pulse) */
+#define QS_LINE_ID_MAX     16
+#define QS_LINE_NAME_MAX   48
+#define QS_LINE_MAX_ST     16
+#define QS_LINE_MAX_AS     32
+
+/* ---- policy (policy.conf, key=value; every asset may share one file) ---- */
+typedef struct {
+    double train_cruise_kmh;       /* train.cruise_kmh       80   */
+    double train_slow_kmh;         /* train.slow_kmh         40   (level 1 target) */
+    double train_restricted_kmh;   /* train.restricted_kmh   25   (watchdog) */
+    double train_stop_decel;       /* train.stop_decel_ms2   1.0  (level 2, fault) */
+    double train_service_decel;    /* train.service_decel_ms2 0.8 (level 1, watchdog, terminal) */
+    double train_accel;            /* train.accel_ms2        0.8 */
+    double train_turnaround_s;     /* train.turnaround_s     20 */
+    double elev_speed;             /* elevator.speed_ms      1.0 */
+    double elev_floor_h;           /* elevator.floor_h_m     4.0 */
+    int    elev_floors;            /* elevator.floors        3    (floors 0 .. n-1) */
+    double elev_dwell_s;           /* elevator.dwell_s       6 */
+    double elev_door_open_s;       /* elevator.door_open_s   2.0 */
+    double esc_speed;              /* escalator.speed_ms     0.5 */
+    double esc_stop_decel;         /* escalator.stop_decel_ms2 0.5 */
+    double doors_actuation_s;      /* doors.actuation_s      0.5 */
+    int    l1_elev_park;           /* level1.elevator  continue (0) | park (1) */
+    int    l1_esc_stop;            /* level1.escalator run (0)      | stop (1) */
+    int    l1_doors_hold;          /* level1.doors     normal (0)   | hold (1) */
+    double wd_recover_s;           /* watchdog.recover_s     0.5 */
+    double fault_gap_s;            /* fault.tick_gap_ms      500 (stored in s) */
+} qs_asset_policy_t;
+
+void qs_asset_policy_default(qs_asset_policy_t *p);
+/* Parse key=value text (# comments) on top of *p (keys absent keep their value). Unknown keys,
+ * bad numbers, out-of-range values: -1 with err set, *p unchanged. 0 on success. */
+int  qs_asset_policy_parse(const char *text, qs_asset_policy_t *p, char *err, size_t errlen);
+
+/* ---- line.conf (docs/line-conf.md) ---- */
+typedef struct {
+    char   id[QS_LINE_ID_MAX];
+    char   name[QS_LINE_NAME_MAX];
+    double km;
+} qs_line_station_t;
+
+typedef struct {
+    char   id[QS_ASSET_ID_MAX];
+    int    kind;                   /* QS_AK_* */
+    int    station;                /* index into stations, -1 none */
+    int    has_pos, has_dir, has_speed, has_cruise, has_height;
+    double pos_km;                 /* train initial position */
+    int    dir;                    /* train +1/-1; elevator +1 up / -1 down / 0 at a floor */
+    double speed_kmh;              /* train initial speed (default: cruise) */
+    double cruise_kmh;             /* train cruise (default: policy) */
+    double height_m;               /* elevator initial car height (floor=<n> sets n * floor height) */
+    int    floor;                  /* elevator initial floor (has_height = 2 when given as floor=) */
+} qs_line_asset_t;
+
+typedef struct {
+    char id[QS_LINE_ID_MAX];
+    char name[QS_LINE_NAME_MAX];
+    int  n_st;
+    qs_line_station_t st[QS_LINE_MAX_ST];
+    int  n_as;
+    qs_line_asset_t as[QS_LINE_MAX_AS];
+} qs_line_t;
+
+int qs_line_parse(const char *text, qs_line_t *l, char *err, size_t errlen);
+int qs_line_find_asset(const qs_line_t *l, const char *id);       /* index or -1 */
+int qs_line_find_station(const qs_line_t *l, const char *id);     /* index or -1 */
+int qs_asset_kind_parse(const char *s);                           /* QS_AK_* or -1 */
+
+/* ---- one asset ---- */
+typedef struct {
+    char   id[QS_ASSET_ID_MAX];
+    int    kind;
+    int    index;                  /* asset index in line.conf (status source), -1 none */
+    double line_lo_km, line_hi_km; /* line ends (trains) */
+    double station_km;             /* reported pos_km of non-train assets */
+    double pos_km;                 /* train initial position */
+    int    dir;                    /* train +1/-1; elevator +1/-1/0 */
+    double speed_kmh;              /* train initial speed; < 0 = cruise */
+    double cruise_kmh;             /* train cruise; <= 0 = policy */
+    double height_m;               /* elevator initial height */
+} qs_asset_cfg_t;
+
+/* Fill *c for asset `id` from the line (station km, ends, initial state). -1 if absent. */
+int qs_asset_cfg_from_line(const qs_line_t *l, const char *id, const qs_asset_policy_t *p, qs_asset_cfg_t *c,
+                           char *err, size_t errlen);
+
+typedef struct {
+    qs_asset_cfg_t    cfg;
+    qs_asset_policy_t pol;
+    int      level;               /* latched 0..2 */
+    int      fault, wd, safe_reached;
+    int      state;               /* QS_AS_* (derived after every call) */
+    int      cmd_level, cmd_src;
+    uint64_t t_cmd_ns, t_safe_ns; /* wall */
+    uint64_t wall_ns, mono_ns;    /* time of the last advance */
+    uint64_t last_hb_mono, hb_streak_mono;
+    int      hb_seen;
+    int      dirty, sig;          /* sig: reported fields at the last change (dirty detection) */
+    uint32_t n_wd_trips, n_faults, n_raises;
+    /* physics */
+    double   v_ms;                /* train / escalator */
+    double   x_m;                 /* train position (m) */
+    int      dir;                 /* train +1/-1 */
+    double   turn_s;              /* train: time waited at a terminal */
+    double   h_m, target_h;       /* elevator car height, travel target */
+    int      edir, last_edir;     /* elevator: moving +1/-1, 0 at a floor; last travel direction */
+    double   dwell_s, door_t;     /* elevator: dwell time at a floor, door opening time */
+    int      door;                /* QS_DOOR_* */
+    double   act_s;               /* doors: actuation time */
+} qs_asset_t;
+
+void qs_asset_init(qs_asset_t *a, const qs_asset_cfg_t *c, const qs_asset_policy_t *p, uint64_t wall_ns,
+                   uint64_t mono_ns);
+/* Advance physics and the watchdog to mono_ns (the physics tick). */
+void qs_asset_step(qs_asset_t *a, uint64_t wall_ns, uint64_t mono_ns);
+/* QS_PC_DECISION / QS_PC_HEARTBEAT (plain level). Advance to the receipt time, then apply.
+ * Returns 1 if the level was raised, 0 if not, -1 if level is not 0/1/2 (ignored).
+ * A heartbeat also feeds the watchdog (even when its level is invalid: the detector is alive). */
+int  qs_asset_decision(qs_asset_t *a, int level, uint64_t wall_ns, uint64_t mono_ns);
+int  qs_asset_heartbeat(qs_asset_t *a, int level, uint64_t wall_ns, uint64_t mono_ns);
+/* QS_PC_RESET: release the safe state, clear level / fault / t_cmd / t_safe (not the watchdog). */
+void qs_asset_reset(qs_asset_t *a, uint64_t wall_ns, uint64_t mono_ns);
+/* Glue-declared controller fault (latched, fail-safe). */
+void qs_asset_fault(qs_asset_t *a, uint64_t wall_ns, uint64_t mono_ns);
+/* 1 if the reported state changed (state, level, wd, fault, safe, cmd) since the last call. */
+int  qs_asset_take_dirty(qs_asset_t *a);
+/* Fill a QS_ST_ASSET status (t_ns = wall_ns). */
+void qs_asset_status(const qs_asset_t *a, qs_status_t *st, uint64_t wall_ns);
+const char *qs_asset_state_str(const qs_asset_t *a);
+double qs_asset_speed_kmh(const qs_asset_t *a);
+double qs_asset_pos_km(const qs_asset_t *a);
+int    qs_asset_floor(const qs_asset_t *a);   /* elevator nearest floor, -1 otherwise */
+
+#endif

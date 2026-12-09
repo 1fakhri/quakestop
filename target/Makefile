@@ -1,10 +1,12 @@
 # QuakeStop target build.  Default: qcc for QNX 8.0 x86_64 into build/qnx/ (every binary).
 #   HOST=1 make test   -> gcc, build and run the portable unit tests on the host (build/host/).
 # Portable code (dsp/, station_rm/station_core.c, replayer/qsr.c, replayer/schedule.c) builds with
-# both compilers; QNX-only programs (resource manager, replayer, probe) add -D_QNX_SOURCE.
+# both compilers; QNX-only programs (resource manager, replayer, probe, detector, asset_ctl) add -D_QNX_SOURCE.
+# Asset controllers: asset/asset_core.c + asset/physics.c are portable (test_asset, test_physics);
+# asset/asset_ctl.c is the QNX glue. conf/ holds the shipped line.conf and policy.conf.
 HERE  := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))
 FLAGS := -O2 -Wall -Werror -std=c11 -D_POSIX_C_SOURCE=200809L \
-         -I$(HERE)include -I$(HERE)dsp -I$(HERE)tests -I$(HERE)station_rm -I$(HERE)replayer -I$(HERE)common -I$(HERE)detector
+         -I$(HERE)include -I$(HERE)dsp -I$(HERE)tests -I$(HERE)station_rm -I$(HERE)replayer -I$(HERE)common -I$(HERE)detector -I$(HERE)asset
 QNXFLAGS := $(FLAGS) -D_QNX_SOURCE
 
 ifdef HOST
@@ -22,13 +24,15 @@ endif
 DSP_SRC := stalta vote onsite intensity health features
 DSP_OBJ := $(addprefix $(OUT)/dsp/,$(addsuffix .o,$(DSP_SRC)))
 HDRS    := $(wildcard $(HERE)include/*.h $(HERE)dsp/*.h $(HERE)tests/*.h \
-                      $(HERE)station_rm/*.h $(HERE)replayer/*.h $(HERE)detector/*.h $(HERE)common/*.h)
+                      $(HERE)station_rm/*.h $(HERE)replayer/*.h $(HERE)detector/*.h $(HERE)common/*.h $(HERE)asset/*.h)
 STATION_OBJ := $(OUT)/port/station_core.o
 REPLAY_OBJ  := $(OUT)/port/qsr.o $(OUT)/port/schedule.o
 MSGQ_OBJ    := $(OUT)/port/qs_msgq.o
 DETECT_OBJ  := $(OUT)/port/detector_core.o
+ASSET_OBJ   := $(OUT)/port/asset_core.o $(OUT)/port/physics.o
 LINK_OBJ    := $(OUT)/qnx-only/qs_link.o $(MSGQ_OBJ)
-TESTS       := $(OUT)/test_dsp $(OUT)/test_station $(OUT)/test_replay $(OUT)/test_msgq $(OUT)/test_detector
+TESTS       := $(OUT)/test_dsp $(OUT)/test_station $(OUT)/test_replay $(OUT)/test_msgq $(OUT)/test_detector \
+               $(OUT)/test_physics $(OUT)/test_asset
 QNX_BINS    := $(OUT)/station_rm $(OUT)/replayer $(OUT)/qs_probe $(OUT)/detector
 # A real corpus record for test_replay (gitignored corpus; the test skips it when absent).
 QSR_SAMPLE  := $(HERE)../corpus/out/hero/hero-ridgecrest-38457511/CI.LRL.qsr
@@ -59,6 +63,14 @@ $(OUT)/port/detector_core.o: $(HERE)detector/detector_core.c $(HDRS)
 	@mkdir -p $(dir $@)
 	$(CC) $(FLAGS) -c $< -o $@
 
+$(OUT)/port/asset_core.o: $(HERE)asset/asset_core.c $(HDRS)
+	@mkdir -p $(dir $@)
+	$(CC) $(FLAGS) -c $< -o $@
+
+$(OUT)/port/physics.o: $(HERE)asset/physics.c $(HDRS)
+	@mkdir -p $(dir $@)
+	$(CC) $(FLAGS) -c $< -o $@
+
 $(OUT)/port/qs_msgq.o: $(HERE)common/qs_msgq.c $(HDRS)
 	@mkdir -p $(dir $@)
 	$(CC) $(FLAGS) -c $< -o $@
@@ -85,6 +97,12 @@ $(OUT)/test_msgq: $(HERE)common/tests/test_msgq.c $(MSGQ_OBJ) $(HDRS)
 $(OUT)/test_detector: $(HERE)detector/tests/test_detector.c $(DETECT_OBJ) $(OUT)/port/qsr.o $(OUT)/libqsdsp.a $(HDRS)
 	$(CC) $(FLAGS) $< $(DETECT_OBJ) $(OUT)/port/qsr.o $(OUT)/libqsdsp.a $(LIBM) -o $@
 
+$(OUT)/test_physics: $(HERE)asset/tests/test_physics.c $(ASSET_OBJ) $(HDRS)
+	$(CC) $(FLAGS) $< $(ASSET_OBJ) $(LIBM) -o $@
+
+$(OUT)/test_asset: $(HERE)asset/tests/test_asset.c $(ASSET_OBJ) $(HDRS)
+	$(CC) $(FLAGS) $< $(ASSET_OBJ) $(LIBM) -o $@
+
 $(OUT)/features_helper: $(HERE)tools/features_helper.c $(OUT)/libqsdsp.a $(HDRS)
 	$(CC) $(FLAGS) $< $(OUT)/libqsdsp.a $(LIBM) -o $@
 
@@ -98,6 +116,9 @@ $(OUT)/replayer: $(HERE)replayer/replayer.c $(REPLAY_OBJ) $(LINK_OBJ) $(HDRS)
 $(OUT)/detector: $(HERE)detector/detector.c $(DETECT_OBJ) $(LINK_OBJ) $(OUT)/libqsdsp.a $(HDRS)
 	$(CC) $(QNXFLAGS) $< $(DETECT_OBJ) $(LINK_OBJ) $(OUT)/libqsdsp.a $(LIBM) -lslog2 -o $@
 
+$(OUT)/asset_ctl: $(HERE)asset/asset_ctl.c $(ASSET_OBJ) $(LINK_OBJ) $(HDRS)
+	$(CC) $(QNXFLAGS) $< $(ASSET_OBJ) $(LINK_OBJ) $(LIBM) -lslog2 -o $@
+
 $(OUT)/qs_probe: $(HERE)tools/qs_probe.c $(REPLAY_OBJ) $(HDRS)
 	$(CC) $(QNXFLAGS) $< $(REPLAY_OBJ) $(LIBM) -o $@
 
@@ -108,6 +129,8 @@ test: $(TESTS)
 	$(OUT)/test_replay $(wildcard $(QSR_SAMPLE))
 	$(OUT)/test_msgq
 	$(OUT)/test_detector $(wildcard $(CORPUS_OUT))
+	$(OUT)/test_physics
+	$(OUT)/test_asset $(HERE)conf
 else
 test: all
 	@echo "QNX binaries built in $(OUT); run tests/target_smoke.sh on the target."

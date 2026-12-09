@@ -24,6 +24,10 @@ typedef struct {
 #define QS_PC_ESCALATE   5
 #define QS_PC_DATA       6
 #define QS_PC_SETTINGS   7   /* statusd -> detector: re-read settings.conf; value = statusd's settings_rev */
+#define QS_PC_RESET      8   /* statusd / supervisor -> qs/asset/<id>: release a held safe state (operator
+                              * "reset line", or the start of the next replay). value ignored (send 0).
+                              * Clears the latched level and a latched fault; it does not override an
+                              * event still in progress: the next heartbeat at level 1/2 re-latches it. */
 
 /* Pulse values that carry an event: QS_PC_TRIGGER (detector -> forecaster, lo = trigger station
  * index), QS_PC_DECISION to the forecaster (lo = level) and QS_PC_ESCALATE (forecaster -> detector,
@@ -46,6 +50,51 @@ typedef struct {
  * informational only: they fire on genuine strong motion and must not exclude a station.
  *   healthy_mask bit i = !(flags_i & QS_H_EXCLUDE_MASK) */
 #define QS_H_EXCLUDE_MASK  (QS_H_GAP | QS_H_STALE | QS_H_FLAT | QS_H_SKEW)
+
+/* ---- assets (Task 5) ---- */
+#define QS_ASSET_ID_MAX  32
+/* Kinds (statusd hello `assets[].kind`) */
+#define QS_AK_TRAIN      0
+#define QS_AK_ELEVATOR   1
+#define QS_AK_ESCALATOR  2
+#define QS_AK_DOORS      3
+/* State phases. The wire string depends on the kind (docs/statusd-protocol.md "Asset states"). */
+#define QS_AS_NORMAL     0   /* running | in_service | running | normal */
+#define QS_AS_SLOWING    1   /* train at level 1: slowing (and holding the slow speed) */
+#define QS_AS_COMMANDED  2   /* braking | parking | stopping | holding (on the way to the safe state) */
+#define QS_AS_SAFE       3   /* stopped | parked | stopped | held (held until QS_PC_RESET) */
+#define QS_AS_DEGRADED   4   /* protection_degraded: no detector heartbeat for >= 200 ms */
+#define QS_AS_FAULT      5   /* fault: controller fault, fail-safe action taken */
+/* Door state */
+#define QS_DOOR_NA       0   /* train, escalator */
+#define QS_DOOR_CLOSED   1
+#define QS_DOOR_OPEN     2
+#define QS_DOOR_LOCKED   3   /* platform doors held: closed and locked */
+/* How the level in t_cmd_ns arrived */
+#define QS_CMD_NONE      0
+#define QS_CMD_DECISION  1   /* QS_PC_DECISION (the detector's command) */
+#define QS_CMD_HEARTBEAT 2   /* QS_PC_HEARTBEAT carried a higher level (restarted asset, or the heartbeat
+                              * overtook the decision pulse) */
+
+static inline const char *qs_asset_kind_name(int kind)
+{
+    static const char *const k[] = { "train", "elevator", "escalator", "doors" };
+    return kind >= 0 && kind <= QS_AK_DOORS ? k[kind] : "unknown";
+}
+
+static inline const char *qs_asset_state_name(int kind, int state)
+{
+    static const char *const s[4][4] = {
+        /* NORMAL        SLOWING    COMMANDED   SAFE */
+        { "running",    "slowing", "braking",  "stopped" },   /* train */
+        { "in_service", "slowing", "parking",  "parked"  },   /* elevator (no SLOWING phase) */
+        { "running",    "slowing", "stopping", "stopped" },   /* escalator (no SLOWING phase) */
+        { "normal",     "slowing", "holding",  "held"    },   /* doors (no SLOWING phase) */
+    };
+    if (state == QS_AS_DEGRADED) return "protection_degraded";
+    if (state == QS_AS_FAULT || kind < 0 || kind > QS_AK_DOORS || state < 0 || state > QS_AS_SAFE) return "fault";
+    return s[kind][state];
+}
 
 /* Status message types (first uint16_t of every message to qs/statusd). Kept above QNX's
  * system/io message range (_IO_BASE 0x100 .. _IO_MAX 0x1FF) so statusd can use the dispatch
@@ -73,7 +122,26 @@ typedef struct {
     uint32_t pad_;
     uint64_t t_ns;
     union {
-        struct { uint32_t asset_id; int32_t state; uint64_t t_ack_ns; } asset;
+        struct {                  /* QS_ST_ASSET (Task 5); source = asset index in line.conf (0xFFFF: none) */
+            char     id[QS_ASSET_ID_MAX];  /* asset id, NUL-terminated ([A-Za-z0-9_-]{1,31}) */
+            uint64_t t_cmd_ns;    /* wall ns: receipt of the command that raised the level to cmd_level
+                                   * (statusd: decide_to_cmd = t_cmd_ns - t_decision); 0 = none since reset */
+            uint64_t t_safe_ns;   /* wall ns: the safe state was reached (0 = not reached) */
+            float    speed_kmh;   /* train / escalator speed; elevator car speed; doors 0 */
+            float    pos_km;      /* train position along the line; others: their station's km */
+            float    height_m;    /* elevator car height above floor 0 (others 0) */
+            uint16_t hb_age_ms;   /* monotonic ms since the last detector heartbeat (capped 65535) */
+            uint8_t  kind;        /* QS_AK_* */
+            uint8_t  state;       /* QS_AS_*; qs_asset_state_name(kind, state) gives the wire string */
+            uint8_t  level;       /* latched response level 0/1/2 (raise-only until QS_PC_RESET) */
+            uint8_t  cmd_level;   /* level that t_cmd_ns belongs to */
+            uint8_t  cmd_src;     /* QS_CMD_*: how that level arrived */
+            uint8_t  door;        /* QS_DOOR_* */
+            uint8_t  wd;          /* 1: watchdog tripped (no heartbeat for >= 200 ms) */
+            uint8_t  fault;       /* 1: controller fault latched (fail-safe action taken) */
+            int8_t   dir;         /* train: 1 toward the last station, -1 back; elevator: 1 up, -1 down, 0 */
+            int8_t   floor;       /* elevator floor index (nearest); -1 for other kinds */
+        } asset;
         struct { uint16_t station; uint16_t flags; float lta; } health;
         struct { uint32_t pid; int32_t state; uint32_t restarts; } process;
         struct { uint32_t budget_us, used_us, deadline_misses; } budget;
