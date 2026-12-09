@@ -218,6 +218,21 @@ static void vote_possible_and_invalid(void)
     CHECK(qs_vote(tr, 3, 3, 10, 10, 7u) == 1);
 }
 
+/* Settings reload: new time constants apply without resetting STA, LTA or the warm-up. */
+static void stalta_retune_keeps_state(void)
+{
+    qs_stalta_t s; qs_stalta_init(&s, 0.2f, 10.0f, 100.0f);
+    for (int i = 0; i < 1500; i++) qs_stalta_push(&s, 1e-3f * rnd());
+    float sta = s.sta, lta = s.lta;
+    qs_stalta_retune(&s, 0.5f, 20.0f, 100.0f);
+    CHECK(s.sta == sta && s.lta == lta && s.n == 1000u);
+    CHECK_NEAR(s.a_sta, 1.0 / 50.0, 1e-7); CHECK_NEAR(s.a_lta, 1.0 / 2000.0, 1e-8);
+    CHECK(s.warm == 2000u);
+    CHECK(qs_stalta_push(&s, 1e-3f) == 0.0f);        /* longer LTA: warm-up extends to 20 s */
+    for (int i = 0; i < 1000; i++) qs_stalta_push(&s, 1e-3f * rnd());
+    CHECK(qs_stalta_push(&s, 1e-3f) > 0.0f);
+}
+
 static void clock_sane(void)
 {
     uint64_t a = qs_now_ns(), b = qs_now_ns();
@@ -238,6 +253,7 @@ int main(void)
     TH_RUN(health_clock_skew);
     TH_RUN(health_exclude_mask);
     TH_RUN(vote_possible_and_invalid);
+    TH_RUN(stalta_retune_keeps_state);
     TH_RUN(clock_sane);
     TH_DONE();
 }

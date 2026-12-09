@@ -4,7 +4,7 @@
 # both compilers; QNX-only programs (resource manager, replayer, probe) add -D_QNX_SOURCE.
 HERE  := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))
 FLAGS := -O2 -Wall -Werror -std=c11 -D_POSIX_C_SOURCE=200809L \
-         -I$(HERE)include -I$(HERE)dsp -I$(HERE)tests -I$(HERE)station_rm -I$(HERE)replayer -I$(HERE)common
+         -I$(HERE)include -I$(HERE)dsp -I$(HERE)tests -I$(HERE)station_rm -I$(HERE)replayer -I$(HERE)common -I$(HERE)detector
 QNXFLAGS := $(FLAGS) -D_QNX_SOURCE
 
 ifdef HOST
@@ -22,15 +22,18 @@ endif
 DSP_SRC := stalta vote onsite intensity health features
 DSP_OBJ := $(addprefix $(OUT)/dsp/,$(addsuffix .o,$(DSP_SRC)))
 HDRS    := $(wildcard $(HERE)include/*.h $(HERE)dsp/*.h $(HERE)tests/*.h \
-                      $(HERE)station_rm/*.h $(HERE)replayer/*.h)
+                      $(HERE)station_rm/*.h $(HERE)replayer/*.h $(HERE)detector/*.h $(HERE)common/*.h)
 STATION_OBJ := $(OUT)/port/station_core.o
 REPLAY_OBJ  := $(OUT)/port/qsr.o $(OUT)/port/schedule.o
 MSGQ_OBJ    := $(OUT)/port/qs_msgq.o
+DETECT_OBJ  := $(OUT)/port/detector_core.o
 LINK_OBJ    := $(OUT)/qnx-only/qs_link.o $(MSGQ_OBJ)
-TESTS       := $(OUT)/test_dsp $(OUT)/test_station $(OUT)/test_replay $(OUT)/test_msgq
+TESTS       := $(OUT)/test_dsp $(OUT)/test_station $(OUT)/test_replay $(OUT)/test_msgq $(OUT)/test_detector
 QNX_BINS    := $(OUT)/station_rm $(OUT)/replayer $(OUT)/qs_probe
 # A real corpus record for test_replay (gitignored corpus; the test skips it when absent).
 QSR_SAMPLE  := $(HERE)../corpus/out/hero/hero-ridgecrest-38457511/CI.LRL.qsr
+# The corpus root for test_detector (hero events + validation manifest); tests SKIP when absent.
+CORPUS_OUT  := $(HERE)../corpus/out
 
 .PHONY: all test clean features_helper
 ifdef HOST
@@ -49,6 +52,10 @@ $(OUT)/port/station_core.o: $(HERE)station_rm/station_core.c $(HDRS)
 	$(CC) $(FLAGS) -c $< -o $@
 
 $(OUT)/port/%.o: $(HERE)replayer/%.c $(HDRS)
+	@mkdir -p $(dir $@)
+	$(CC) $(FLAGS) -c $< -o $@
+
+$(OUT)/port/detector_core.o: $(HERE)detector/detector_core.c $(HDRS)
 	@mkdir -p $(dir $@)
 	$(CC) $(FLAGS) -c $< -o $@
 
@@ -75,6 +82,9 @@ $(OUT)/test_replay: $(HERE)replayer/tests/test_replay.c $(REPLAY_OBJ) $(OUT)/lib
 $(OUT)/test_msgq: $(HERE)common/tests/test_msgq.c $(MSGQ_OBJ) $(HDRS)
 	$(CC) $(FLAGS) $< $(MSGQ_OBJ) -o $@
 
+$(OUT)/test_detector: $(HERE)detector/tests/test_detector.c $(DETECT_OBJ) $(OUT)/port/qsr.o $(OUT)/libqsdsp.a $(HDRS)
+	$(CC) $(FLAGS) $< $(DETECT_OBJ) $(OUT)/port/qsr.o $(OUT)/libqsdsp.a $(LIBM) -o $@
+
 $(OUT)/features_helper: $(HERE)tools/features_helper.c $(OUT)/libqsdsp.a $(HDRS)
 	$(CC) $(FLAGS) $< $(OUT)/libqsdsp.a $(LIBM) -o $@
 
@@ -85,6 +95,9 @@ $(OUT)/station_rm: $(HERE)station_rm/station_rm.c $(STATION_OBJ) $(LINK_OBJ) $(O
 $(OUT)/replayer: $(HERE)replayer/replayer.c $(REPLAY_OBJ) $(LINK_OBJ) $(HDRS)
 	$(CC) $(QNXFLAGS) $< $(REPLAY_OBJ) $(LINK_OBJ) $(LIBM) -o $@
 
+$(OUT)/detector: $(HERE)detector/detector.c $(DETECT_OBJ) $(LINK_OBJ) $(OUT)/libqsdsp.a $(HDRS)
+	$(CC) $(QNXFLAGS) $< $(DETECT_OBJ) $(LINK_OBJ) $(OUT)/libqsdsp.a $(LIBM) -o $@
+
 $(OUT)/qs_probe: $(HERE)tools/qs_probe.c $(REPLAY_OBJ) $(HDRS)
 	$(CC) $(QNXFLAGS) $< $(REPLAY_OBJ) $(LIBM) -o $@
 
@@ -94,6 +107,7 @@ test: $(TESTS)
 	$(OUT)/test_station
 	$(OUT)/test_replay $(wildcard $(QSR_SAMPLE))
 	$(OUT)/test_msgq
+	$(OUT)/test_detector $(wildcard $(CORPUS_OUT))
 else
 test: all
 	@echo "QNX binaries built in $(OUT); run tests/target_smoke.sh on the target."

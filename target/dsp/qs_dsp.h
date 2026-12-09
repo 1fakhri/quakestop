@@ -37,6 +37,10 @@ typedef struct {
 } qs_stalta_t;
 void  qs_stalta_init(qs_stalta_t *s, float sta_s, float lta_s, float rate_hz);
 float qs_stalta_push(qs_stalta_t *s, float x);
+/* Change the time constants in place (settings reload): STA, LTA, the detrend state and the
+ * sample count are kept; the warm-up becomes the new lta_s (samples already counted toward the
+ * old warm-up count toward the new one). */
+void  qs_stalta_retune(qs_stalta_t *s, float sta_s, float lta_s, float rate_hz);
 
 /* ---- Dense-mode voting ---- */
 typedef struct { uint64_t t_ns; } qs_trig_t;   /* station trigger time; 0 = not triggered */

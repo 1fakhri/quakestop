@@ -1,0 +1,144 @@
+/* QuakeStop detector core: every decision the detector makes, as portable C11 (no QNX headers,
+ * no malloc, no I/O). detector.c is only QNX glue around it (select() over the station devices,
+ * the qs/detector channel, timers, pulses); host tests run this same code on real corpus records.
+ *
+ * Per station, on every Z sample (in packet order):
+ *   STA/LTA (qs_stalta, 0.1 Hz detrend) -> trigger when ratio > trig_ratio, de-trigger when
+ *   ratio < detrig_ratio. The on-site tau_c-Pd filters (qs_onsite) run on every sample as pre-roll;
+ *   a trigger opens the station's 3 s window (once the filters are warm, >= 20 s of data). When
+ *   the window is full the station has an intensity estimate:
+ *     Pd (cm) -> PGV (cm/s):  log10(PGV) = 0.920 log10(Pd) + 1.642        (Wu & Kanamori 2005)
+ *     PGV -> MMI:  MMI = 3.78 + 1.47 log10(PGV)   if log10(PGV) <= 0.53
+ *                  MMI = 2.89 + 3.16 log10(PGV)   otherwise                  (Worden et al. 2012)
+ * Health: a station is excluded (healthy_mask bit clear) while its packets carry a
+ * QS_H_EXCLUDE_MASK flag and for QS_DET_HEALTH_HOLD_NS after the last one, when no packet has
+ * arrived for > QS_STALE_NS (monotonic), and before its first packet.
+ *
+ * Events: the first station trigger opens an event (event_seq++, event_ns = trigger sample time).
+ * The event decides at most upward (0 -> 1 -> 2, never down) and closes when no station has been
+ * triggered for event_close_s; the level then returns to 0.
+ *   est_mmi = max on-site estimate over the healthy triggered stations whose window is full.
+ *   dense (configured) and qs_vote_possible(n, k, healthy): decide when qs_vote passes (k of n
+ *     healthy triggers within vote_window_s) AND qs_level(est_mmi) >= 1 -> mode VOTE.
+ *   otherwise (configured on-site, or dense with < k healthy stations): decide when
+ *     qs_level(est_mmi) >= 1 -> mode ONSITE, mode_fallback = 1 if dense was configured.
+ *   A later, higher estimate (another station's window) raises the level the same way.
+ * Escalation fence (qs_det_escalate): accepted only if the event named by the pulse is the
+ * current one, a decision exists (level >= 1) and 0 < requested <= 2 and requested > level; so
+ * the forecaster can only move 1 -> 2. It can never create, delay or cancel a decision.
+ *
+ * Clocks: packet times, now_wall and every time in the output messages are wall ns (qs_wall_ns());
+ * now_mono (qs_now_ns()) is only used for staleness, health hold and event close. Host tests pass
+ * the simulated arrival time for both. */
+#ifndef QS_DETECTOR_CORE_H
+#define QS_DETECTOR_CORE_H
+#include <stddef.h>
+#include <stdint.h>
+#include "qs_proto.h"
+#include "qs_dsp.h"
+
+#define QS_DET_MAX_ST          32
+#define QS_DET_OUTQ            32                 /* pending output messages */
+#define QS_DET_HEALTH_HOLD_NS  1000000000ull      /* exclusion held 1 s after the last bad packet */
+#define QS_DET_CLOSE_S_DEFAULT 20.0f
+
+typedef struct {
+    float sta_s, lta_s;          /* STA/LTA time constants, s */
+    float trig_ratio, detrig_ratio;
+    int   vote_k;                /* k of n (n = number of stations) */
+    float vote_window_s;
+    float mmi_stop, mmi_slow;    /* policy: level 2 at >= mmi_stop, level 1 at >= mmi_slow */
+    int   mode;                  /* QS_CFG_DENSE | QS_CFG_ONSITE */
+    float event_close_s;         /* event closes after this long with no station triggered */
+    uint32_t rev;                /* settings revision (QS_PC_SETTINGS value); recorded per decision */
+} qs_det_settings_t;
+
+void qs_det_settings_default(qs_det_settings_t *s);
+/* 0 if every value is in range, else -1 and *err (static string) names the first bad key.
+ * Ranges: sta_s [0.05, 2]; lta_s [2, 120] and >= 5 sta_s; trig_ratio [1.5, 50];
+ * detrig_ratio [1, trig_ratio); vote_k [1, 32]; vote_window_s [0.5, 30];
+ * mmi_slow [1, 10]; mmi_stop [mmi_slow, 12]; event_close_s [5, 600]. */
+int  qs_det_settings_validate(const qs_det_settings_t *s, const char **err);
+
+/* settings.conf: one key=value per line; blank lines and '#' comments ignored; whitespace around
+ * keys/values trimmed. Keys: sta_s lta_s trig_ratio detrig_ratio vote_k vote_window_s mmi_stop
+ * mmi_slow mode(dense|onsite|sparse) event_close_s, stations=NET.STA,... (detector station order),
+ * assets=id,... (qs/asset/<id>). Unknown keys, bad numbers and out-of-range values are errors. */
+#define QS_DET_NAME_MAX 32
+typedef struct {
+    qs_det_settings_t s;
+    int  n_stations, n_assets;   /* 0 = key absent */
+    char stations[QS_DET_MAX_ST][QS_DET_NAME_MAX];
+    char assets[QS_DET_MAX_ST][QS_DET_NAME_MAX];
+} qs_det_conf_t;
+/* Parses text over *out (which the caller pre-fills, e.g. defaults). Returns 0, or -1 with a
+ * message "line N: ..." in err; on error *out is unspecified (parse into a copy). */
+int  qs_det_conf_parse(const char *text, qs_det_conf_t *out, char *err, size_t errlen);
+
+/* Intensity from the on-site peak displacement (see the top of this file). */
+float qs_det_pgv_from_pd(float pd_cm);     /* cm/s; 0 for pd <= 0 */
+float qs_det_mmi_from_pgv(float pgv_cms);  /* 0 for pgv <= 0 */
+float qs_det_mmi_from_pd(float pd_cm);
+
+typedef union {
+    uint16_t type;               /* QS_ST_DECISION | QS_ST_TRIGGER | QS_ST_DETNOTE */
+    qs_decision_status_t d;
+    qs_trigger_status_t t;
+    qs_det_note_t n;
+} qs_det_msg_t;
+
+typedef struct {
+    qs_stalta_t sl;
+    qs_onsite_t on;
+    float ratio;                 /* last STA/LTA */
+    uint16_t flags;              /* last packet's flags */
+    int have_pkt;
+    uint64_t last_rx_mono;
+    uint64_t bad_until_mono;     /* excluded until (health hold) */
+    uint64_t last_sample_ns;     /* sample time of the newest sample */
+    int triggered;               /* above the de-trigger ratio */
+    uint64_t trig_ns;            /* first trigger in the current event (0 = none) */
+    int window;                  /* on-site window opened for this event */
+    int has_est;
+    float pd_cm, tau_c_s, est_mmi;
+} qs_det_station_t;
+
+typedef struct {
+    qs_det_settings_t cfg;
+    qs_policy_t pol;
+    int n;
+    qs_det_station_t st[QS_DET_MAX_ST];
+    /* event */
+    int ev_open;
+    uint32_t ev_seq;
+    uint64_t ev_ns;
+    uint64_t ev_active_mono;     /* last time a station was triggered */
+    int level, mode, fallback, escalated;
+    int fallback_state;          /* dense configured: 1 while < k healthy stations (for notes) */
+    uint32_t last_healthy;       /* healthy mask at the last evaluation */
+    /* output queue */
+    qs_det_msg_t q[QS_DET_OUTQ];
+    uint32_t q_head, q_count, q_dropped;
+    /* counters */
+    uint32_t esc_accepted, esc_rejected, decisions, events;
+} qs_det_t;
+
+/* n_stations in [1, QS_DET_MAX_ST]; s must be valid (else defaults are used). */
+void qs_det_init(qs_det_t *d, const qs_det_settings_t *s, int n_stations);
+/* Validate and apply new settings without resetting the filters (STA/LTA retuned in place).
+ * Returns 0, or -1 with *err (old settings kept). Emits a QS_DN_SETTINGS note either way. */
+int  qs_det_apply_settings(qs_det_t *d, const qs_det_settings_t *s, uint64_t now_wall, const char **err);
+/* Feed one station packet (flags = station_rm's health flags). */
+void qs_det_packet(qs_det_t *d, int station, const qs_pkt_t *p, uint64_t now_wall, uint64_t now_mono);
+/* Time-based checks without data (staleness, fallback, event close). Call at >= 10 Hz. */
+void qs_det_tick(qs_det_t *d, uint64_t now_wall, uint64_t now_mono);
+/* A QS_PC_ESCALATE pulse value (QS_PV_PACK(event_seq or 0, level)). Returns QS_ESC_*; emits a
+ * QS_DN_ESC_* note, and on acceptance a QS_ST_DECISION with mode FORECAST. */
+int  qs_det_escalate(qs_det_t *d, int32_t pulse_value, uint64_t now_wall);
+/* Pop the oldest output message; 1 if one was returned, 0 if none. */
+int  qs_det_pop(qs_det_t *d, qs_det_msg_t *m);
+
+int      qs_det_level(const qs_det_t *d);           /* current level (0 if no event) */
+uint32_t qs_det_event_seq(const qs_det_t *d);       /* current event (0 if none open) */
+uint32_t qs_det_healthy_mask(const qs_det_t *d, uint64_t now_mono);
+#endif

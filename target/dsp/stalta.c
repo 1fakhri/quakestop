@@ -25,3 +25,10 @@ float qs_stalta_push(qs_stalta_t *s, float x)
     if (s->n < s->warm) { s->n++; return 0.0f; }
     return s->lta > 1e-30f ? s->sta / s->lta : 0.0f;
 }
+
+void qs_stalta_retune(qs_stalta_t *s, float sta_s, float lta_s, float rate_hz)
+{
+    s->a_sta = 1.0f / (sta_s * rate_hz);
+    s->a_lta = 1.0f / (lta_s * rate_hz);
+    s->warm = (uint32_t)(lta_s * rate_hz);
+}
