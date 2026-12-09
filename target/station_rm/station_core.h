@@ -34,7 +34,8 @@ typedef struct {
     qs_ring_t ring;
     qs_health_t health;
     uint16_t last_flags;
-    uint64_t last_arrival_ns;   /* wall ns; 0 = none */
+    uint64_t last_arrival_ns;   /* wall ns of the last accepted packet (reported); 0 = none */
+    uint64_t last_rx_mono_ns;   /* monotonic ns of the last accepted packet (STALE test); 0 = none */
     uint32_t last_seq;
     uint32_t pkts_in, pkts_gap, pkts_dropped, pkts_rejected;
     uint32_t inject;            /* QS_INJ_* */
@@ -44,15 +45,20 @@ typedef struct {
 } qs_station_t;
 
 void qs_station_init(qs_station_t *s);
-/* Ingest one written packet at wall time now_ns. t_arrival_ns == 0 is stamped with now_ns.
+/* Clocks (qs_time.h): now_ns is wall clock (qs_wall_ns(): stamps t_arrival_ns == 0 and feeds
+ * qs_health_update, whose packet times are wall clock); now_mono_ns is monotonic (qs_now_ns())
+ * and is the only clock used for the live STALE test, so a wall-clock step never fakes or hides
+ * staleness.
+ * Ingest one written packet. t_arrival_ns == 0 is stamped with now_ns.
  * The writer's flags are ignored: flags are recomputed here with qs_health_update.
  * Returns 1 = accepted into the ring, 0 = dropped by QS_INJ_GAP, -1 = rejected (n == 0,
  * n > QS_PKT_MAX or a non-finite sample: the detector's filters must never see NaN/Inf; the
  * seq jump on the next good packet raises QS_H_GAP). */
-int      qs_station_ingest(qs_station_t *s, const qs_pkt_t *in, uint64_t now_ns);
-/* Live flags: last packet's flags, plus QS_H_STALE once no packet has arrived for > QS_STALE_NS. */
-uint16_t qs_station_flags_now(const qs_station_t *s, uint64_t now_ns);
+int      qs_station_ingest(qs_station_t *s, const qs_pkt_t *in, uint64_t now_ns, uint64_t now_mono_ns);
+/* Live flags: last packet's flags, plus QS_H_STALE once no packet has been accepted for
+ * > QS_STALE_NS of monotonic time. */
+uint16_t qs_station_flags_now(const qs_station_t *s, uint64_t now_mono_ns);
 int      qs_station_set_inject(qs_station_t *s, uint32_t mode);   /* 0 ok, -1 unknown mode */
 /* Fills everything except readers / reader_lost (the resource manager owns those). */
-void     qs_station_info(const qs_station_t *s, uint64_t now_ns, qs_health_info_t *out);
+void     qs_station_info(const qs_station_t *s, uint64_t now_mono_ns, qs_health_info_t *out);
 #endif

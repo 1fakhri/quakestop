@@ -1,9 +1,20 @@
 /* qs_probe: test client for the station devices (used by tests/target_smoke.sh). QNX only.
  *
- *   qs_probe count <dev> <max_s> [--expect N] [--tol 1] [--delay-ms D] [--delay-tol-ms 5] [--idle-s 2]
- *       read packets with select() + read() until max_s or idle_s without data after the first;
- *       prints count, seq gaps, arrival-origin latency p50/p99 and, with --delay-ms, the p99 of
+ *   qs_probe count <dev> <max_s> [--blocking] [--expect N] [--tol 1] [--delay-ms D]
+ *                  [--delay-tol-ms 5] [--idle-s 2]
+ *       read packets until max_s, or idle_s without data after the first. Default: select() then
+ *       read(). --blocking: plain read() with no select, so the reader parks in station_rm; an
+ *       interval timer (SIGALRM, no SA_RESTART) interrupts it to check the deadlines, which
+ *       exercises the resource manager's unblock path (counted as intr=).
+ *       Prints count, seq gaps, arrival-origin latency p50/p99 and, with --delay-ms, the p99 of
  *       |latency - D|. Exit 0 if every given expectation holds, else 1.
+ *   qs_probe read-intr <dev> <ms>       a read() parked on an idle device must return EINTR
+ *       when SIGALRM arrives after ms (exit 0), else exit 1.
+ *   qs_probe read-close <dev> [--dup]   a thread parks in read() (on a dup()ed fd with --dup);
+ *       the main thread closes that fd after 300 ms; the read must fail with EBADF (exit 0).
+ *   qs_probe listen <name> <seconds> [--hang]   name_attach(<name>) (e.g. qs/detector,
+ *       qs/statusd) and count what arrives: QS_PC_TICK pulses, replay START/END/ABORT and
+ *       QS_ST_HEALTH messages. --hang receives messages but never replies (a hung peer).
  *   qs_probe health <dev>                         print DCMD_QS_HEALTH
  *   qs_probe write <dev> [--as-uid N] [--origin-ms OFF] <seq> [<seq> ...]
  *       write one crafted packet per seq (origin = now + OFF ms), print the flags after each.
@@ -21,6 +32,12 @@
 #include <time.h>
 #include <unistd.h>
 #include <devctl.h>
+#include <pthread.h>
+#include <signal.h>
+#include <sys/dispatch.h>
+#include <sys/iomsg.h>
+#include <sys/neutrino.h>
+#include <sys/time.h>
 
 #include "qs_proto.h"
 #include "qs_time.h"
@@ -92,13 +109,19 @@ static double pct_ms(int64_t *v, size_t n, double p)
     return (double)v[i - 1] / 1e6;
 }
 
+static volatile sig_atomic_t g_alarms;
+static void on_alarm(int sig) { (void)sig; g_alarms++; }
+
 static int cmd_count(int argc, char **argv)
 {
     if (argc < 4) return 2;
     const char *dev = argv[2];
     double max_s = atof(argv[3]), idle_s = 2.0, delay_ms = -1.0, delay_tol = 5.0;
     long expect = -1, tol = 1;
-    for (int i = 4; i + 1 < argc; i += 2) {
+    int blocking = 0;
+    for (int i = 4; i < argc; i += 2) {
+        if (!strcmp(argv[i], "--blocking")) { blocking = 1; i--; continue; }
+        if (i + 1 >= argc) { fprintf(stderr, "qs_probe: %s needs a value\n", argv[i]); return 2; }
         if (!strcmp(argv[i], "--expect")) expect = atol(argv[i + 1]);
         else if (!strcmp(argv[i], "--tol")) tol = atol(argv[i + 1]);
         else if (!strcmp(argv[i], "--delay-ms")) delay_ms = atof(argv[i + 1]);
@@ -110,24 +133,35 @@ static int cmd_count(int argc, char **argv)
     size_t cap = 200000, n = 0;
     int64_t *lat = malloc(cap * sizeof *lat), *err = malloc(cap * sizeof *err);
     if (!lat || !err) return 2;
-    uint32_t last_seq = 0, seq_gaps = 0, gap_flags = 0;
+    uint32_t last_seq = 0, seq_gaps = 0, gap_flags = 0, intr = 0;
     uint64_t t_start = qs_now_ns(), t_last = 0;
+    if (blocking) {   /* 200 ms SIGALRM ticks interrupt the parked read() to check deadlines */
+        struct sigaction sa;
+        memset(&sa, 0, sizeof sa);
+        sa.sa_handler = on_alarm;        /* no SA_RESTART: read() returns EINTR */
+        sigaction(SIGALRM, &sa, NULL);
+        struct itimerval it = { { 0, 200000 }, { 0, 200000 } };
+        setitimer(ITIMER_REAL, &it, NULL);
+    }
     for (;;) {
         uint64_t now = qs_now_ns();
         double el = (double)(now - t_start) / 1e9;
         if (el >= max_s) break;
         if (n > 0 && (double)(now - t_last) / 1e9 >= idle_s) break;
-        double wait = max_s - el;
-        if (n > 0 && wait > idle_s) wait = idle_s;
-        struct timeval tv = { (time_t)wait, (suseconds_t)((wait - (double)(time_t)wait) * 1e6) };
-        fd_set rf;
-        FD_ZERO(&rf);
-        FD_SET(fd, &rf);
-        int r = select(fd + 1, &rf, NULL, NULL, &tv);
-        if (r == -1) { if (errno == EINTR) continue; perror("qs_probe: select"); return 2; }
-        if (r == 0) continue;
+        if (!blocking) {
+            double wait = max_s - el;
+            if (n > 0 && wait > idle_s) wait = idle_s;
+            struct timeval tv = { (time_t)wait, (suseconds_t)((wait - (double)(time_t)wait) * 1e6) };
+            fd_set rf;
+            FD_ZERO(&rf);
+            FD_SET(fd, &rf);
+            int r = select(fd + 1, &rf, NULL, NULL, &tv);
+            if (r == -1) { if (errno == EINTR) continue; perror("qs_probe: select"); return 2; }
+            if (r == 0) continue;
+        }
         qs_pkt_t p;
         ssize_t got = read(fd, &p, sizeof p);
+        if (got == -1 && errno == EINTR) { intr++; continue; }   /* blocking mode: deadline check */
         if (got != (ssize_t)sizeof p) { perror("qs_probe: read"); return 2; }
         t_last = qs_now_ns();
         if (n > 0 && p.seq != last_seq + 1) seq_gaps++;
@@ -140,6 +174,10 @@ static int cmd_count(int argc, char **argv)
             n++;
         }
     }
+    if (blocking) {
+        struct itimerval off = { { 0, 0 }, { 0, 0 } };
+        setitimer(ITIMER_REAL, &off, NULL);
+    }
     close(fd);
     qsort(lat, n, sizeof *lat, cmp_i64);
     qsort(err, n, sizeof *err, cmp_i64);
@@ -147,7 +185,7 @@ static int cmd_count(int argc, char **argv)
     printf("count=%zu seq_gaps=%u gap_flags=%u lat_p50_ms=%.3f lat_p99_ms=%.3f lat_max_ms=%.3f",
            n, seq_gaps, gap_flags, pct_ms(lat, n, 0.50), pct_ms(lat, n, 0.99), n ? (double)lat[n - 1] / 1e6 : 0.0);
     if (delay_ms >= 0) printf(" err_p99_ms=%.3f", p99err);
-    printf("\n");
+    printf(" mode=%s intr=%u\n", blocking ? "blocking" : "select", intr);
     int ok = 1;
     if (expect >= 0 && labs((long)n - expect) > tol) { printf("FAIL count %zu not %ld +/- %ld\n", n, expect, tol); ok = 0; }
     if (delay_ms >= 0 && p99err > delay_tol) { printf("FAIL p99 |latency - %.1f ms| = %.3f ms > %.1f ms\n", delay_ms, p99err, delay_tol); ok = 0; }
@@ -240,6 +278,99 @@ static int cmd_wait_flag(int argc, char **argv)
     }
 }
 
+static int cmd_read_intr(int argc, char **argv)
+{
+    if (argc < 4) return 2;
+    long ms = atol(argv[3]);
+    int fd = open_dev(argv[2], O_RDONLY);
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_handler = on_alarm;            /* no SA_RESTART */
+    sigaction(SIGALRM, &sa, NULL);
+    struct itimerval it = { { 0, 0 }, { ms / 1000, (ms % 1000) * 1000 } };
+    setitimer(ITIMER_REAL, &it, NULL);
+    uint64_t t0 = qs_now_ns();
+    qs_pkt_t p;
+    ssize_t r = read(fd, &p, sizeof p);
+    int err = errno;
+    double el = (double)(qs_now_ns() - t0) / 1e6;
+    close(fd);
+    if (r == -1 && err == EINTR) { printf("read returned EINTR after %.1f ms\n", el); return 0; }
+    printf("FAIL read returned %zd (%s) after %.1f ms, expected EINTR\n", r, r == -1 ? strerror(err) : "data", el);
+    return 1;
+}
+
+typedef struct { int fd; ssize_t r; int err; } rc_arg_t;
+static void *reader_thread(void *a)
+{
+    rc_arg_t *x = a;
+    qs_pkt_t p;
+    x->r = read(x->fd, &p, sizeof p);
+    x->err = errno;
+    return NULL;
+}
+
+static int cmd_read_close(int argc, char **argv)
+{
+    if (argc < 3) return 2;
+    int use_dup = argc >= 4 && !strcmp(argv[3], "--dup");
+    int fd = open_dev(argv[2], O_RDONLY);
+    int rfd = use_dup ? dup(fd) : fd;
+    if (rfd == -1) { perror("qs_probe: dup"); return 2; }
+    rc_arg_t x = { rfd, 0, 0 };
+    pthread_t t;
+    pthread_create(&t, NULL, reader_thread, &x);
+    struct timespec ts = { 0, 300000000 };
+    nanosleep(&ts, NULL);
+    close(rfd);                          /* the parked read must be released */
+    uint64_t t0 = qs_now_ns();
+    pthread_join(t, NULL);
+    double el = (double)(qs_now_ns() - t0) / 1e6;
+    if (use_dup) close(fd);
+    if (x.r == -1 && x.err == EBADF) { printf("parked read released with EBADF %.1f ms after close%s\n", el, use_dup ? " (dup)" : ""); return 0; }
+    printf("FAIL parked read returned %zd (%s), expected EBADF\n", x.r, x.r == -1 ? strerror(x.err) : "data");
+    return 1;
+}
+
+static int cmd_listen(int argc, char **argv)
+{
+    if (argc < 4) return 2;
+    const char *name = argv[2];
+    double secs = atof(argv[3]);
+    int hang = argc >= 5 && !strcmp(argv[4], "--hang");
+    name_attach_t *att = name_attach(NULL, name, 0);
+    if (!att) { printf("FAIL name_attach %s: %s\n", name, strerror(errno)); return 2; }
+    uint32_t ticks = 0, rstart = 0, rend = 0, rabort = 0, health = 0, other = 0, held = 0;
+    uint64_t end = qs_now_ns() + (uint64_t)(secs * 1e9);
+    union { struct _pulse pulse; uint16_t type; qs_status_t st; qs_replay_status_t rs; char buf[512]; } m;
+    for (;;) {
+        uint64_t now = qs_now_ns();
+        if (now >= end) break;
+        uint64_t to = end - now;
+        TimerTimeout(CLOCK_MONOTONIC, _NTO_TIMEOUT_RECEIVE, NULL, &to, NULL);
+        rcvid_t rcvid = MsgReceive(att->chid, &m, sizeof m, NULL);
+        if (rcvid == -1) { if (errno == ETIMEDOUT) break; if (errno == EINTR) continue; perror("qs_probe: MsgReceive"); break; }
+        if (rcvid == 0) {
+            if (m.pulse.code == QS_PC_TICK) ticks++;
+            else if (m.pulse.code == _PULSE_CODE_DISCONNECT) ConnectDetach(m.pulse.scoid);
+            continue;
+        }
+        if (m.type == _IO_CONNECT) { MsgReply(rcvid, EOK, NULL, 0); continue; }   /* name_open() */
+        if (m.type == QS_ST_REPLAY) {
+            if (m.rs.phase == QS_REPLAY_START) rstart++;
+            else if (m.rs.phase == QS_REPLAY_END) rend++;
+            else rabort++;
+        } else if (m.type == QS_ST_HEALTH) health++;
+        else if (m.type > _IO_MAX) other++;
+        else { MsgError(rcvid, ENOSYS); continue; }
+        if (hang) held++;                 /* never reply: the sender stays blocked */
+        else MsgReply(rcvid, EOK, NULL, 0);
+    }
+    printf("ticks=%u replay_start=%u replay_end=%u replay_abort=%u health=%u other=%u held=%u\n",
+           ticks, rstart, rend, rabort, health, other, held);
+    return 0;
+}
+
 static int cmd_qsr(int argc, char **argv)
 {
     if (argc < 3) return 2;
@@ -263,6 +394,9 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[1], "inject")) rc = cmd_inject(argc, argv);
         else if (!strcmp(argv[1], "wait-flag")) rc = cmd_wait_flag(argc, argv);
         else if (!strcmp(argv[1], "qsr")) rc = cmd_qsr(argc, argv);
+        else if (!strcmp(argv[1], "read-intr")) rc = cmd_read_intr(argc, argv);
+        else if (!strcmp(argv[1], "read-close")) rc = cmd_read_close(argc, argv);
+        else if (!strcmp(argv[1], "listen")) rc = cmd_listen(argc, argv);
     }
     if (rc == 2 && argc < 3) fprintf(stderr, "usage: see the header of tools/qs_probe.c\n");
     return rc;

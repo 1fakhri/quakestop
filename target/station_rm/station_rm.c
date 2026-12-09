@@ -17,9 +17,12 @@
  *            unread packet). One outstanding read per descriptor (EBUSY otherwise).
  *   devctl() DCMD_QS_HEALTH -> qs_health_info_t (any opener); DCMD_QS_INJECT <- qs_inject_cmd_t
  *            (writer uid or root; EPERM otherwise). See qs_devctl.h.
- * A 100 ms timer pulse re-evaluates each station's live flags (STALE when no packet for > 1 s)
- * and sends a QS_ST_HEALTH qs_status_t to qs/statusd whenever a station's flags change
- * (non-fatal when statusd is absent; sent from the pulse handler, never from the write path).
+ * A 100 ms timer pulse re-evaluates each station's live flags (STALE when no packet for > 1 s of
+ * monotonic time) and, whenever a station's flags change, posts a QS_ST_HEALTH qs_status_t to a
+ * qs_link (common/qs_link.h): a bounded drop-oldest queue drained by a separate SCHED_FIFO 10
+ * thread that owns the qs/statusd connection and bounds every MsgSend with TimerTimeout. No
+ * resource-manager thread ever blocks on statusd: a hung or dead statusd costs queue slots only.
+ * Handlers never print (stdout can block); -v logs flag changes from the tick only.
  *
  * Usage: station_rm [-u writer_uid] [-p prio] [-v] NET.STA [NET.STA ...]
  * The station index reported to statusd is the argument order (0-based). */
@@ -47,10 +50,13 @@ struct station_ocb;
 #include "qs_time.h"
 #include "qs_devctl.h"
 #include "station_core.h"
+#include "qs_link.h"
 
 #define QS_MAX_STATIONS 32
 #define QS_WRITE_MAX    8
 #define QS_RM_PRIO      50
+#define QS_STATUS_PRIO  10     /* statusd sender thread: below every decision-path thread */
+#define QS_STATUS_TMO_MS 200   /* bound on each MsgSend to statusd */
 
 typedef struct station_ocb {
     iofunc_ocb_t hdr;                 /* must be first */
@@ -137,10 +143,7 @@ static int st_open(resmgr_context_t *ctp, io_open_t *msg, station_t *st, void *e
     uid_t euid;
     int rc = client_euid(ctp, &euid);
     if (rc != EOK) return rc;
-    if (euid != g_writer_uid) {
-        if (g_verbose) printf("station_rm: %s: write open refused for uid %d\n", st->id, (int)euid);
-        return EACCES;
-    }
+    if (euid != g_writer_uid) return EACCES;
     pthread_mutex_lock(&st->open_mu);
     if (st->hdr.wcount > 0) rc = EBUSY;          /* single writer */
     else rc = iofunc_open_default(ctp, msg, &st->hdr, extra);
@@ -177,14 +180,14 @@ static int st_write(resmgr_context_t *ctp, io_write_t *msg, station_ocb_t *ocb)
     if (resmgr_msgget(ctp, pk, nbytes, sizeof(msg->i)) != (ssize_t)nbytes) return EFAULT;
 
     station_t *st = ocb->st;
-    uint64_t now = qs_wall_ns();
+    uint64_t now = qs_wall_ns(), now_mono = qs_now_ns();
     int accepted = 0;
     pthread_mutex_lock(&st->mu);
     for (size_t i = 0; i < nbytes / sizeof(qs_pkt_t); i++)
-        if (qs_station_ingest(&st->core, &pk[i], now) == 1) accepted++;
+        if (qs_station_ingest(&st->core, &pk[i], now, now_mono) == 1) accepted++;
     if (accepted) wake_readers(st);
     pthread_mutex_unlock(&st->mu);
-    if (accepted) iofunc_notify_trigger(st->notify, 1, IOFUNC_NOTIFY_INPUT);
+    if (accepted) iofunc_notify_trigger_strict(ctp, st->notify, 1, IOFUNC_NOTIFY_INPUT);
 
     _IO_SET_WRITE_NBYTES(ctp, nbytes);
     return EOK;
@@ -215,20 +218,42 @@ static int st_read(resmgr_context_t *ctp, io_read_t *msg, station_ocb_t *ocb)
     return _RESMGR_NOREPLY;
 }
 
-/* A parked reader got a signal or timeout: release it with EINTR. */
+/* A client wants to unblock (signal or timeout). iofunc_unblock_default first releases a client
+ * blocked on an iofunc lock; otherwise, if ctp->rcvid (the unblocking client) is this OCB's
+ * parked reader (or the parked reader has an unblock request pending), reply EINTR. */
 static int st_unblock(resmgr_context_t *ctp, io_pulse_t *msg, station_ocb_t *ocb)
 {
+    int rc = iofunc_unblock_default(ctp, msg, &ocb->hdr);
+    if (rc != _RESMGR_DEFAULT) return rc;
     station_t *st = ocb->st;
-    struct _msg_info info;
     pthread_mutex_lock(&st->mu);
-    if (ocb->blocked && MsgInfo(ocb->blocked, &info) != -1 && (info.flags & _NTO_MI_UNBLOCK_REQ)) {
+    struct _msg_info bi;
+    if (ocb->blocked && (ocb->blocked == ctp->rcvid ||
+                         (MsgInfo(ocb->blocked, &bi) != -1 && (bi.flags & _NTO_MI_UNBLOCK_REQ)))) {
         MsgError(ocb->blocked, EINTR);
         ocb->blocked = 0;
-        pthread_mutex_unlock(&st->mu);
-        return _RESMGR_NOREPLY;
     }
     pthread_mutex_unlock(&st->mu);
-    return iofunc_unblock_default(ctp, msg, &ocb->hdr);
+    return _RESMGR_NOREPLY;
+}
+
+/* One connection to this OCB closes (the OCB may live on through a dup'ed fd): release a reader
+ * parked through that connection (EBADF) and its select() arming, then the iofunc default. */
+static int st_close_dup(resmgr_context_t *ctp, io_close_t *msg, station_ocb_t *ocb)
+{
+    station_t *st = ocb->st;
+    pthread_mutex_lock(&st->mu);
+    if (ocb->blocked) {
+        struct _msg_info bi;
+        if (MsgInfo(ocb->blocked, &bi) == -1 ||
+            (bi.pid == ctp->info.pid && bi.coid == ctp->info.coid)) {
+            MsgError(ocb->blocked, EBADF);
+            ocb->blocked = 0;
+        }
+    }
+    pthread_mutex_unlock(&st->mu);
+    iofunc_notify_remove(ctp, st->notify);
+    return iofunc_close_dup_default(ctp, msg, &ocb->hdr);
 }
 
 /* ---------- io: select()/poll() ---------- */
@@ -247,7 +272,7 @@ static int st_notify(resmgr_context_t *ctp, io_notify_t *msg, station_ocb_t *ocb
 
 static int st_close_ocb(resmgr_context_t *ctp, void *reserved, station_ocb_t *ocb)
 {
-    iofunc_notify_remove(ctp, ocb->st->notify);
+    iofunc_notify_remove(ctp, ocb->st->notify);   /* also covers a client that died */
     return iofunc_close_ocb_default(ctp, reserved, &ocb->hdr);
 }
 
@@ -267,7 +292,7 @@ static int st_devctl(resmgr_context_t *ctp, io_devctl_t *msg, station_ocb_t *ocb
         qs_health_info_t hi;
         if (msg->i.nbytes < sizeof hi) return EINVAL;
         pthread_mutex_lock(&st->mu);
-        qs_station_info(&st->core, qs_wall_ns(), &hi);
+        qs_station_info(&st->core, qs_now_ns(), &hi);
         hi.reader_lost = st->lost_closed;
         for (station_ocb_t *o = st->ocbs; o; o = o->next) {
             hi.reader_lost += o->lost;
@@ -288,8 +313,7 @@ static int st_devctl(resmgr_context_t *ctp, io_devctl_t *msg, station_ocb_t *ocb
         pthread_mutex_lock(&st->mu);
         rc = qs_station_set_inject(&st->core, cmd.mode);
         pthread_mutex_unlock(&st->mu);
-        if (rc != 0) return EINVAL;
-        printf("station_rm: %s: inject mode %u (uid %d)\n", st->id, cmd.mode, (int)euid);
+        if (rc != 0) return EINVAL;   /* the active mode is visible in DCMD_QS_HEALTH */
         break;
     }
     default:
@@ -300,52 +324,32 @@ static int st_devctl(resmgr_context_t *ctp, io_devctl_t *msg, station_ocb_t *ocb
     return _RESMGR_PTR(ctp, &msg->o, sizeof msg->o + nbytes);
 }
 
-/* ---------- 100 ms health tick -> statusd ---------- */
+/* ---------- 100 ms health tick -> statusd (via the non-blocking qs_link) ---------- */
 
-static pthread_mutex_t g_status_mu = PTHREAD_MUTEX_INITIALIZER;
-static int g_statusd = -1;
-static uint64_t g_statusd_retry_ns;
+static qs_link_t *g_statusd;
 
-static void send_health(const station_t *st, uint16_t flags, uint64_t now)
+static int health_tick(message_context_t *ctp, int code, unsigned flags, void *handle)
 {
-    pthread_mutex_lock(&g_status_mu);
-    if (g_statusd < 0 && qs_now_ns() >= g_statusd_retry_ns) {
-        g_statusd = name_open(QS_CH_STATUSD, 0);
-        if (g_statusd < 0) g_statusd_retry_ns = qs_now_ns() + QS_NS_PER_S;
-    }
-    if (g_statusd >= 0) {
+    (void)ctp; (void)code; (void)flags; (void)handle;
+    uint64_t now_mono = qs_now_ns(), now = qs_wall_ns();
+    for (int i = 0; i < g_nst; i++) {
+        station_t *st = g_st[i];
+        pthread_mutex_lock(&st->mu);
+        uint16_t f = qs_station_flags_now(&st->core, now_mono);
+        int changed = f != st->reported;
+        st->reported = f;
+        pthread_mutex_unlock(&st->mu);
+        if (!changed) continue;
         qs_status_t m;
         memset(&m, 0, sizeof m);
         m.type = QS_ST_HEALTH;
         m.source = (uint16_t)st->index;
         m.t_ns = now;
         m.u.health.station = (uint16_t)st->index;
-        m.u.health.flags = flags;
+        m.u.health.flags = f;
         m.u.health.lta = 0.0f;          /* STA/LTA state lives in the detector */
-        if (MsgSend(g_statusd, &m, sizeof m, NULL, 0) == -1) {
-            name_close(g_statusd);
-            g_statusd = -1;
-            g_statusd_retry_ns = qs_now_ns() + QS_NS_PER_S;
-        }
-    }
-    pthread_mutex_unlock(&g_status_mu);
-}
-
-static int health_tick(message_context_t *ctp, int code, unsigned flags, void *handle)
-{
-    (void)ctp; (void)code; (void)flags; (void)handle;
-    uint64_t now = qs_wall_ns();
-    for (int i = 0; i < g_nst; i++) {
-        station_t *st = g_st[i];
-        pthread_mutex_lock(&st->mu);
-        uint16_t f = qs_station_flags_now(&st->core, now);
-        int changed = f != st->reported;
-        st->reported = f;
-        pthread_mutex_unlock(&st->mu);
-        if (changed) {
-            if (g_verbose) printf("station_rm: %s: flags 0x%02x\n", st->id, f);
-            send_health(st, f, now);
-        }
+        qs_link_post(g_statusd, &m, sizeof m);   /* never blocks */
+        if (g_verbose) printf("station_rm: %s: flags 0x%02x\n", st->id, f);
     }
     return 0;
 }
@@ -399,6 +403,7 @@ int main(int argc, char **argv)
     g_io.notify = st_notify;
     g_io.devctl = st_devctl;
     g_io.unblock = st_unblock;
+    g_io.close_dup = st_close_dup;
 
     g_ocb_funcs.nfuncs = _IOFUNC_NFUNCS;
     g_ocb_funcs.ocb_calloc = ocb_calloc;
@@ -443,7 +448,10 @@ int main(int argc, char **argv)
     timer_t tid;
     if (timer_create(CLOCK_MONOTONIC, &ev, &tid) == -1) { perror("station_rm: timer_create"); return 1; }
     struct itimerspec its = { .it_value = { 0, 100000000 }, .it_interval = { 0, 100000000 } };
-    timer_settime(tid, 0, &its, NULL);
+    if (timer_settime(tid, 0, &its, NULL) == -1) { perror("station_rm: timer_settime"); return 1; }
+
+    g_statusd = qs_link_start(QS_CH_STATUSD, QS_STATUS_PRIO, QS_STATUS_TMO_MS);
+    if (!g_statusd) { perror("station_rm: statusd link thread"); return 1; }
 
     /* Thread pool: SCHED_FIFO prio, 2..4 idle threads, at most 8. */
     pthread_attr_t pattr;

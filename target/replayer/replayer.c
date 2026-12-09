@@ -16,12 +16,21 @@
  * its own link delay. A pulse writes every packet of that station that is due (catching up if
  * a pulse was late). A separate 100 ms timer drives QS_PC_TICK.
  *
- * Who gets what:
+ * --speed is a uniform time-lapse: origins, the link delay and delivery all scale by 1/speed
+ * (a 40 ms link appears as 20 ms at --speed 2). Timing claims are made at speed 1 only.
+ *
+ * Who gets what (never blocking the replay loop; see common/qs_link.h):
  *   QS_PC_TICK pulse (value = tick index, 100 ms of record time each) -> qs/detector, if it
- *     exists (name_open retried once per second; absent detector is not an error). It lets the
- *     detector run its time-based checks in step with the replay even while no packet arrives.
+ *     exists. The connection is opened by a link thread (retried once per second; an absent
+ *     detector is not an error); the replay loop only calls MsgSendPulse. It lets the detector
+ *     run its time-based checks in step with the replay even while no packet arrives.
  *   qs_replay_status_t QS_REPLAY_START before the first packet and QS_REPLAY_END (or _ABORT on
- *     SIGINT/SIGTERM/write error) at the end -> qs/statusd via MsgSend (non-fatal if absent).
+ *     SIGINT/SIGTERM/write error) at the end -> qs/statusd, queued to a SCHED_FIFO 10 link
+ *     thread that bounds each MsgSend with TimerTimeout; at exit the replayer waits at most
+ *     500 ms for the queue to drain. Non-fatal if statusd is absent or hung.
+ * --uid N: before setuid(N) the replayer keeps PROCMGR_AID_CONNECTION for the non-root domain
+ *   (QNX 8 grants it to root only, and it is needed to connect/pulse to root-owned channels
+ *   such as qs/detector and qs/statusd), then denies and locks every root-domain ability.
  * Exit status: 0 complete, 1 setup error, 3 aborted. */
 #include <ctype.h>
 #include <dirent.h>
@@ -43,9 +52,13 @@
 #include "qs_time.h"
 #include "qsr.h"
 #include "schedule.h"
+#include "qs_link.h"
+#include <sys/procmgr.h>
 
 #define MAX_ST      32
 #define SLACK_NS    2000000ull     /* a pulse up to 2 ms early still delivers (tick rounding) */
+#define LINK_PRIO   10             /* status/detector link threads: below the replay loop */
+#define LINK_TMO_MS 200
 
 typedef struct {
     qs_qsr_t q;
@@ -87,7 +100,12 @@ static int load_event(const char *corpus, const char *event)
     while ((de = readdir(d)) != NULL) {
         size_t l = strlen(de->d_name);
         if (l < 5 || strcmp(de->d_name + l - 4, ".qsr") != 0) continue;
-        if (n == MAX_ST) { fprintf(stderr, "replayer: more than %d stations in %s\n", MAX_ST, dir); break; }
+        if (n == MAX_ST) {
+            fprintf(stderr, "replayer: more than %d .qsr files in %s\n", MAX_ST, dir);
+            for (int i = 0; i < n; i++) free(names[i]);
+            closedir(d);
+            return -1;
+        }
         names[n++] = strdup(de->d_name);
     }
     closedir(d);
@@ -108,15 +126,12 @@ static int load_event(const char *corpus, const char *event)
     return 0;
 }
 
-/* ---- statusd / detector connections (both optional) ---- */
-static int g_statusd = -1;
-static int g_detector = -1;
-static uint64_t g_detector_retry_ns;
+/* ---- statusd / detector links (both optional, never blocking the replay loop) ---- */
+static qs_link_t *g_statusd;
+static qs_link_t *g_detector;
 
-static void send_replay_status(uint32_t phase, const char *event, uint64_t t0, float speed)
+static void post_replay_status(uint32_t phase, const char *event, uint64_t t0, float speed)
 {
-    if (g_statusd < 0) g_statusd = name_open(QS_CH_STATUSD, 0);
-    if (g_statusd < 0) return;
     qs_replay_status_t m;
     memset(&m, 0, sizeof m);
     m.type = QS_ST_REPLAY;
@@ -127,26 +142,26 @@ static void send_replay_status(uint32_t phase, const char *event, uint64_t t0, f
     m.speed = speed;
     for (int i = 0; i < g_n; i++) { m.pkts_sent += g_st[i].sent; m.pkts_gap += g_st[i].gaps; }
     snprintf(m.corpus_id, sizeof m.corpus_id, "%s", event);
-    if (MsgSend(g_statusd, &m, sizeof m, NULL, 0) == -1) {
-        fprintf(stderr, "replayer: statusd send failed: %s (continuing)\n", strerror(errno));
-        name_close(g_statusd);
-        g_statusd = -1;
-    }
+    qs_link_post(g_statusd, &m, sizeof m);
 }
 
 static void send_tick(uint32_t tick)
 {
-    uint64_t now = qs_now_ns();
-    if (g_detector < 0) {
-        if (now < g_detector_retry_ns) return;
-        g_detector = name_open(QS_CH_DETECTOR, 0);
-        if (g_detector < 0) { g_detector_retry_ns = now + QS_NS_PER_S; return; }
-    }
-    if (MsgSendPulse(g_detector, -1, QS_PC_TICK, (int)tick) == -1) {
-        name_close(g_detector);
-        g_detector = -1;
-        g_detector_retry_ns = now + QS_NS_PER_S;
-    }
+    int coid = qs_link_coid(g_detector);
+    if (coid < 0) return;
+    if (MsgSendPulse(coid, -1, QS_PC_TICK, (int)tick) == -1) qs_link_broken(g_detector, errno);
+}
+
+/* Keep only what a non-root replayer needs, then become uid. */
+static int drop_to_uid(uid_t uid)
+{
+    if (procmgr_ability(0, PROCMGR_ADN_NONROOT | PROCMGR_AOP_ALLOW | PROCMGR_AID_CONNECTION,
+                        PROCMGR_AID_EOL) != EOK)
+        fprintf(stderr, "replayer: procmgr_ability(CONNECTION) failed: ticks/status to root channels will fail\n");
+    if (setuid(uid) == -1) { perror("replayer: setuid"); return -1; }
+    if (procmgr_ability(0, PROCMGR_ADN_ROOT | PROCMGR_AOP_DENY | PROCMGR_AOP_LOCK | PROCMGR_AID_EOL) != EOK)
+        fprintf(stderr, "replayer: could not lock root abilities (continuing)\n");
+    return 0;
 }
 
 static struct timespec ts_of(uint64_t ns)
@@ -197,7 +212,11 @@ int main(int argc, char **argv)
     struct sched_param sp = { .sched_priority = prio };
     if ((errno = pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp)) != EOK)
         perror("replayer: SCHED_FIFO");
-    if (uid >= 0 && setuid((uid_t)uid) == -1) { perror("replayer: setuid"); return 1; }
+    if (uid >= 0 && drop_to_uid((uid_t)uid) != 0) return 1;
+
+    g_statusd = qs_link_start(QS_CH_STATUSD, LINK_PRIO, LINK_TMO_MS);
+    g_detector = qs_link_start(QS_CH_DETECTOR, LINK_PRIO, LINK_TMO_MS);
+    if (!g_statusd || !g_detector) { perror("replayer: link threads"); return 1; }
 
     for (int i = 0; i < g_n; i++) {
         rstation_t *s = &g_st[i];
@@ -242,9 +261,9 @@ int main(int argc, char **argv)
     timer_t tick_timer;
     if (timer_create(CLOCK_MONOTONIC, &tev, &tick_timer) == -1) { perror("replayer: timer_create"); return 1; }
     struct itimerspec tits = { ts_of(m0), ts_of(period) };
-    timer_settime(tick_timer, TIMER_ABSTIME, &tits, NULL);
+    if (timer_settime(tick_timer, TIMER_ABSTIME, &tits, NULL) == -1) { perror("replayer: timer_settime"); return 1; }
 
-    send_replay_status(QS_REPLAY_START, event, w0, (float)speed);
+    post_replay_status(QS_REPLAY_START, event, w0, (float)speed);
     printf("replayer: start event=%s stations=%d speed=%.2f t0_ns=%llu\n", event, g_n, speed,
            (unsigned long long)w0);
 
@@ -293,7 +312,9 @@ int main(int argc, char **argv)
     timer_delete(tick_timer);
 
     int aborted = g_stop || failed;
-    send_replay_status(aborted ? QS_REPLAY_ABORT : QS_REPLAY_END, event, w0, (float)speed);
+    post_replay_status(aborted ? QS_REPLAY_ABORT : QS_REPLAY_END, event, w0, (float)speed);
+    if (qs_link_flush(g_statusd, 500) != 0)
+        fprintf(stderr, "replayer: statusd did not take the end status within 500 ms\n");
     for (int i = 0; i < g_n; i++) {
         rstation_t *s = &g_st[i];
         printf("replayer: %s.%s sent=%u gaps=%u max_late_ms=%.3f\n", s->q.net, s->q.sta, s->sent,

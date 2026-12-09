@@ -51,7 +51,7 @@ static int pkt_valid(const qs_pkt_t *p)
     return 1;
 }
 
-int qs_station_ingest(qs_station_t *s, const qs_pkt_t *in, uint64_t now_ns)
+int qs_station_ingest(qs_station_t *s, const qs_pkt_t *in, uint64_t now_ns, uint64_t now_mono_ns)
 {
     if (!pkt_valid(in)) { s->pkts_rejected++; return -1; }
     qs_pkt_t p = *in;
@@ -83,18 +83,19 @@ int qs_station_ingest(qs_station_t *s, const qs_pkt_t *in, uint64_t now_ns)
     p.flags = qs_health_update(&s->health, &p, now_ns);   /* writer flags ignored */
     qs_ring_push(&s->ring, &p);
     s->last_flags = p.flags;
-    s->last_arrival_ns = now_ns;   /* receipt time here; QS_INJ_GAP drops do not refresh it */
+    s->last_arrival_ns = now_ns;        /* receipt time here (wall, reported) */
+    s->last_rx_mono_ns = now_mono_ns;   /* STALE clock; QS_INJ_GAP drops refresh neither */
     s->last_seq = p.seq;
     s->pkts_in++;
     if (p.flags & QS_H_GAP) s->pkts_gap++;
     return 1;
 }
 
-uint16_t qs_station_flags_now(const qs_station_t *s, uint64_t now_ns)
+uint16_t qs_station_flags_now(const qs_station_t *s, uint64_t now_mono_ns)
 {
     uint16_t f = s->last_flags;
-    uint64_t last = s->last_arrival_ns;
-    if (last && now_ns > last && now_ns - last > QS_STALE_NS) f |= QS_H_STALE;
+    uint64_t last = s->last_rx_mono_ns;
+    if (last && now_mono_ns > last && now_mono_ns - last > QS_STALE_NS) f |= QS_H_STALE;
     return f;
 }
 
@@ -109,10 +110,10 @@ int qs_station_set_inject(qs_station_t *s, uint32_t mode)
     return 0;
 }
 
-void qs_station_info(const qs_station_t *s, uint64_t now_ns, qs_health_info_t *out)
+void qs_station_info(const qs_station_t *s, uint64_t now_mono_ns, qs_health_info_t *out)
 {
     memset(out, 0, sizeof *out);
-    out->flags = qs_station_flags_now(s, now_ns);
+    out->flags = qs_station_flags_now(s, now_mono_ns);
     out->inject = (uint16_t)s->inject;
     out->last_seq = s->last_seq;
     out->t_last_arrival_ns = s->last_arrival_ns;

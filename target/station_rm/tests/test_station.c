@@ -6,6 +6,8 @@
 
 #define MS 1000000ull
 #define T0 (1700000000ull * QS_NS_PER_S)
+/* Monotonic clock used for STALE: an arbitrary base unrelated to the wall clock. */
+#define MONO(wall) ((wall) - T0 + 5000ull * QS_NS_PER_S)
 
 /* A 10-sample packet of low-level noise, origin T0 + seq*100 ms, arriving 40 ms later. */
 static qs_pkt_t mk(uint32_t seq)
@@ -30,7 +32,7 @@ static void ring_every_reader_sees_every_packet(void)
     static qs_station_t s;
     qs_station_init(&s);
     uint64_t a = s.ring.head, b = s.ring.head;   /* two readers opened before any write */
-    for (uint32_t k = 0; k < 20; k++) { qs_pkt_t p = mk(k); CHECK(qs_station_ingest(&s, &p, now_of(&p)) == 1); }
+    for (uint32_t k = 0; k < 20; k++) { qs_pkt_t p = mk(k); CHECK(qs_station_ingest(&s, &p, now_of(&p), MONO(now_of(&p))) == 1); }
     uint32_t lost = 0; qs_pkt_t out; int na = 0, nb = 0; uint32_t last = 0; int order_ok = 1;
     while (qs_ring_next(&s.ring, &a, &out, &lost)) { if (na && out.seq != last + 1) order_ok = 0; last = out.seq; na++; }
     while (qs_ring_next(&s.ring, &b, &out, &lost)) nb++;
@@ -42,7 +44,7 @@ static void ring_every_reader_sees_every_packet(void)
     /* a reader opening now starts at the head: it sees only later packets */
     uint64_t c = s.ring.head;
     CHECK(!qs_ring_ready(&s.ring, c));
-    qs_pkt_t p = mk(20); qs_station_ingest(&s, &p, now_of(&p));
+    qs_pkt_t p = mk(20); qs_station_ingest(&s, &p, now_of(&p), MONO(now_of(&p)));
     CHECK(qs_ring_ready(&s.ring, c));
     CHECK(qs_ring_next(&s.ring, &c, &out, &lost) == 1 && out.seq == 20);
 }
@@ -54,7 +56,7 @@ static void ring_overrun_marks_gap_for_slow_reader_only(void)
     uint64_t slow = s.ring.head, fast = s.ring.head;
     uint32_t lost_slow = 0, lost_fast = 0; qs_pkt_t out;
     for (uint32_t k = 0; k < QS_RING_LEN + 10; k++) {
-        qs_pkt_t p = mk(k); qs_station_ingest(&s, &p, now_of(&p));
+        qs_pkt_t p = mk(k); qs_station_ingest(&s, &p, now_of(&p), MONO(now_of(&p)));
         while (qs_ring_next(&s.ring, &fast, &out, &lost_fast)) CHECK(!(out.flags & QS_H_GAP));
     }
     CHECK(lost_fast == 0);
@@ -72,7 +74,7 @@ static void ingest_stamps_arrival_and_ignores_writer_flags(void)
     qs_station_init(&s);
     qs_pkt_t p = mk(0); p.t_arrival_ns = 0; p.flags = QS_H_FLAT | QS_H_SKEW;
     uint64_t now = T0 + 55 * MS;
-    CHECK(qs_station_ingest(&s, &p, now) == 1);
+    CHECK(qs_station_ingest(&s, &p, now, MONO(now)) == 1);
     uint64_t cur = 0; uint32_t lost = 0; qs_pkt_t out;
     CHECK(qs_ring_next(&s.ring, &cur, &out, &lost) == 1);
     CHECK(out.t_arrival_ns == now);
@@ -85,22 +87,22 @@ static void out_of_order_duplicate_late_skew(void)
     static qs_station_t s;
     qs_station_init(&s);
     qs_pkt_t p;
-    p = mk(100); qs_station_ingest(&s, &p, now_of(&p));
+    p = mk(100); qs_station_ingest(&s, &p, now_of(&p), MONO(now_of(&p)));
     CHECK(!(s.last_flags & QS_H_GAP));
-    p = mk(50);  qs_station_ingest(&s, &p, now_of(&p));          /* out of order */
+    p = mk(50);  qs_station_ingest(&s, &p, now_of(&p), MONO(now_of(&p)));          /* out of order */
     CHECK(s.last_flags & QS_H_GAP);
-    p = mk(50);  qs_station_ingest(&s, &p, now_of(&p));          /* duplicate */
+    p = mk(50);  qs_station_ingest(&s, &p, now_of(&p), MONO(now_of(&p)));          /* duplicate */
     CHECK(s.last_flags & QS_H_GAP);
-    p = mk(51);  qs_station_ingest(&s, &p, now_of(&p));          /* back in sequence */
+    p = mk(51);  qs_station_ingest(&s, &p, now_of(&p), MONO(now_of(&p)));          /* back in sequence */
     CHECK(!(s.last_flags & QS_H_GAP));
     p = mk(52);  p.t_arrival_ns = p.t_origin_ns + 1500 * MS;    /* late */
-    qs_station_ingest(&s, &p, p.t_arrival_ns);
+    qs_station_ingest(&s, &p, p.t_arrival_ns, MONO(p.t_arrival_ns));
     CHECK(s.last_flags & QS_H_STALE);
     p = mk(53);  p.t_arrival_ns = p.t_origin_ns - 500 * MS;     /* station clock ahead */
-    qs_station_ingest(&s, &p, p.t_arrival_ns);
+    qs_station_ingest(&s, &p, p.t_arrival_ns, MONO(p.t_arrival_ns));
     CHECK(s.last_flags & QS_H_SKEW);
     CHECK(s.pkts_gap == 2);
-    qs_health_info_t hi; qs_station_info(&s, p.t_arrival_ns, &hi);
+    qs_health_info_t hi; qs_station_info(&s, MONO(p.t_arrival_ns), &hi);
     CHECK(hi.pkts_in == 6 && hi.pkts_gap == 2 && hi.last_seq == 53);
     CHECK(hi.flags & QS_H_SKEW);
 }
@@ -109,13 +111,13 @@ static void rejects_bad_packets(void)
 {
     static qs_station_t s;
     qs_station_init(&s);
-    qs_pkt_t p = mk(0); qs_station_ingest(&s, &p, now_of(&p));
-    p = mk(1); p.n = 0;               CHECK(qs_station_ingest(&s, &p, now_of(&p)) == -1);
-    p = mk(1); p.n = QS_PKT_MAX + 1;  CHECK(qs_station_ingest(&s, &p, now_of(&p)) == -1);
-    p = mk(1); p.e[3] = NAN;       CHECK(qs_station_ingest(&s, &p, now_of(&p)) == -1);
-    p = mk(1); p.z[0] = INFINITY;    CHECK(qs_station_ingest(&s, &p, now_of(&p)) == -1);
+    qs_pkt_t p = mk(0); qs_station_ingest(&s, &p, now_of(&p), MONO(now_of(&p)));
+    p = mk(1); p.n = 0;               CHECK(qs_station_ingest(&s, &p, now_of(&p), MONO(now_of(&p))) == -1);
+    p = mk(1); p.n = QS_PKT_MAX + 1;  CHECK(qs_station_ingest(&s, &p, now_of(&p), MONO(now_of(&p))) == -1);
+    p = mk(1); p.e[3] = NAN;       CHECK(qs_station_ingest(&s, &p, now_of(&p), MONO(now_of(&p))) == -1);
+    p = mk(1); p.z[0] = INFINITY;    CHECK(qs_station_ingest(&s, &p, now_of(&p), MONO(now_of(&p))) == -1);
     CHECK(s.pkts_rejected == 4 && s.pkts_in == 1 && s.ring.head == 1);
-    p = mk(2); CHECK(qs_station_ingest(&s, &p, now_of(&p)) == 1);
+    p = mk(2); CHECK(qs_station_ingest(&s, &p, now_of(&p), MONO(now_of(&p))) == 1);
     CHECK(s.last_flags & QS_H_GAP);  /* seq 0 -> 2 */
 }
 
@@ -123,10 +125,10 @@ static void stale_when_no_packets(void)
 {
     static qs_station_t s;
     qs_station_init(&s);
-    CHECK(qs_station_flags_now(&s, T0) == 0);   /* never started: not stale */
-    qs_pkt_t p = mk(0); qs_station_ingest(&s, &p, now_of(&p));
-    CHECK(!(qs_station_flags_now(&s, p.t_arrival_ns + 900 * MS) & QS_H_STALE));
-    CHECK(qs_station_flags_now(&s, p.t_arrival_ns + 1100 * MS) & QS_H_STALE);
+    CHECK(qs_station_flags_now(&s, MONO(T0)) == 0);   /* never started: not stale */
+    qs_pkt_t p = mk(0); qs_station_ingest(&s, &p, now_of(&p), MONO(now_of(&p)));
+    CHECK(!(qs_station_flags_now(&s, MONO(p.t_arrival_ns + 900 * MS)) & QS_H_STALE));
+    CHECK(qs_station_flags_now(&s, MONO(p.t_arrival_ns + 1100 * MS)) & QS_H_STALE);
 }
 
 /* DCMD_QS_INJECT flatline must raise QS_H_FLAT within 1.1 s (10 packets + one tick of delay). */
@@ -135,22 +137,22 @@ static void inject_flatline_sets_flat_within_1s(void)
     static qs_station_t s;
     qs_station_init(&s);
     uint32_t k = 0; qs_pkt_t p;
-    for (; k < 30; k++) { p = mk(k); qs_station_ingest(&s, &p, now_of(&p)); }
+    for (; k < 30; k++) { p = mk(k); qs_station_ingest(&s, &p, now_of(&p), MONO(now_of(&p))); }
     CHECK(!(s.last_flags & QS_H_FLAT));
     CHECK(qs_station_set_inject(&s, QS_INJ_FLATLINE) == 0);
     int pk = -1;
     for (int i = 0; i < 20; i++, k++) {
-        p = mk(k); qs_station_ingest(&s, &p, now_of(&p));
+        p = mk(k); qs_station_ingest(&s, &p, now_of(&p), MONO(now_of(&p)));
         if (pk < 0 && (s.last_flags & QS_H_FLAT)) pk = i + 1;
     }
     CHECK(pk > 0 && pk <= 10);                       /* <= 1.0 s of packets */
     uint64_t cur = s.ring.head - 1; uint32_t lost = 0; qs_pkt_t out;
     qs_ring_next(&s.ring, &cur, &out, &lost);
     CHECK(out.z[0] == out.z[9] && out.n_[0] == out.n_[9]);   /* readers see the stuck sensor */
-    qs_health_info_t hi; qs_station_info(&s, now_of(&p), &hi);
+    qs_health_info_t hi; qs_station_info(&s, MONO(now_of(&p)), &hi);
     CHECK(hi.inject == QS_INJ_FLATLINE && (hi.flags & QS_H_FLAT));
     CHECK(qs_station_set_inject(&s, QS_INJ_CLEAR) == 0);
-    p = mk(k++); qs_station_ingest(&s, &p, now_of(&p));
+    p = mk(k++); qs_station_ingest(&s, &p, now_of(&p), MONO(now_of(&p)));
     CHECK(!(s.last_flags & QS_H_FLAT));
 }
 
@@ -158,15 +160,15 @@ static void inject_gap_drops_then_flags_gap(void)
 {
     static qs_station_t s;
     qs_station_init(&s);
-    qs_pkt_t p = mk(0); qs_station_ingest(&s, &p, now_of(&p));
+    qs_pkt_t p = mk(0); qs_station_ingest(&s, &p, now_of(&p), MONO(now_of(&p)));
     qs_station_set_inject(&s, QS_INJ_GAP);
-    for (uint32_t k = 1; k <= 15; k++) { p = mk(k); CHECK(qs_station_ingest(&s, &p, now_of(&p)) == 0); }
+    for (uint32_t k = 1; k <= 15; k++) { p = mk(k); CHECK(qs_station_ingest(&s, &p, now_of(&p), MONO(now_of(&p))) == 0); }
     CHECK(s.pkts_dropped == 15 && s.ring.head == 1);
-    CHECK(qs_station_flags_now(&s, now_of(&p)) & QS_H_STALE);
+    CHECK(qs_station_flags_now(&s, MONO(now_of(&p))) & QS_H_STALE);
     qs_station_set_inject(&s, QS_INJ_CLEAR);
-    p = mk(16); CHECK(qs_station_ingest(&s, &p, now_of(&p)) == 1);
+    p = mk(16); CHECK(qs_station_ingest(&s, &p, now_of(&p), MONO(now_of(&p))) == 1);
     CHECK(s.last_flags & QS_H_GAP);
-    CHECK(!(qs_station_flags_now(&s, now_of(&p)) & QS_H_STALE));
+    CHECK(!(qs_station_flags_now(&s, MONO(now_of(&p))) & QS_H_STALE));
 }
 
 static void inject_spike_is_one_shot(void)
@@ -174,11 +176,11 @@ static void inject_spike_is_one_shot(void)
     static qs_station_t s;
     qs_station_init(&s);
     uint32_t k = 0; qs_pkt_t p;
-    for (; k < 30; k++) { p = mk(k); qs_station_ingest(&s, &p, now_of(&p)); }
+    for (; k < 30; k++) { p = mk(k); qs_station_ingest(&s, &p, now_of(&p), MONO(now_of(&p))); }
     qs_station_set_inject(&s, QS_INJ_SPIKE);
     int spikes = 0;
     for (int i = 0; i < 30; i++, k++) {
-        p = mk(k); qs_station_ingest(&s, &p, now_of(&p));
+        p = mk(k); qs_station_ingest(&s, &p, now_of(&p), MONO(now_of(&p)));
         if (s.last_flags & QS_H_SPIKE) spikes++;
         CHECK(!(s.last_flags & QS_H_EXCLUDE_MASK));   /* informational, never excludes */
     }
@@ -186,6 +188,25 @@ static void inject_spike_is_one_shot(void)
     CHECK(s.inject == QS_INJ_CLEAR);                  /* one-shot: back to clear */
     CHECK(qs_station_set_inject(&s, 99) == -1);
     CHECK(s.inject == QS_INJ_CLEAR);
+}
+
+/* STALE is judged on the monotonic clock: a wall-clock step (NTP/PTP correction) neither
+ * creates nor hides staleness. */
+static void stale_uses_monotonic_clock(void)
+{
+    static qs_station_t s;
+    qs_station_init(&s);
+    uint64_t mono = 100ull * QS_NS_PER_S;
+    qs_pkt_t p = mk(0);
+    qs_station_ingest(&s, &p, p.t_arrival_ns, mono);
+    /* wall jumps +10 s, only 300 ms of real (monotonic) time passes: not stale */
+    p = mk(1); p.t_origin_ns += 10ull * QS_NS_PER_S; p.t_arrival_ns += 10ull * QS_NS_PER_S;
+    qs_station_ingest(&s, &p, p.t_arrival_ns, mono + 100 * MS);
+    CHECK(!(qs_station_flags_now(&s, mono + 400 * MS) & QS_H_STALE));
+    qs_health_info_t hi; qs_station_info(&s, mono + 400 * MS, &hi);
+    CHECK(hi.t_last_arrival_ns == p.t_arrival_ns);   /* reported arrival stays wall clock */
+    /* wall steps back, monotonic advances 1.2 s with no packet: stale */
+    CHECK(qs_station_flags_now(&s, mono + 1300 * MS) & QS_H_STALE);
 }
 
 int main(void)
@@ -199,5 +220,6 @@ int main(void)
     TH_RUN(inject_flatline_sets_flat_within_1s);
     TH_RUN(inject_gap_drops_then_flags_gap);
     TH_RUN(inject_spike_is_one_shot);
+    TH_RUN(stale_uses_monotonic_clock);
     TH_DONE();
 }
