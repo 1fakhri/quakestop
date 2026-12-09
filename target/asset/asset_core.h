@@ -21,9 +21,13 @@
  * controller missed its control deadline), a train overrunning a line end, or qs_asset_fault() from
  * the glue: latched, fail-safe (safe state), cleared by reset. A fault is never reported as a clean
  * safe state.
- * Reset (QS_PC_RESET) is refused while the last heartbeat reported an event (level >= 1) and the
- * watchdog has not tripped: a safe state is never released, not even for one heartbeat, during an
- * event. Once heartbeats report level 0 (event closed), or the detector is gone (watchdog), it applies.
+ * Reset (QS_PC_RESET) is refused while a level is latched (level >= 1) and either the detector says
+ * the event is on (hb_level >= 1: its last heartbeat, raised by every DECISION so the window before
+ * the next heartbeat is covered) or the detector is gone (watchdog tripped: the event state is
+ * unknown, keep holding). A safe state is never released, not even for one heartbeat period, during
+ * an event. The detector's level-0 heartbeat after the event re-enables it. A FORCED reset (the
+ * operator's, QS_PC_RESET value 1) applies anyway, but never clears the watchdog: a train stays
+ * restricted (train.restricted_kmh, never accelerating) until heartbeats resume.
  * Trains: pos along [line_lo_km, line_hi_km]; normal running brakes for the terminal at the service
  * rate (at the stop rate if it is already behind the service curve), waits train.turnaround_s and
  * reverses. During an event a train that reaches a line end stays there. qs_asset_cfg_check() rejects
@@ -145,7 +149,8 @@ typedef struct {
     int      hb_seen;
     int      dirty, sig;          /* sig: reported fields at the last change (dirty detection) */
     int      fault_why;           /* QS_FAULT_* */
-    int      hb_level;            /* level carried by the last valid heartbeat, -1 = none yet */
+    int      hb_level;            /* detector's event level as last known: the last valid heartbeat's,
+                                   * raised (max) by each DECISION; -1 = none yet */
     uint32_t n_wd_trips, n_faults, n_raises;
     /* physics */
     double   v_ms;                /* train / escalator */
@@ -168,10 +173,17 @@ void qs_asset_step(qs_asset_t *a, uint64_t wall_ns, uint64_t mono_ns);
  * A heartbeat also feeds the watchdog (even when its level is invalid: the detector is alive). */
 int  qs_asset_decision(qs_asset_t *a, int level, uint64_t wall_ns, uint64_t mono_ns);
 int  qs_asset_heartbeat(qs_asset_t *a, int level, uint64_t wall_ns, uint64_t mono_ns);
-/* QS_PC_RESET: release the safe state, clear level / fault / t_cmd / t_safe (not the watchdog).
- * Returns 1 if applied, 0 if refused (event in progress: last heartbeat level >= 1, watchdog not
- * tripped; nothing changes). */
-int  qs_asset_reset(qs_asset_t *a, uint64_t wall_ns, uint64_t mono_ns);
+/* QS_PC_RESET: release the safe state, clear level / fault / t_cmd / t_safe (never the watchdog).
+ * What blocks a normal reset now (QS_RESET_BLOCK_*): */
+#define QS_RESET_BLOCK_NONE          0
+#define QS_RESET_BLOCK_EVENT_ACTIVE  1   /* level >= 1 and the detector reports the event (hb_level >= 1) */
+#define QS_RESET_BLOCK_DETECTOR_LOST 2   /* level >= 1 and the watchdog tripped (event state unknown) */
+int  qs_asset_reset_blocked(const qs_asset_t *a);
+/* Results */
+#define QS_RESET_REFUSED 0               /* blocked and not forced: nothing changed (no dirty, no stamps) */
+#define QS_RESET_APPLIED 1
+#define QS_RESET_FORCED  2               /* blocked, applied because forced */
+int  qs_asset_reset(qs_asset_t *a, int force, uint64_t wall_ns, uint64_t mono_ns);
 /* Glue-declared controller fault (latched, fail-safe); why = QS_FAULT_*. */
 void qs_asset_fault(qs_asset_t *a, int why, uint64_t wall_ns, uint64_t mono_ns);
 /* 1 if the reported state changed (state, level, wd, fault, safe, cmd) since the last call. */

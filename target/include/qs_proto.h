@@ -26,10 +26,17 @@ typedef struct {
 #define QS_PC_SETTINGS   7   /* statusd -> detector: re-read settings.conf; value = statusd's settings_rev */
 #define QS_PC_RESET      8   /* statusd / supervisor -> qs/asset/<id>: release a held safe state (operator
                               * "reset line", or the start of the next replay). value ignored (send 0).
-                              * Clears the latched level and a latched fault. REFUSED (logged
-                              * reset_refused, state untouched) while the detector's last heartbeat
-                              * reports an event in progress (level >= 1) and the watchdog has not
-                              * tripped: a safe state is never released during an event. */
+                              * Clears the latched level and a latched fault. value 0 = normal,
+                              * 1 = FORCE (operator only); other values are dropped.
+                              * Normal: REFUSED (logged reset_refused, nothing changes) while a level
+                              * is latched and either the detector reports the event (its last
+                              * heartbeat level, or a DECISION since, >= 1: RESET_REFUSED_EVENT_ACTIVE)
+                              * or it is gone (watchdog tripped, event state unknown:
+                              * RESET_REFUSED_DETECTOR_LOST). A safe state is never released
+                              * during an event; the level-0 heartbeat after event_end re-enables it.
+                              * Force: applies anyway (logged reset_forced), but the watchdog is
+                              * kept: trains stay restricted (25 km/h, no acceleration) until
+                              * heartbeats resume. */
 
 /* Pulse values that carry an event: QS_PC_TRIGGER (detector -> forecaster, lo = trigger station
  * index), QS_PC_DECISION to the forecaster (lo = level) and QS_PC_ESCALATE (forecaster -> detector,

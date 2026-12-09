@@ -13,7 +13,8 @@
  *
  * Restart: the physical and command state is kept in a shared-memory snapshot
  * (shm_open("/qs_asset_<id>"), 200 B, rewritten after every event and tick, checksummed so a write
- * torn by SIGKILL is detected). A restarted controller whose snapshot is valid, of the same id and
+ * torn by SIGKILL is detected). An object not owned by this euid, or open to group/other, is not
+ * trusted: logged snapshot_untrusted, unlinked, recreated (O_EXCL, 0600), no resume. A restarted controller whose snapshot is valid, of the same id and
  * kind and younger than 2 s resumes from it (log resumed=1): the kill_asset drill restarts a train
  * where it was, still braking, with its latched level, t_cmd and t_safe. Otherwise (or --fresh) it
  * starts from line.conf in its normal state and adopts the level from the next heartbeat.
@@ -27,8 +28,11 @@
  *    work, and the scheduling analysis has one number per process. Pulses:
  *      QS_PC_DECISION  (detector; value = level)   -> qs_asset_decision (t_cmd = receipt wall time)
  *      QS_PC_HEARTBEAT (detector every 50 ms; value = current level) -> qs_asset_heartbeat (watchdog)
- *      QS_PC_RESET     (statusd / supervisor)      -> qs_asset_reset (refused, logged reset_refused
- *                      reason=RESET_REFUSED_EVENT_ACTIVE, while heartbeats report an event)
+ *      QS_PC_RESET     (statusd / supervisor)      -> qs_asset_reset. value 0 normal: refused (logged
+ *                      reset_refused reason=RESET_REFUSED_EVENT_ACTIVE | RESET_REFUSED_DETECTOR_LOST)
+ *                      while a level is latched and the detector reports the event or is gone
+ *                      (watchdog). value 1 force (operator): applies anyway, logged reset_forced;
+ *                      the watchdog is kept, trains stay restricted. Other values are dropped.
  *    DECISION / HEARTBEAT / RESET are accepted only from a sender whose effective uid
  *    (ConnectClientInfo on the pulse's scoid) is root or the -u service uid; others are dropped
  *    and logged (pulse_dropped). The receipt times (wall + monotonic) are read right after
@@ -238,16 +242,31 @@ static void handle_pulse(const struct _pulse *p, uint64_t wall, uint64_t mono)
         rc = qs_asset_decision(&g_a, value, wall, mono);
         if (rc >= 0) log_text("asset: decision id=%s level=%d raised=%d latched=%d", g_a.cfg.id, value, rc, g_a.level);
         break;
-    case QS_PC_RESET:
-        if (qs_asset_reset(&g_a, wall, mono)) {
+    case QS_PC_RESET: {
+        if (value != 0 && value != 1) {
+            g_n_bad++;
+            log_text("asset: reset_dropped id=%s value=%d (0 normal, 1 force)", g_a.cfg.id, value);
+            break;
+        }
+        int why = qs_asset_reset_blocked(&g_a);   /* before: the reset clears what it is decided on */
+        int lvl = g_a.level, hbl = g_a.hb_level;
+        const char *reason = why == QS_RESET_BLOCK_DETECTOR_LOST ? "RESET_REFUSED_DETECTOR_LOST"
+                           : why == QS_RESET_BLOCK_EVENT_ACTIVE  ? "RESET_REFUSED_EVENT_ACTIVE" : "none";
+        int r = qs_asset_reset(&g_a, value, wall, mono);
+        if (r == QS_RESET_REFUSED) {
+            g_n_refused++;
+            log_text("asset: reset_refused id=%s reason=%s hb_level=%d wd=%d state=%s level=%d", g_a.cfg.id, reason,
+                     hbl, g_a.wd, qs_asset_state_str(&g_a), lvl);
+        } else if (value == 1) {
+            g_n_reset++;
+            log_text("asset: reset_forced id=%s overrode=%s hb_level=%d wd=%d level_was=%d state=%s", g_a.cfg.id,
+                     r == QS_RESET_FORCED ? reason : "none", hbl, g_a.wd, lvl, qs_asset_state_str(&g_a));
+        } else {
             g_n_reset++;
             log_text("asset: reset id=%s state=%s", g_a.cfg.id, qs_asset_state_str(&g_a));
-        } else {
-            g_n_refused++;
-            log_text("asset: reset_refused id=%s reason=RESET_REFUSED_EVENT_ACTIVE hb_level=%d state=%s level=%d",
-                     g_a.cfg.id, g_a.hb_level, qs_asset_state_str(&g_a), g_a.level);
         }
         break;
+    }
     case _PULSE_CODE_DISCONNECT:
         ConnectDetach(p->scoid);
         break;
@@ -271,8 +290,29 @@ static int snap_open(const char *id, qs_asset_snap_t *prev)
     int fd = shm_open(nm, O_RDWR | O_CREAT, 0600);
     if (fd == -1) { fprintf(stderr, "asset_ctl: shm_open %s: %s (no restart snapshot)\n", nm, strerror(errno)); return -1; }
     struct stat st;
-    int had = fstat(fd, &st) == 0 && st.st_size >= (off_t)sizeof *prev;
-    if (!had && ftruncate(fd, sizeof *prev) == -1) {
+    if (fstat(fd, &st) == -1) {
+        fprintf(stderr, "asset_ctl: fstat %s: %s (no restart snapshot)\n", nm, strerror(errno));
+        close(fd);
+        return -1;
+    }
+    int trusted = 1;
+    if (st.st_uid != geteuid() || (st.st_mode & 077)) {
+        /* someone else's object (or writable by others) could feed us a forged state: never resume
+         * from it; replace it with our own */
+        log_text("asset: snapshot_untrusted name=%s uid=%d euid=%d mode=%03o: unlinked and recreated, no resume", nm,
+                 (int)st.st_uid, (int)geteuid(), (unsigned)(st.st_mode & 0777));
+        close(fd);
+        if (shm_unlink(nm) == -1) {
+            fprintf(stderr, "asset_ctl: shm_unlink %s: %s (no restart snapshot)\n", nm, strerror(errno));
+            return -1;
+        }
+        fd = shm_open(nm, O_RDWR | O_CREAT | O_EXCL, 0600);   /* EXCL: lost a race to another creator */
+        if (fd == -1) { fprintf(stderr, "asset_ctl: shm_open %s: %s (no restart snapshot)\n", nm, strerror(errno)); return -1; }
+        if (fstat(fd, &st) == -1) { close(fd); return -1; }
+        trusted = 0;
+    }
+    int had = trusted && st.st_size >= (off_t)sizeof *prev;
+    if (st.st_size < (off_t)sizeof *prev && ftruncate(fd, sizeof *prev) == -1) {
         fprintf(stderr, "asset_ctl: ftruncate %s: %s (no restart snapshot)\n", nm, strerror(errno));
         close(fd);
         return -1;

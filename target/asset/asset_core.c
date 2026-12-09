@@ -738,6 +738,7 @@ int qs_asset_decision(qs_asset_t *a, int level, uint64_t wall_ns, uint64_t mono_
 {
     advance(a, wall_ns, mono_ns);
     if (level < 0 || level > 2) return -1;
+    if (level > a->hb_level) a->hb_level = level;   /* the detector is in this event: until its next heartbeat */
     int r = raise_level(a, level, QS_CMD_DECISION);
     settle(a);
     return r;
@@ -757,10 +758,19 @@ int qs_asset_heartbeat(qs_asset_t *a, int level, uint64_t wall_ns, uint64_t mono
     return r;
 }
 
-int qs_asset_reset(qs_asset_t *a, uint64_t wall_ns, uint64_t mono_ns)
+int qs_asset_reset_blocked(const qs_asset_t *a)
+{
+    if (a->level < 1) return QS_RESET_BLOCK_NONE;
+    if (a->wd) return QS_RESET_BLOCK_DETECTOR_LOST;
+    if (a->hb_level >= 1) return QS_RESET_BLOCK_EVENT_ACTIVE;
+    return QS_RESET_BLOCK_NONE;
+}
+
+int qs_asset_reset(qs_asset_t *a, int force, uint64_t wall_ns, uint64_t mono_ns)
 {
     advance(a, wall_ns, mono_ns);
-    if (!a->wd && a->hb_level >= 1) return 0;  /* the detector still reports the event: refused */
+    int blocked = qs_asset_reset_blocked(a) != QS_RESET_BLOCK_NONE;
+    if (blocked && !force) return QS_RESET_REFUSED;
     a->level = 0;
     a->fault = 0;
     a->fault_why = QS_FAULT_NONE;
@@ -770,8 +780,8 @@ int qs_asset_reset(qs_asset_t *a, uint64_t wall_ns, uint64_t mono_ns)
     a->cmd_src = QS_CMD_NONE;
     if (a->cfg.kind == QS_AK_ELEVATOR && a->edir == 0) { a->door = QS_DOOR_OPEN; a->dwell_s = 0.0; }
     if (a->cfg.kind == QS_AK_TRAIN) a->turn_s = 0.0;
-    settle(a);
-    return 1;
+    settle(a);                                 /* the watchdog is untouched: trains stay restricted */
+    return blocked ? QS_RESET_FORCED : QS_RESET_APPLIED;
 }
 
 void qs_asset_fault(qs_asset_t *a, int why, uint64_t wall_ns, uint64_t mono_ns)
