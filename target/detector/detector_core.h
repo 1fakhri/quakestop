@@ -118,6 +118,12 @@ typedef struct {
 /* Parses text over *out (which the caller pre-fills, e.g. defaults). Returns 0, or -1 with a
  * message "line N: ..." in err; on error *out is unspecified (parse into a copy). */
 int  qs_det_conf_parse(const char *text, qs_det_conf_t *out, char *err, size_t errlen);
+/* Reads settings.conf into buf (NUL-terminated) and returns its length, or -1 with err set. Only a
+ * regular file with one link is read: open(O_RDONLY | O_NOFOLLOW | O_NONBLOCK) then fstat, so a
+ * symlink, directory, FIFO, device or hard link planted in run/ (owned by statusd's service uid) is
+ * refused without blocking, and so is a file of cap bytes or more. Callers keep their defaults /
+ * old settings on -1. Used by the detector and statusd. */
+int  qs_det_conf_read(const char *path, char *buf, size_t cap, char *err, size_t errlen);
 
 /* Intensity from the on-site peak displacement (see the top of this file). */
 float qs_det_pgv_from_pd(float pd_cm);     /* cm/s; 0 for pd <= 0 */

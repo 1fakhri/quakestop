@@ -9,9 +9,10 @@
  *           [-C /data/quakestop/corpus] [-v]
  *
  * Start-up refuses to run (exit 1) when QS_TOKEN (from -e, a KEY=VALUE file) is missing, shorter
- * than 32 characters, has whitespace/control characters, or equals the .env.example value; the
- * token is never printed. line.conf must parse (hello.line, hello.assets). settings.conf: the
- * detector's file; missing or invalid -> the detector's defaults (the detector does the same).
+ * than 32 or longer than 256 bytes, has whitespace, control characters, '"' or '\\', or equals the
+ * .env.example value (qs_token_ok); the token is never printed. line.conf must parse (hello.line,
+ * hello.assets). settings.conf: the detector's file, read like the detector does (qs_det_conf_read:
+ * regular single-link file, no symlink); missing or invalid -> the detector's defaults.
  * Seismic stations: settings.conf stations= if present, else /dev/qs/station/ sorted by name (the
  * detector's rule, so QS_ST_TRIGGER indices match); rescanned at every replay start.
  *
@@ -536,8 +537,10 @@ static void accept_clients(void)
         fcntl(fd, F_SETFL, fl | O_NONBLOCK);
         int one = 1;
         setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
-        /* admission (cmd.c qs_admit): a free slot, else evict the oldest unauthenticated client,
-         * else (4 authenticated) refuse. Unauthenticated peers can never lock the bridge out. */
+        /* admission (cmd.c qs_admit): a free slot; else evict the oldest unauthenticated client that
+         * has had a read pass and is >= QS_EVICT_MIN_AGE_NS old; else refuse (E_BUSY). Squatters
+         * cannot hold the slots past their 250 ms, and a just-connected bridge is never evicted
+         * before its auth line has been read. */
         int evict = 0, evicted = 0;
         uint64_t mono = qs_now_ns();
         qs_slot_t slots[MAX_CLIENTS];
@@ -635,7 +638,7 @@ static void *net_thread(void *arg)
             if (map[k] == -2) { if (re & POLLIN) while (read(g_wake[0], rb, sizeof rb) > 0) {} continue; }
             int i = map[k];
             client_t *c = &g_cl[i];
-            if (!c->used || c->gen != gens[k]) continue;          /* evicted by accept_clients() above */
+            if (!c->used || c->gen != gens[k]) continue;          /* closed earlier in this pass */
             if (re & POLLIN) {
                 for (int rounds = 0; rounds < 8 && c->used && !c->close_after; rounds++) {
                     ssize_t r = recv(c->fd, rb, sizeof rb, 0);
@@ -960,7 +963,9 @@ int main(int argc, char **argv)
     memset(&g_conf_base, 0, sizeof g_conf_base);
     qs_det_settings_default(&g_conf_base.s);
     uint32_t rev = 0;
-    if (read_file(g_conf, text, sizeof text) < 0) logf_("statusd: %s: %s; detector defaults", g_conf, strerror(errno));
+    /* read as root, so like the detector: a regular single-link file only, never a symlink planted in
+     * run/ by the service uid (qs_det_conf_read) */
+    if (qs_det_conf_read(g_conf, text, sizeof text, err, sizeof err) < 0) logf_("statusd: %s; detector defaults", err);
     else {
         qs_det_conf_t c = g_conf_base;
         if (qs_det_conf_parse(text, &c, err, sizeof err) != 0) logf_("statusd: %s: %s; detector defaults", g_conf, err);

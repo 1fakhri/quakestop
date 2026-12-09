@@ -6,6 +6,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <sys/stat.h>
 #include "detector_core.h"
 #include "qs_time.h"
 
@@ -680,4 +683,30 @@ int qs_det_escalate(qs_det_t *d, int32_t value, uint64_t now_wall)
     int src = best_estimate(d, eligible_mask(d, healthy), &est);       /* the deterministic estimate, for the record */
     emit_decision(d, prev, src, est, healthy, now_wall, t_data);
     return QS_ESC_OK;
+}
+
+/* ------------------------------------------------------------------ settings.conf reading */
+int qs_det_conf_read(const char *path, char *buf, size_t cap, char *err, size_t errlen)
+{
+    if (cap < 2) { snprintf(err, errlen, "%s: buffer too small", path); return -1; }
+    int fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+    if (fd == -1) { snprintf(err, errlen, "%s: %s", path, strerror(errno)); return -1; }
+    struct stat st;
+    const char *bad = NULL;
+    if (fstat(fd, &st) == -1) bad = strerror(errno);
+    else if (!S_ISREG(st.st_mode)) bad = "not a regular file";
+    else if (st.st_nlink != 1) bad = "has more than one link";
+    else if ((unsigned long long)st.st_size >= cap) bad = "larger than the settings maximum";
+    if (bad) { snprintf(err, errlen, "%s: %s", path, bad); close(fd); return -1; }
+    size_t n = 0;
+    for (;;) {
+        if (n >= cap - 1) { snprintf(err, errlen, "%s: larger than the settings maximum", path); close(fd); return -1; }
+        ssize_t r = read(fd, buf + n, cap - 1 - n);
+        if (r < 0) { if (errno == EINTR) continue; snprintf(err, errlen, "%s: %s", path, strerror(errno)); close(fd); return -1; }
+        if (r == 0) break;
+        n += (size_t)r;
+    }
+    close(fd);
+    buf[n] = 0;
+    return (int)n;
 }

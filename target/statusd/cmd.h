@@ -91,8 +91,10 @@ uint32_t qs_settings_conf_rev(const char *text);
 /* Extract QS_TOKEN from qs.env text (KEY=VALUE lines, # comments, optional matching quotes).
  * Returns 0, or -1 with *why. */
 int qs_token_from_env(const char *text, char *out, size_t cap, const char **why);
-/* statusd refuses to start unless this returns 0: missing, shorter than 32 characters, longer than
- * QS_TOKEN_MAX, surrounding whitespace, control characters, or the .env.example value. */
+/* statusd refuses to start unless this returns 0. Refused: missing, shorter than QS_TOKEN_MIN (32)
+ * or longer than QS_TOKEN_MAX (256) bytes, any whitespace or control character, '"' or '\\' (so the
+ * auth line never needs escaping and fits QS_PREAUTH_LINE_MAX), or the .env.example value. The
+ * bridge's console/bridge/token.ts applies the same rules. */
 int qs_token_ok(const char *tok, const char **why);
 /* Constant-time equality: always walks max(na, nb) bytes; qs_ct_last_walk reports that count. */
 int qs_ct_equal(const char *a, size_t na, const char *b, size_t nb);

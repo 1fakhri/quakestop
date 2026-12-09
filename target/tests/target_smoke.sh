@@ -31,10 +31,14 @@ PIDS=""
 mkdir -p "$TMP"
 
 S4_CONF=""          # section 4: run/settings.conf to restore on every exit path
-s4_restore() {
+S4_SAVED=""         # the deployed file while section 4 runs ($QS/.s4-saved.<pid>, same filesystem)
+s4_run_root() { chown 0:"${QS_SERVICE_GID:-1002}" "$QS/run"; chmod 750 "$QS/run"; }   # service uid locked out
+s4_run_back() { chown "${QS_SERVICE_UID:-1002}:${QS_SERVICE_GID:-1002}" "$QS/run"; chmod 750 "$QS/run"; }
+s4_restore() {      # statusd is already stopped here (cleanup kills it first)
     [ -n "$S4_CONF" ] || return 0
-    if [ -f "$TMP/s4/settings.conf.saved" ]; then mv -f "$TMP/s4/settings.conf.saved" "$S4_CONF"
-    else rm -f "$S4_CONF"; fi
+    s4_run_root
+    if [ -f "$S4_SAVED" ]; then mv -f "$S4_SAVED" "$S4_CONF"; else rm -f "$S4_CONF"; fi
+    s4_run_back
     S4_CONF=""
 }
 cleanup() {
@@ -661,13 +665,18 @@ section4() {
     if [ ! -d "$RUN" ] || [ "$(ls -ld "$RUN" | awk '{print $1}')" != "drwxr-x---" ]; then
         bad "$RUN missing or not mode 0750 (run deploy-target.sh)"; ls -ld "$RUN" 2>&1 | sed 's/^/       /'; return
     fi
-    # never chown/chmod a path inside run/ (the service uid controls it): save the deployed file by
-    # renaming it out, build the test file in $S4 and rename it in; s4_restore (also from the EXIT
-    # trap) renames the saved one back
-    if [ -f "$CONF" ] && [ ! -L "$CONF" ]; then mv -f "$CONF" "$S4/settings.conf.saved"; else rm -rf "$CONF"; fi
+    # never chown/chmod/rm -rf a path inside run/ (the service uid controls it). With run/ taken back
+    # to root (s4_run_root), rename the deployed file out to root-owned $QS, build the test file
+    # there and rename it in, then hand run/ back; s4_restore (also from the EXIT trap) undoes it.
+    if [ -d "$CONF" ] && [ ! -L "$CONF" ]; then bad "$CONF is a directory: remove it by hand"; return; fi
+    s4_run_root
     S4_CONF=$CONF
-    write_conf "$S4/settings.conf.new"; chown "$SUID:${QS_SERVICE_GID:-1002}" "$S4/settings.conf.new"
-    chmod 640 "$S4/settings.conf.new"; mv -f "$S4/settings.conf.new" "$CONF"
+    S4_SAVED=$QS/.s4-saved.$$
+    if [ -f "$CONF" ] && [ ! -L "$CONF" ]; then mv -f "$CONF" "$S4_SAVED"; else rm -f "$CONF"; fi
+    ( umask 077; write_conf "$QS/.s4-new.$$" )
+    chown "$SUID:${QS_SERVICE_GID:-1002}" "$QS/.s4-new.$$"; chmod 640 "$QS/.s4-new.$$"
+    mv -f "$QS/.s4-new.$$" "$CONF"
+    s4_run_back
     STS=$(event_stations "$CORPUS/$EV") || { bad "cannot read $CORPUS/$EV"; return; }
 
     # ---- token rules

@@ -7,6 +7,9 @@
  * With a corpus dir, the whole validation manifest (out/manifest.json) is also run and a confusion
  * table (expected vs got) plus timing statistics are printed. */
 #include <dirent.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <sys/stat.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1090,6 +1093,39 @@ static void fit_regional_correction_on_train(void)
     CHECK(fabs((double)c - (double)QS_DET_PGV_LOG10_CA) <= 0.005);
 }
 
+/* settings.conf is read through qs_det_conf_read(): a regular, singly-linked file only (no symlink,
+ * directory, FIFO or hard link the service uid could plant in run/), opened without blocking */
+static void conf_read_regular_files_only(void)
+{
+    char dir[] = "/tmp/qs_conf_XXXXXX";
+    CHECK(mkdtemp(dir) != NULL);
+    char reg[96], lnk[96], sub[96], fifo[96], big[96], hard[96], buf[256], err[160];
+    snprintf(reg, sizeof reg, "%s/settings.conf", dir);
+    snprintf(lnk, sizeof lnk, "%s/link.conf", dir);
+    snprintf(sub, sizeof sub, "%s/dir.conf", dir);
+    snprintf(fifo, sizeof fifo, "%s/fifo.conf", dir);
+    snprintf(big, sizeof big, "%s/big.conf", dir);
+    snprintf(hard, sizeof hard, "%s/hard.conf", dir);
+    FILE *f = fopen(reg, "w");
+    fputs("vote_k=3\n", f);
+    fclose(f);
+    CHECK(qs_det_conf_read(reg, buf, sizeof buf, err, sizeof err) == 9 && !strcmp(buf, "vote_k=3\n"));
+    CHECK(symlink(reg, lnk) == 0);
+    CHECK(qs_det_conf_read(lnk, buf, sizeof buf, err, sizeof err) == -1 && strstr(err, lnk));
+    CHECK(mkdir(sub, 0700) == 0);
+    CHECK(qs_det_conf_read(sub, buf, sizeof buf, err, sizeof err) == -1 && strstr(err, "regular"));
+    CHECK(mkfifo(fifo, 0600) == 0);
+    CHECK(qs_det_conf_read(fifo, buf, sizeof buf, err, sizeof err) == -1 && strstr(err, "regular"));   /* no hang */
+    f = fopen(big, "w");
+    for (int i = 0; i < 300; i++) fputc('#', f);
+    fclose(f);
+    CHECK(qs_det_conf_read(big, buf, sizeof buf, err, sizeof err) == -1 && strstr(err, "larger"));
+    CHECK(link(reg, hard) == 0);
+    CHECK(qs_det_conf_read(reg, buf, sizeof buf, err, sizeof err) == -1 && strstr(err, "link"));
+    CHECK(qs_det_conf_read("/nonexistent/settings.conf", buf, sizeof buf, err, sizeof err) == -1);
+    unlink(hard); unlink(big); unlink(fifo); rmdir(sub); unlink(lnk); unlink(reg); rmdir(dir);
+}
+
 int main(int argc, char **argv)
 {
     g_corpus = argc > 1 ? argv[1] : NULL;
@@ -1120,6 +1156,7 @@ int main(int argc, char **argv)
     TH_RUN(validation_confusion_table);
     TH_RUN(validation_onsite_mode_table);
     TH_RUN(glitch_veto_acceptance);
+    TH_RUN(conf_read_regular_files_only);
     if (g_known) printf("%d KNOWN DISCREPANCIES (reported in task-4-report.md, not counted as failures)\n", g_known);
     TH_DONE();
 }

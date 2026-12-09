@@ -310,13 +310,9 @@ static void log_init(void)
 /* ------------------------------------------------------------------ settings */
 static int read_conf(const char *path, qs_det_conf_t *c, char *err, size_t errlen)
 {
-    FILE *f = fopen(path, "r");
-    if (!f) { snprintf(err, errlen, "%s: %s", path, strerror(errno)); return -1; }
+    /* regular single-link files only, never following a symlink (run/ is the service uid's) */
     static char buf[CONF_MAX + 1];
-    size_t n = fread(buf, 1, CONF_MAX + 1, f);
-    fclose(f);
-    if (n > CONF_MAX) { snprintf(err, errlen, "%s: larger than %d bytes", path, CONF_MAX); return -1; }
-    buf[n] = 0;
+    if (qs_det_conf_read(path, buf, sizeof buf, err, errlen) < 0) return -1;
     return qs_det_conf_parse(buf, c, err, errlen);
 }
 

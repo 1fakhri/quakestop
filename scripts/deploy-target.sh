@@ -6,8 +6,9 @@
 #   /data/quakestop/run/          owned by the statusd service uid:gid, mode 0750
 #   /data/quakestop/run/settings.conf  seeded from target/conf/settings.conf (detector defaults) only
 #                                 if absent (or not a plain file): statusd rewrites it on `settings`
-#                                 commands. Paths inside run/ are never chown'd/chmod'ed: the service
-#                                 uid controls that directory and could plant a symlink there.
+#                                 commands. Paths the service uid created inside run/ are never
+#                                 chown'd, chmod'ed or rm -rf'ed; statusd is stopped first and run/ is
+#                                 root-owned while the file is checked and seeded.
 # Every other path written here is inside root-owned directories (bin/, tests/, corpus/, model/,
 # /data/quakestop itself), so no other uid can redirect it.
 #   /data/quakestop/model/        model/out/forecaster.onnx + model/forecaster.meta.json (if built)
@@ -73,6 +74,9 @@ echo "deploy -> $HOST:$DEST  (${#BINS[@]} binaries, ${#EVDIRS[@]} events)"
 mk="mkdir -p $DEST/bin $DEST/model $DEST/tests"
 for d in "${EVDIRS[@]}"; do mk="$mk $DEST/corpus/$(basename "$d")"; done
 ssh "$HOST" "$mk"
+# statusd must not run while its binary and run/ are replaced (the run/ block below relies on it).
+# Stop its supervisor first if one restarts it (Task 7).
+ssh "$HOST" "slay -f statusd >/dev/null 2>&1 || true; sleep 1"
 
 # shellcheck disable=SC2086
 scp -q $SCP_OPTS "${BINS[@]}" "$HOST:$DEST/bin/"
@@ -113,23 +117,44 @@ set -eu
 D=$1; U=$2; G=$3; R=$D/run; F=$R/settings.conf
 umask 077
 [ -d "$D" ] && [ ! -L "$D" ] || { echo "  $D is not a real directory" >&2; exit 1; }
-# the service group (numeric gid), named quakestop; setgid() works on the number either way
-grep -q "^[^:]*:[^:]*:$G:" /etc/group 2>/dev/null || { echo "quakestop:x:$G:" >>/etc/group && echo "  /etc/group: added quakestop ($G)"; } \
-  || echo "  /etc/group not writable: gid $G used without a name" >&2
-# run/ itself sits in root-owned $D, so only root can replace it: a symlink or non-directory there
-# is removed; the directory is created owned and moded before it appears (mkdir + mv)
-if [ -L "$R" ] || { [ -e "$R" ] && [ ! -d "$R" ]; }; then rm -f "$R"; fi
-if [ ! -d "$R" ]; then
-  mkdir "$R.new.$$" && chown "$U:$G" "$R.new.$$" && chmod 750 "$R.new.$$" && mv "$R.new.$$" "$R"
+# Deploy runs with statusd stopped (slain at the start of this script): no service-uid process is
+# left to race the checks below, and run/ is root-owned while they run anyway.
+if slay -p statusd >/dev/null 2>&1; then echo "  statusd is still running: stop it (and its supervisor) first" >&2; exit 1; fi
+
+# ---- the service group (numeric gid G, named quakestop); setgid() works on the number either way
+if [ -f /etc/group ] && [ ! -L /etc/group ]; then
+  qg=$(awk -F: '$1 == "quakestop" { print $3 }' /etc/group)
+  if [ -n "$qg" ] && [ "$qg" != "$G" ]; then
+    echo "  /etc/group: quakestop already has gid $qg, not $G: fix QS_SERVICE_GID or /etc/group" >&2; exit 1
+  elif [ -n "$qg" ]; then :
+  elif awk -F: -v g="$G" '$3 == g { f = 1 } END { exit !f }' /etc/group; then
+    echo "  /etc/group: gid $G already exists under another name: used as is"
+  else
+    [ -z "$(tail -c 1 /etc/group)" ] || echo >>/etc/group       # end the last line first
+    echo "quakestop:x:$G:" >>/etc/group && echo "  /etc/group: added quakestop ($G)"
+  fi
 else
-  chown "$U:$G" "$R" && chmod 750 "$R"      # a real directory in a root-owned parent: safe
+  echo "  no /etc/group: gid $G used without a name" >&2
 fi
-# run/settings.conf: never chown/chmod what is there. A symlink, a non-file or a hard-linked file
-# is removed and re-seeded; the seed is built in root-owned $D and renamed into place (rename
-# replaces a symlink planted meanwhile instead of following it).
-if [ -L "$F" ] || { [ -e "$F" ] && [ ! -f "$F" ]; }; then rm -rf "$F"; echo "  run/settings.conf: not a plain file, replaced"; fi
+
+# ---- run/: it sits in root-owned $D, so only root can replace it. A symlink or other non-directory
+# there is unlinked (never a recursive delete). While checking and seeding, run/ is root's
+# (0:G 0750): the service uid cannot create, rename or remove entries in it. Handed back at the end.
+if [ -L "$R" ] || { [ -e "$R" ] && [ ! -d "$R" ]; }; then rm -f "$R"; fi
+[ -d "$R" ] || mkdir "$R"
+chown 0:"$G" "$R"; chmod 750 "$R"
+trap 'chown "$U:$G" "$R"; chmod 750 "$R"' EXIT
+
+# ---- run/settings.conf: never chown/chmod/rm -rf what the service uid made. A symlink, FIFO,
+# device or hard-linked file is unlinked and re-seeded; a directory stops the deploy.
+if [ -d "$F" ] && [ ! -L "$F" ]; then
+  echo "  $F is a directory: remove it by hand (as uid $U: rm -r $F) and deploy again" >&2; exit 1
+fi
+if [ -L "$F" ] || { [ -e "$F" ] && [ ! -f "$F" ]; }; then rm -f "$F"; echo "  run/settings.conf: not a plain file, replaced"; fi
 if [ -f "$F" ] && [ "$(ls -ld "$F" | awk '{print $2}')" != 1 ]; then rm -f "$F"; echo "  run/settings.conf: hard-linked, replaced"; fi
 if [ ! -e "$F" ]; then
+  # install-style: built (umask 077, then owned and moded) in root-owned $D, renamed into the now
+  # root-owned run/
   T=$D/.settings.conf.new.$$
   cp "$D/settings.conf.default" "$T" && chown "$U:$G" "$T" && chmod 640 "$T" && mv -f "$T" "$F"
   [ -f "$F" ] && [ ! -L "$F" ] || { echo "  run/settings.conf: seeding failed" >&2; exit 1; }
