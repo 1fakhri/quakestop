@@ -125,8 +125,9 @@ static inline const char *qs_asset_state_name(int kind, int state)
 #define QS_ST_DETNOTE   (QS_ST_BASE + 8)   /* sent as qs_det_note_t */
 #define QS_ST_CMD       (QS_ST_BASE + 9)   /* qsctl -> statusd: qs_st_cmd_t, replied qs_st_cmd_reply_t */
 #define QS_ST_DRILL     (QS_ST_BASE + 10)  /* supervisor -> statusd: qs_drill_status_t (Task 7) */
+#define QS_ST_FORECAST  (QS_ST_BASE + 11)  /* forecaster -> statusd: qs_forecast_status_t (Task 8b) */
 #define QS_ST_MIN       QS_ST_DECISION
-#define QS_ST_MAX       QS_ST_DRILL
+#define QS_ST_MAX       QS_ST_FORECAST
 /* QS_ST_DECISION is sent as qs_decision_status_t (below), not qs_status_t. Every message to
  * qs/statusd starts with the same header (uint16 type, uint16 source, uint32, uint64 t_ns);
  * receive into a buffer of QS_ST_MSG_MAX bytes and dispatch on type. */
@@ -326,6 +327,58 @@ typedef struct {
     char     name[24];            /* drill name (statusd's allow-list) */
     char     detail[64];          /* printable ASCII, NUL-terminated */
 } qs_drill_status_t;
+
+/* ---- forecaster -> statusd (Task 8b) ----
+ * QS_ST_FORECAST: the forecaster's estimate for an event (statusd `forecast` line), sent once the
+ * trigger station's 3 s window is done (or the 4 s timeout), and again when it later sends the
+ * escalation (a DECISION 1 that arrived after the forecast). The forecaster cannot know whether the
+ * detector accepted the escalation: `escalated` means requested; statusd sets the line's `changed`
+ * from the detector's QS_DN_ESC_ACCEPTED note / escalated_by_ai decision for the same event. */
+#define QS_FC_NONE        0   /* no estimate (statusd model "none") */
+#define QS_FC_GBM         1   /* the GBM on the window's 15 features ("gbm-c v<model_version>") */
+#define QS_FC_FALLBACK    2   /* tau_c-Pd on-site intensity of the same window ("tau_c-pd fallback") */
+/* Why the forecast is not the GBM's (QS_FCR_OK for a GBM forecast) */
+#define QS_FCR_OK         0
+#define QS_FCR_GAP        1   /* a sequence gap (QS_H_GAP) inside the window */
+#define QS_FCR_FLAT       2   /* QS_H_FLAT inside the window */
+#define QS_FCR_STALE      3   /* QS_H_STALE or QS_H_SKEW inside the window */
+#define QS_FCR_WARMUP     4   /* the station's filters were not warm (< 20 s of data) at its trigger */
+#define QS_FCR_INVALID    5   /* a feature or the model output was not finite */
+#define QS_FCR_TIMEOUT    6   /* 3 s of window samples did not arrive within 4 s of the TRIGGER pulse */
+#define QS_FCR_NO_STATION 7   /* the trigger station index is not one the forecaster reads */
+#define QS_FCR_NO_MODEL   8   /* the tree table failed its start-up check */
+#define QS_FCR_SUPERSEDED 9   /* the next event's TRIGGER came before this one's window was done */
+#define QS_FCR_MAX        9
+typedef struct {
+    uint16_t type;                /* QS_ST_FORECAST */
+    uint16_t source;              /* trigger station index (the detector's order) */
+    uint32_t event_seq;           /* the detector's event (from QS_PC_TRIGGER) */
+    uint64_t t_ns;                /* wall ns when sent */
+    uint64_t t_trigger_ns;        /* sample time of the station's trigger sample (window = next 3 s); 0 = none */
+    uint64_t t_data_ns;           /* sample time of the newest window sample used; 0 = none */
+    float    est_mmi;             /* NaN for QS_FC_NONE */
+    float    log10_pga;           /* the GBM's output (log10 cm/s^2); NaN unless QS_FC_GBM */
+    float    pd_cm, tau_c_s;      /* on-site parameters of the same window (as far as it got) */
+    uint32_t eval_ns;             /* model evaluation time measured by the forecaster (0 = not measured) */
+    uint16_t model_version;       /* QS_GBM_VERSION */
+    uint8_t  kind;                /* QS_FC_* */
+    uint8_t  reason;              /* QS_FCR_* */
+    uint8_t  level;               /* qs_level(est_mmi) with the active policy (0 for NONE) */
+    uint8_t  decided;             /* highest detector level heard for this event (QS_PC_DECISION) */
+    uint8_t  escalated;           /* 1: QS_PC_ESCALATE(seq, 2) was sent for this event (requested) */
+    uint8_t  pad_;
+} qs_forecast_status_t;
+/* statusd `model`: QS_FC_MODEL_GBM_PREFIX "<model_version>" ("gbm-c v1"), or the other two */
+#define QS_FC_MODEL_GBM_PREFIX "gbm-c v"
+#define QS_FC_MODEL_FALLBACK   "tau_c-pd fallback"
+#define QS_FC_MODEL_NONE       "none"
+static inline const char *qs_fc_reason_name(int r)
+{
+    static const char *const n[] = { "ok", "gap", "flatline", "stale", "warmup", "invalid", "timeout",
+                                     "no_station", "no_model", "superseded" };
+    return r >= 0 && r <= QS_FCR_MAX ? n[r] : "unknown";
+}
+_Static_assert(sizeof(qs_forecast_status_t) <= QS_ST_MSG_MAX, "qs_forecast_status_t exceeds QS_ST_MSG_MAX");
 
 /* ---- statusd -> qs/supervisor (Task 7 implements the receiver) ----
  * statusd forwards the operator's replay / drill / stop with MsgSend (TimerTimeout 500 ms, send +

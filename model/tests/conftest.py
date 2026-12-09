@@ -57,3 +57,30 @@ def c_helper():
         pytest.skip("neither wsl.exe nor gcc+make available: cannot build the host C helper")
     h.build()
     return h
+
+
+@pytest.fixture(scope="session")
+def c_test_forecaster():
+    """Builds target/build/host/test_forecaster and returns a runner for the GBM parity part
+    (fixture only, no corpus): returns its stdout; fails on a nonzero exit."""
+    fixture = TARGET / "forecaster" / "tests" / "gbm_parity.txt"
+    exe = TARGET / "build" / "host" / "test_forecaster"
+    if shutil.which("wsl.exe"):
+        build = ["wsl.exe", "-d", "qnx-ubuntu", "-u", "root", "--", "make", "-C", _wsl_path(TARGET), "HOST=1",
+                 "test_forecaster_bin"]
+        run = ["wsl.exe", "-d", "qnx-ubuntu", "-u", "root", "--", _wsl_path(exe), _wsl_path(fixture)]
+    elif shutil.which("gcc") and shutil.which("make"):
+        build = ["make", "-C", str(TARGET), "HOST=1", "test_forecaster_bin"]
+        run = [str(exe), str(fixture)]
+    else:
+        pytest.skip("neither wsl.exe nor gcc+make available: cannot build the host C test")
+    r = subprocess.run(build, capture_output=True, timeout=600)
+    if r.returncode != 0:
+        raise RuntimeError(r.stdout.replace(b"\0", b"").decode() + r.stderr.replace(b"\0", b"").decode())
+
+    def go():
+        r = subprocess.run(run, capture_output=True, timeout=300)
+        out = r.stdout.replace(b"\0", b"").decode()
+        assert r.returncode == 0, out + r.stderr.replace(b"\0", b"").decode()
+        return out
+    return go
