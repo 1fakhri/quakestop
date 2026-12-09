@@ -451,9 +451,14 @@ static void reset_returns_to_normal(void)
     /* ... the operator's forced reset applies, but the train stays restricted (watchdog kept) */
     CHECK(qs_asset_reset(&s.a, 1, W(&s), M(&s)) == QS_RESET_FORCED);
     CHECK(s.a.wd == 1 && s.a.level == 0 && s.a.t_cmd_ns == 0 && s.a.state == QS_AS_DEGRADED);
-    double vmax = 0;
-    for (int i = 0; i < 1000; i++) { sim_run(&s, 0.01); if (qs_asset_speed_kmh(&s.a) > vmax) vmax = qs_asset_speed_kmh(&s.a); }
-    CHECK(vmax <= p.train_restricted_kmh + 1e-9 && s.a.state == QS_AS_DEGRADED);   /* 10 s: never accelerates */
+    double v_reset = s.a.v_ms, x_reset = s.a.x_m;
+    CHECK(v_reset == 0.0);
+    int moved = 0;
+    for (int i = 0; i < 1000; i++) {                /* 10 s degraded: a stopped train never starts moving */
+        sim_run(&s, 0.01);
+        if (s.a.v_ms != v_reset || s.a.x_m != x_reset || s.a.state != QS_AS_DEGRADED) moved = 1;
+    }
+    CHECK(!moved);
     sim_hb(&s, 1, 0);                               /* the detector is back: recovers, then accelerates */
     sim_run(&s, 1.0);
     CHECK(s.a.wd == 0 && s.a.state == QS_AS_NORMAL);
@@ -493,6 +498,62 @@ static void reset_refused_right_after_decision(void)
     decide(&s, 2);
     decide(&s, 1);
     CHECK(s.a.hb_level == 2);
+}
+
+/* A stale heartbeat (sent with the level loaded before the decision, or reordered) cannot lower the
+ * reset rule's level within QS_HB_LOWER_HOLD_NS of a DECISION. */
+static void stale_heartbeat_after_decision_ignored(void)
+{
+    qs_asset_policy_t p = pol();
+    qs_asset_cfg_t c = train_cfg(3.0, 1);
+    sim_t s;
+    sim_init(&s, &c, &p);
+    sim_run(&s, 1.0);
+    sim_hb(&s, 0, 0);                               /* heartbeats by hand */
+    decide(&s, 2);
+    uint64_t td = M(&s), tc = s.a.t_cmd_ns;
+    qs_asset_take_dirty(&s.a);
+    sim_run(&s, 0.005);
+    qs_asset_heartbeat(&s.a, 0, W(&s), M(&s));      /* stale level 0 at +5 ms */
+    CHECK(s.a.hb_level == 2 && s.a.level == 2);
+    sim_run(&s, 0.005);
+    CHECK(qs_asset_reset(&s.a, 0, W(&s), M(&s)) == QS_RESET_REFUSED);   /* +10 ms */
+    CHECK(s.a.level == 2 && s.a.state == QS_AS_COMMANDED && s.a.t_cmd_ns == tc && qs_asset_take_dirty(&s.a) == 0);
+    /* still held at +99 ms; a level-0 heartbeat at >= +100 ms (the detector after the event) lowers it */
+    s.t += td + 99 * MS - M(&s);
+    qs_asset_heartbeat(&s.a, 0, W(&s), M(&s));
+    CHECK(s.a.hb_level == 2 && qs_asset_reset(&s.a, 0, W(&s), M(&s)) == QS_RESET_REFUSED);
+    s.t += 1 * MS;
+    qs_asset_heartbeat(&s.a, 0, W(&s), M(&s));
+    CHECK(s.a.hb_level == 0);
+    CHECK(qs_asset_reset(&s.a, 0, W(&s), M(&s)) == QS_RESET_APPLIED && s.a.state == QS_AS_NORMAL && s.a.level == 0);
+    /* equal or higher heartbeats apply at once */
+    decide(&s, 1);
+    s.t += 5 * MS;
+    qs_asset_heartbeat(&s.a, 2, W(&s), M(&s));
+    CHECK(s.a.hb_level == 2 && s.a.level == 2);
+    /* the hold survives a restart: snapshot 20 ms after a decision, resumed 30 ms later */
+    sim_init(&s, &c, &p);
+    sim_run(&s, 1.0);
+    sim_hb(&s, 0, 0);
+    decide(&s, 2);
+    td = M(&s);
+    sim_run(&s, 0.02);
+    qs_asset_snap_t snap;
+    qs_asset_snapshot(&s.a, &snap, 1);
+    sim_t r;
+    memset(&r, 0, sizeof r);
+    r.t = s.t + 30 * MS;
+    qs_asset_init(&r.a, &c, &p, W(&r), M(&r));
+    char why[96];
+    CHECK(qs_asset_resume(&r.a, &snap, W(&r), M(&r), why, sizeof why) == 0 && r.a.hb_level == 2);
+    r.t += 10 * MS;                                 /* +60 ms after the decision: a stale 0 is ignored */
+    qs_asset_heartbeat(&r.a, 0, W(&r), M(&r));
+    CHECK(r.a.hb_level == 2 && qs_asset_reset(&r.a, 0, W(&r), M(&r)) == QS_RESET_REFUSED && r.a.level == 2);
+    r.t = s.t - 20 * MS + 100 * MS;                 /* the decision + 100 ms */
+    CHECK(M(&r) == td + 100 * MS);
+    qs_asset_heartbeat(&r.a, 0, W(&r), M(&r));
+    CHECK(r.a.hb_level == 0 && qs_asset_reset(&r.a, 0, W(&r), M(&r)) == QS_RESET_APPLIED);
 }
 
 /* Watchdog tripped: a normal reset holds every kind; a forced one releases escalator, elevator, doors. */
@@ -1056,6 +1117,7 @@ int main(int argc, char **argv)
     TH_RUN(restart_adopts_level_from_heartbeat);
     TH_RUN(train_line_ends);
     TH_RUN(reset_refused_right_after_decision);
+    TH_RUN(stale_heartbeat_after_decision_ignored);
     TH_RUN(forced_reset_with_watchdog_tripped);
     TH_RUN(resume_mid_braking_from_snapshot);
     TH_RUN(resume_rejects_bad_snapshots);

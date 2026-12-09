@@ -44,6 +44,10 @@
 
 #define QS_WD_TIMEOUT_NS  200000000ull   /* global constraint: asset watchdog trips at 200 ms */
 #define QS_ASSET_TICK_NS   20000000ull   /* physics tick of asset_ctl (timer pulse) */
+/* A heartbeat lower than the level a DECISION just raised is stale (the detector's heartbeat thread
+ * loaded its level before the decision, or pulses reordered): it may lower hb_level only from
+ * 2 heartbeat periods (2 x 50 ms) after the decision on. Equal or higher heartbeats apply at once. */
+#define QS_HB_LOWER_HOLD_NS 100000000ull
 #define QS_LINE_ID_MAX     16
 #define QS_LINE_NAME_MAX   48
 #define QS_LINE_MAX_ST     16
@@ -151,6 +155,7 @@ typedef struct {
     int      fault_why;           /* QS_FAULT_* */
     int      hb_level;            /* detector's event level as last known: the last valid heartbeat's,
                                    * raised (max) by each DECISION; -1 = none yet */
+    uint64_t hb_hold_until_mono;  /* a lower heartbeat cannot lower hb_level before this */
     uint32_t n_wd_trips, n_faults, n_raises;
     /* physics */
     double   v_ms;                /* train / escalator */
@@ -193,7 +198,7 @@ void qs_asset_status(const qs_asset_t *a, qs_status_t *st, uint64_t wall_ns);
 const char *qs_asset_state_str(const qs_asset_t *a);
 /* ---- restart snapshot ---- */
 #define QS_SNAP_MAGIC       0x53415351u   /* "QSAS" */
-#define QS_SNAP_VERSION     2u
+#define QS_SNAP_VERSION     3u
 #define QS_SNAP_MAX_AGE_NS  2000000000ull /* resume only from a snapshot younger than 2 s */
 typedef struct {                          /* 200 B, no padding; bytes checksummed */
     uint32_t magic, version;
@@ -204,7 +209,7 @@ typedef struct {                          /* 200 B, no padding; bytes checksumme
     int32_t  level, fault, fault_why, wd, safe_reached, cmd_level, cmd_src;
     int32_t  dir, edir, last_edir, door;
     int32_t  hb_level;                    /* last heartbeat level (-1 none): a reset stays refused */
-    int32_t  spare;                       /* 0 */
+    int32_t  hb_hold_ms;                  /* QS_HB_LOWER_HOLD_NS left at mono_ns (ms, rounded up) */
     uint64_t mono_ns, wall_ns;            /* when written (CLOCK_MONOTONIC is system-wide) */
     uint64_t t_cmd_ns, t_safe_ns;
     double   v_ms, x_m, turn_s, h_m, target_h, dwell_s, door_t, act_s;

@@ -14,7 +14,13 @@
  * Restart: the physical and command state is kept in a shared-memory snapshot
  * (shm_open("/qs_asset_<id>"), 200 B, rewritten after every event and tick, checksummed so a write
  * torn by SIGKILL is detected). An object not owned by this euid, or open to group/other, is not
- * trusted: logged snapshot_untrusted, unlinked, recreated (O_EXCL, 0600), no resume. A restarted controller whose snapshot is valid, of the same id and
+ * trusted: logged snapshot_untrusted, unlinked, recreated (O_EXCL, 0600), no resume.
+ * uid: asset_ctl never changes its uid (-u only names the service uid whose pulses are accepted),
+ * so the snapshot is opened, created and written by the one euid the supervisor starts it under,
+ * and a restart under the same uid (the kill_asset drill, a supervisor restart: root on the demo
+ * target) passes the ownership check and resumes. Rule for any future privilege drop: open the
+ * snapshot AFTER the drop, so the object belongs to the uid that runs and rewrites it, and a
+ * restarted process (root again until it drops) compares against that same uid. A restarted controller whose snapshot is valid, of the same id and
  * kind and younger than 2 s resumes from it (log resumed=1): the kill_asset drill restarts a train
  * where it was, still braking, with its latched level, t_cmd and t_safe. Otherwise (or --fresh) it
  * starts from line.conf in its normal state and adopts the level from the next heartbeat.

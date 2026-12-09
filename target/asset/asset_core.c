@@ -738,7 +738,10 @@ int qs_asset_decision(qs_asset_t *a, int level, uint64_t wall_ns, uint64_t mono_
 {
     advance(a, wall_ns, mono_ns);
     if (level < 0 || level > 2) return -1;
-    if (level > a->hb_level) a->hb_level = level;   /* the detector is in this event: until its next heartbeat */
+    if (level >= 1 && level >= a->hb_level) {      /* the detector is in this event: a stale lower */
+        a->hb_level = level;                          /* heartbeat cannot undo it for QS_HB_LOWER_HOLD_NS */
+        a->hb_hold_until_mono = a->mono_ns + QS_HB_LOWER_HOLD_NS;
+    }
     int r = raise_level(a, level, QS_CMD_DECISION);
     settle(a);
     return r;
@@ -751,7 +754,7 @@ int qs_asset_heartbeat(qs_asset_t *a, int level, uint64_t wall_ns, uint64_t mono
     if (!a->hb_seen || m - a->last_hb_mono >= QS_WD_TIMEOUT_NS) a->hb_streak_mono = m;   /* new streak */
     a->last_hb_mono = m;
     a->hb_seen = 1;
-    if (level >= 0 && level <= 2) a->hb_level = level;
+    if (level >= 0 && level <= 2 && (level >= a->hb_level || m >= a->hb_hold_until_mono)) a->hb_level = level;
     wd_eval(a);
     int r = level < 0 || level > 2 ? -1 : raise_level(a, level, QS_CMD_HEARTBEAT);
     settle(a);
@@ -827,6 +830,8 @@ void qs_asset_snapshot(const qs_asset_t *a, qs_asset_snap_t *s, uint32_t seq)
     s->last_edir = a->last_edir;
     s->door = a->door;
     s->hb_level = a->hb_level;
+    s->hb_hold_ms = a->hb_hold_until_mono > a->mono_ns
+                    ? (int32_t)((a->hb_hold_until_mono - a->mono_ns + 999999ull) / 1000000ull) : 0;
     s->mono_ns = a->mono_ns;
     s->wall_ns = a->wall_ns;
     s->t_cmd_ns = a->t_cmd_ns;
@@ -900,6 +905,8 @@ int qs_asset_resume(qs_asset_t *a, const qs_asset_snap_t *s, uint64_t wall_ns, u
     a->last_hb_mono = a->hb_streak_mono = mono_ns;   /* the watchdog re-arms from now */
     a->hb_seen = 0;
     a->hb_level = s->hb_level >= 0 && s->hb_level <= 2 ? s->hb_level : -1;   /* until the next heartbeat */
+    a->hb_hold_until_mono = s->hb_hold_ms > 0 && (uint64_t)s->hb_hold_ms * 1000000ull <= QS_HB_LOWER_HOLD_NS
+                            ? s->mono_ns + (uint64_t)s->hb_hold_ms * 1000000ull : 0;   /* same deadline */
     a->sig = -1;
     settle(a);
     return 0;
