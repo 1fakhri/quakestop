@@ -1,13 +1,15 @@
 /* qs_probe: test client for the station devices (used by tests/target_smoke.sh). QNX only.
  *
  *   qs_probe count <dev> <max_s> [--blocking] [--expect N] [--tol 1] [--delay-ms D]
- *                  [--delay-tol-ms 5] [--idle-s 2]
+ *                  [--delay-tol-ms 5] [--idle-s 2] [--dlv-max-ms M]
  *       read packets until max_s, or idle_s without data after the first. Default: select() then
  *       read(). --blocking: plain read() with no select, so the reader parks in station_rm; an
  *       interval timer (SIGALRM, no SA_RESTART) interrupts it to check the deadlines, which
  *       exercises the resource manager's unblock path (counted as intr=).
- *       Prints count, seq gaps, arrival-origin latency p50/p99 and, with --delay-ms, the p99 of
- *       |latency - D|. Exit 0 if every given expectation holds, else 1.
+ *       Prints count, seq gaps, arrival-origin latency p50/p99, with --delay-ms the p99 of
+ *       |latency - D|, and the delivery latency dlv_p99_ms (this reader's read() return minus
+ *       station_rm's t_arrival_ns, both CLOCK_REALTIME): how late select() woke this reader.
+ *       --dlv-max-ms M fails a dlv p99 over M. Exit 0 if every given expectation holds, else 1.
  *   qs_probe read-intr <dev> <ms>       a read() parked on an idle device must return EINTR
  *       when SIGALRM arrives after ms (exit 0), else exit 1.
  *   qs_probe read-close <dev> [--dup]   a thread parks in read() (on a dup()ed fd with --dup);
@@ -66,7 +68,13 @@
  *       <seconds> (0: exit right after the auth reply). --bad-mac flips one MAC character;
  *       --raw-token sends the old {"auth":"<token>"} instead. Prints "qs_probe: challenge after N ms",
  *       "qs_probe: reply after N ms" (from sending the answer),
- *       "qs_probe: server_proof ok" (or MISMATCH). Exit 0 authenticated and proof ok, 1 otherwise. */
+ *       "qs_probe: server_proof ok" (or MISMATCH). Exit 0 authenticated and proof ok, 1 otherwise.
+ *   qs_probe raw <ip> <port> <seconds>
+ *       a raw TCP line client, no authentication (the netcat the target image lacks): stdin's bytes go
+ *       to the socket as they arrive, the server's bytes go to stdout unchanged, until the server
+ *       closes or <seconds> pass (stdin's EOF does not end it). On stderr: "qs_probe: raw: peer closed
+ *       after N ms" or "qs_probe: raw: deadline after N ms, still open". Exit 0 when connected, 3 when
+ *       the connect fails (the reason on stderr, nothing on stdout). */
 #include <errno.h>
 #include <grp.h>
 #include <fcntl.h>
@@ -168,7 +176,7 @@ static int cmd_count(int argc, char **argv)
 {
     if (argc < 4) return 2;
     const char *dev = argv[2];
-    double max_s = atof(argv[3]), idle_s = 2.0, delay_ms = -1.0, delay_tol = 5.0;
+    double max_s = atof(argv[3]), idle_s = 2.0, delay_ms = -1.0, delay_tol = 5.0, dlv_max = -1.0;
     long expect = -1, tol = 1;
     int blocking = 0;
     for (int i = 4; i < argc; i += 2) {
@@ -179,12 +187,13 @@ static int cmd_count(int argc, char **argv)
         else if (!strcmp(argv[i], "--delay-ms")) delay_ms = atof(argv[i + 1]);
         else if (!strcmp(argv[i], "--delay-tol-ms")) delay_tol = atof(argv[i + 1]);
         else if (!strcmp(argv[i], "--idle-s")) idle_s = atof(argv[i + 1]);
+        else if (!strcmp(argv[i], "--dlv-max-ms")) dlv_max = atof(argv[i + 1]);
         else { fprintf(stderr, "qs_probe: unknown option %s\n", argv[i]); return 2; }
     }
     int fd = open_dev(dev, O_RDONLY);
     size_t cap = 200000, n = 0;
-    int64_t *lat = malloc(cap * sizeof *lat), *err = malloc(cap * sizeof *err);
-    if (!lat || !err) return 2;
+    int64_t *lat = malloc(cap * sizeof *lat), *err = malloc(cap * sizeof *err), *dlv = malloc(cap * sizeof *dlv);
+    if (!lat || !err || !dlv) return 2;
     uint32_t last_seq = 0, seq_gaps = 0, gap_flags = 0, intr = 0;
     uint64_t t_start = qs_now_ns(), t_last = 0;
     if (blocking) {   /* 200 ms SIGALRM ticks interrupt the parked read() to check deadlines */
@@ -215,6 +224,7 @@ static int cmd_count(int argc, char **argv)
         ssize_t got = read(fd, &p, sizeof p);
         if (got == -1 && errno == EINTR) { intr++; continue; }   /* blocking mode: deadline check */
         if (got != (ssize_t)sizeof p) { perror("qs_probe: read"); return 2; }
+        uint64_t t_read = qs_wall_ns();
         t_last = qs_now_ns();
         if (n > 0 && p.seq != last_seq + 1) seq_gaps++;
         if (p.flags & QS_H_GAP) gap_flags++;
@@ -223,6 +233,7 @@ static int cmd_count(int argc, char **argv)
             lat[n] = (int64_t)(p.t_arrival_ns - p.t_origin_ns);
             int64_t e = lat[n] - (int64_t)(delay_ms * 1e6);
             err[n] = e < 0 ? -e : e;
+            dlv[n] = (int64_t)(t_read - p.t_arrival_ns);
             n++;
         }
     }
@@ -233,15 +244,17 @@ static int cmd_count(int argc, char **argv)
     close(fd);
     qsort(lat, n, sizeof *lat, cmp_i64);
     qsort(err, n, sizeof *err, cmp_i64);
-    double p99err = pct_ms(err, n, 0.99);
+    qsort(dlv, n, sizeof *dlv, cmp_i64);
+    double p99err = pct_ms(err, n, 0.99), p99dlv = pct_ms(dlv, n, 0.99);
     printf("count=%zu seq_gaps=%u gap_flags=%u lat_p50_ms=%.3f lat_p99_ms=%.3f lat_max_ms=%.3f",
            n, seq_gaps, gap_flags, pct_ms(lat, n, 0.50), pct_ms(lat, n, 0.99), n ? (double)lat[n - 1] / 1e6 : 0.0);
     if (delay_ms >= 0) printf(" err_p99_ms=%.3f", p99err);
-    printf(" mode=%s intr=%u\n", blocking ? "blocking" : "select", intr);
+    printf(" dlv_p99_ms=%.3f mode=%s intr=%u\n", p99dlv, blocking ? "blocking" : "select", intr);
     int ok = 1;
     if (expect >= 0 && labs((long)n - expect) > tol) { printf("FAIL count %zu not %ld +/- %ld\n", n, expect, tol); ok = 0; }
     if (delay_ms >= 0 && p99err > delay_tol) { printf("FAIL p99 |latency - %.1f ms| = %.3f ms > %.1f ms\n", delay_ms, p99err, delay_tol); ok = 0; }
-    free(lat); free(err);
+    if (dlv_max >= 0 && p99dlv > dlv_max) { printf("FAIL delivery p99 %.3f ms > %.1f ms (select() woke this reader late)\n", p99dlv, dlv_max); ok = 0; }
+    free(lat); free(err); free(dlv);
     return ok ? 0 : 1;
 }
 
@@ -660,6 +673,60 @@ static int cmd_noaccess(int argc, char **argv)
 }
 
 /* ------------------------------------------------------------------ tcp (statusd client) */
+static int tcp_open(const char *ip, const char *port)   /* -1 with errno set */
+{
+    struct sockaddr_in sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sin_family = AF_INET;
+    sa.sin_port = htons((uint16_t)atoi(port));
+    if (inet_pton(AF_INET, ip, &sa.sin_addr) != 1) { errno = EINVAL; return -1; }
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) return -1;
+    if (connect(fd, (struct sockaddr *)&sa, sizeof sa) != 0) { int e = errno; close(fd); errno = e; return -1; }
+    return fd;
+}
+
+/* stdin -> socket: whatever bytes are there, with read(2). Not stdio: poll() on fd 0 and a FILE buffer
+ * disagree about what is pending (fgets read every piped line at once and poll then saw nothing until
+ * EOF). Returns 0 at EOF (or a read error), 1 otherwise. */
+static int pump_stdin(int fd)
+{
+    char in[4096];
+    ssize_t r = read(0, in, sizeof in);
+    if (r < 0 && errno == EINTR) return 1;
+    if (r <= 0) return 0;
+    (void)!send(fd, in, (size_t)r, MSG_NOSIGNAL);
+    return 1;
+}
+
+static int cmd_raw(int argc, char **argv)
+{
+    if (argc < 5) return 2;
+    double secs = atof(argv[4]);
+    int fd = tcp_open(argv[2], argv[3]);
+    if (fd < 0) { fprintf(stderr, "qs_probe: raw: connect %s:%s: %s\n", argv[2], argv[3], strerror(errno)); return 3; }
+    uint64_t t0 = qs_now_ns(), stop_at = t0 + (uint64_t)(secs * 1e9);
+    int in_eof = 0, closed = 0;
+    char buf[4096];
+    for (;;) {
+        uint64_t now = qs_now_ns();
+        if (now >= stop_at) break;
+        uint64_t left_ms = (stop_at - now) / 1000000ull;
+        struct pollfd pf[2] = { { fd, POLLIN, 0 }, { 0, POLLIN, 0 } };
+        nfds_t np = in_eof ? 1 : 2;
+        if (poll(pf, np, left_ms > 100 ? 100 : (int)left_ms + 1) < 0) { if (errno == EINTR) continue; break; }
+        if (np == 2 && (pf[1].revents & (POLLIN | POLLHUP | POLLERR)) && !pump_stdin(fd)) in_eof = 1;
+        if (!(pf[0].revents & (POLLIN | POLLHUP | POLLERR))) continue;
+        ssize_t r = recv(fd, buf, sizeof buf, 0);
+        if (r <= 0) { closed = 1; break; }
+        fwrite(buf, 1, (size_t)r, stdout);
+        fflush(stdout);
+    }
+    fprintf(stderr, "qs_probe: raw: %s after %llu ms%s\n", closed ? "peer closed" : "deadline",
+            (unsigned long long)((qs_now_ns() - t0) / 1000000ull), closed ? "" : ", still open");
+    close(fd);
+    return 0;
+}
 static int json_field(const char *line, const char *key, char *out, size_t cap)   /* "key":"value" */
 {
     char pat[48];
@@ -706,12 +773,8 @@ static int cmd_tcp(int argc, char **argv)
     if (tn >= sizeof tok) tn = sizeof tok - 1;
     memcpy(tok, t, tn);
     tok[tn] = 0;
-    int fd = socket(AF_INET, SOCK_STREAM, 0);
-    struct sockaddr_in sa;
-    memset(&sa, 0, sizeof sa);
-    sa.sin_family = AF_INET;
-    sa.sin_port = htons((uint16_t)atoi(argv[3]));
-    if (fd < 0 || inet_pton(AF_INET, argv[2], &sa.sin_addr) != 1 || connect(fd, (struct sockaddr *)&sa, sizeof sa) != 0) {
+    int fd = tcp_open(argv[2], argv[3]);
+    if (fd < 0) {
         printf("FAIL connect %s:%s: %s\n", argv[2], argv[3], strerror(errno));
         return 1;
     }
@@ -727,11 +790,7 @@ static int cmd_tcp(int argc, char **argv)
         struct pollfd pf[2] = { { fd, POLLIN, 0 }, { 0, POLLIN, 0 } };
         int np = state == 2 && !in_eof ? 2 : 1;
         if (poll(pf, (nfds_t)np, 100) < 0 && errno != EINTR) break;
-        if (np == 2 && (pf[1].revents & (POLLIN | POLLHUP))) {           /* stdin -> statusd, line by line */
-            char in[QS_CMD_TEXT_MAX + 2];
-            if (fgets(in, sizeof in, stdin)) (void)!send(fd, in, strlen(in), MSG_NOSIGNAL);
-            else in_eof = 1;
-        }
+        if (np == 2 && (pf[1].revents & (POLLIN | POLLHUP | POLLERR)) && !pump_stdin(fd)) in_eof = 1;   /* stdin -> statusd */
         if (!(pf[0].revents & (POLLIN | POLLHUP))) continue;
         ssize_t r = recv(fd, buf + bn, sizeof buf - 1 - bn, 0);
         if (r <= 0) break;                                               /* statusd closed */
@@ -809,6 +868,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[1], "listen")) rc = cmd_listen(argc, argv);
         else if (!strcmp(argv[1], "pulse")) rc = cmd_pulse(argc, argv);
         else if (!strcmp(argv[1], "tcp")) rc = cmd_tcp(argc, argv);
+        else if (!strcmp(argv[1], "raw")) rc = cmd_raw(argc, argv);
         else if (!strcmp(argv[1], "fill")) rc = cmd_fill(argc, argv);
         else if (!strcmp(argv[1], "noaccess")) rc = cmd_noaccess(argc, argv);
         else if (!strcmp(argv[1], "sleep-ms") && argc > 2) {   /* the target's sleep takes whole seconds */
