@@ -4,15 +4,15 @@
 // CI.LRL from SCEDC, read from the git-ignored corpus/out/hero-ridgecrest-38457511/*.qsr), and the
 // trigger times, computed here from those waveforms with STA/LTA (0.2 s / 10 s, ratio 5).
 // What is synthetic: decision / forecast / asset / budget / state lines. They follow the asset physics of
-// the plan (train 80 km/h, emergency brake 1.3 m/s^2; elevator 1.0 m/s, 4 m floors, doors open 2 s;
-// escalator ramp-down 1.5 s; platform doors hold within 0.5 s) but are NOT made by QNX. The console shows
+// target/conf/policy.conf (train stop decel, elevator speed / floor height / door-open time, escalator speed and
+// stop decel, doors actuation) on the line and assets of target/conf/line.conf, but are NOT made by QNX. The console shows
 // "Dev fixture · not from QNX" whenever this file is playing.
 //
 // Usage: pnpm dev:fixture  (writes fixtures/dev-ridgecrest.jsonl)
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { LINE, ASSETS, INITIAL, SETTINGS, type FixtureHeader } from "./line-def.ts";
+import { LINE, ASSETS, INITIAL, POLICY, SETTINGS, type FixtureHeader } from "./line-def.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const appDir = join(here, "..", "..");
@@ -92,7 +92,13 @@ for (const a of ASSETS) {
 const tCmdS = (id: string) => decisionS + D2C[id] / 1e6;
 
 const KMH = 1 / 3.6;
-const BRAKE = 1.3; // m/s^2, emergency
+/** The floor an elevator parks at: the next floor in its direction of travel (nearest when it is standing). */
+function parkFloor(id: string): number {
+  const e = INITIAL.elevators[id];
+  const f = e.height_m / POLICY.floor_h_m;
+  return e.dir > 0 ? Math.ceil(f) : e.dir < 0 ? Math.floor(f) : Math.round(f);
+}
+const BRAKE = POLICY.stop_decel_ms2; // m/s^2, level 2 (policy train.stop_decel_ms2)
 interface TrainSim { id: string; pos_km: number; dir: 1 | -1; v: number }
 const trains: TrainSim[] = INITIAL.trains.map((t) => ({ ...t, v: t.speed_kmh * KMH }));
 const safeAt: Record<string, number> = {};
@@ -103,10 +109,10 @@ for (const a of ASSETS) {
     safeAt[a.id] = c + t.v / BRAKE;
   } else if (a.kind === "elevator") {
     const e = INITIAL.elevators[a.id];
-    const toFloor = Math.abs(e.height_m - Math.round(e.height_m / 4) * 4); // nearest floor, 4 m floors
-    safeAt[a.id] = c + toFloor / 1.0 + 2.0;
-  } else if (a.kind === "escalator") safeAt[a.id] = c + 1.5;
-  else safeAt[a.id] = c + 0.32;
+    const toFloor = Math.abs(e.height_m - parkFloor(a.id) * POLICY.floor_h_m);
+    safeAt[a.id] = c + toFloor / POLICY.elevator_speed_ms + POLICY.door_open_s;
+  } else if (a.kind === "escalator") safeAt[a.id] = c + POLICY.escalator_speed_ms / POLICY.escalator_decel_ms2;
+  else safeAt[a.id] = c + POLICY.doors_actuation_s;
 }
 const END_S = Math.max(...Object.values(safeAt)) + 3.0;
 
@@ -131,7 +137,8 @@ function assetStateAt(id: string, s: number): { state: string; speed_kmh?: numbe
   }
   if (a.kind === "elevator") {
     const e = INITIAL.elevators[id];
-    const floor = Math.round(e.height_m / 4);
+    // the floor it is at or passing until it parks
+    const floor = safe ? parkFloor(id) : e.dir > 0 ? Math.floor(e.height_m / POLICY.floor_h_m) : e.dir < 0 ? Math.ceil(e.height_m / POLICY.floor_h_m) : Math.round(e.height_m / POLICY.floor_h_m);
     return { state: safe ? "parked" : commanded ? "parking" : "in_service", floor };
   }
   if (a.kind === "escalator") return { state: safe ? "stopped" : commanded ? "stopping" : "running" };

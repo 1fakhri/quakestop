@@ -22,7 +22,7 @@ import { assertToken, parseEnv } from "../bridge/token.ts";
 import { clientAuth, digestEqual, HEX32_RE, MAX_AUTH_LINE, nonce, serverProof } from "../bridge/statusd-auth.ts";
 // the auth reply is the standard reply line (docs/statusd-protocol.md "Authentication")
 import { MAX_LINE, validateStatusdCommand } from "../bridge/validate.ts";
-import type { FixtureHeader } from "./line-def.ts";
+import { ASSETS, LINE, LINE_CONF_PATH, type FixtureHeader } from "./line-def.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const envPath = join(here, "..", "..", ".env");
@@ -44,6 +44,12 @@ if (!existsSync(fixturePath)) {
 }
 const [headerLine, ...body] = readFileSync(fixturePath, "utf8").trim().split("\n");
 const H: FixtureHeader = JSON.parse(headerLine);
+// P2: the line and assets are target/conf/line.conf's (what the real statusd's hello carries). The fixture's asset
+// lines are scripted per asset id, so a fixture built for another line is refused rather than shown half-matching.
+if (JSON.stringify(H.line) !== JSON.stringify(LINE) || JSON.stringify(H.assets) !== JSON.stringify(ASSETS)) {
+  console.error(`[fake-target] fixtures/dev-ridgecrest.jsonl was built for another line than ${LINE_CONF_PATH}: run \`pnpm dev:fixture\``);
+  process.exit(1);
+}
 const script: { at_ms: number; line: Record<string, any> }[] = body.map((l) => JSON.parse(l));
 
 const BOOT = randomBytes(8).toString("hex");
@@ -84,7 +90,7 @@ function initialAssets(): AssetState[] {
       const t = H.initial.trains.find((x) => x.id === a.id)!;
       return { id: a.id, state: "running", speed_kmh: t.speed_kmh, pos_km: t.pos_km, dir: t.dir };
     }
-    if (a.kind === "elevator") return { id: a.id, state: "in_service", floor: Math.round((H.initial.elevators[a.id]?.height_m ?? 0) / 4) };
+    if (a.kind === "elevator") return { id: a.id, state: "in_service", floor: Math.floor((H.initial.elevators[a.id]?.height_m ?? 0) / 4) };
     if (a.kind === "escalator") return { id: a.id, state: "running" };
     return { id: a.id, state: "normal" };
   });
