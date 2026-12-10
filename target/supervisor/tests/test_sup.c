@@ -300,7 +300,21 @@ static void shipped_procs_conf(const char *path)
     CHECK(st >= 0 && det >= 0 && rm >= 0 && rp >= 0 && hog >= 0 && fc >= 0);
     if (st < 0 || det < 0 || rm < 0 || rp < 0 || hog < 0 || fc < 0) return;
     /* the brief's priorities */
-    CHECK(c.p[rm].prio == 50 && c.p[det].prio == 60 && c.p[fc].prio == 20 && c.p[st].prio == 30 && c.p[rp].prio == 50);
+    CHECK(c.p[rm].prio == QS_PRIO_STATION_RM && c.p[det].prio == QS_PRIO_DETECTOR && c.p[fc].prio == QS_PRIO_FORECASTER &&
+          c.p[st].prio == QS_PRIO_STATUSD && c.p[rp].prio == QS_PRIO_REPLAYER);
+    /* H1: the stop path in the privileged band, above anything a non-root process may use (63), in
+     * the order detector > station_rm > replayer > assets > supervisor (its default -p) */
+    CHECK(QS_PRIO_DETECTOR == 70 && QS_PRIO_STATION_RM == 68 && QS_PRIO_REPLAYER == 67 && QS_PRIO_ASSET == 65 &&
+          QS_PRIO_SUPERVISOR == 64 && QS_PRIO_UNPRIV_MAX == 63);
+    char pp[16];
+    snprintf(pp, sizeof pp, "-p %d ", QS_PRIO_DETECTOR);   CHECK(strstr(c.p[det].args, pp) != NULL);
+    snprintf(pp, sizeof pp, "-p %d ", QS_PRIO_STATION_RM); CHECK(strstr(c.p[rm].args, pp) != NULL);
+    snprintf(pp, sizeof pp, "--prio %d ", QS_PRIO_REPLAYER); CHECK(strstr(c.p[rp].args, pp) != NULL);
+    for (int i = 0; i < c.n; i++)                          /* everything else stays at or below 63 */
+        if (c.p[i].role != QS_ROLE_DETECTOR && c.p[i].role != QS_ROLE_STATION_RM && c.p[i].role != QS_ROLE_REPLAYER &&
+            c.p[i].role != QS_ROLE_ASSET) CHECK(c.p[i].prio <= QS_PRIO_UNPRIV_MAX);
+    /* L4: statusd listens on the QEMU user-net guest address only */
+    CHECK(strstr(c.p[st].args, "-b 10.0.2.15 ") != NULL);
     CHECK(c.p[hog].prio == 15 && strstr(c.p[hog].args, "-t 4 -p 15 -s 20") != NULL);
     /* the forecaster (Task 8b) is installed: not optional; drops to the service uid the detector accepts */
     CHECK(c.p[fc].optional == 0 && strstr(c.p[fc].args, "-p 20") && strstr(c.p[det].args, "-u 1002"));
@@ -317,16 +331,20 @@ static void shipped_procs_conf(const char *path)
     snprintf(want, sizeof want, "-U %d ", QS_UID_STATION);
     CHECK(strstr(c.p[rm].args, want) != NULL);
     CHECK(c.p[hog].uid == QS_UID_HOG && c.p[hog].gid == QS_UID_HOG);
-    for (int i = 0; i < c.n; i++) {
+    /* M4: one uid per asset, QS_UID_ASSET_FIRST.. in table order */
+    for (int i = 0, k = 0; i < c.n; i++) {
         if (c.p[i].role != QS_ROLE_ASSET) continue;
-        snprintf(want, sizeof want, "-u %d -d %d -U %d", QS_UID_SERVICE, QS_UID_DETECTOR, QS_UID_ASSET);
-        CHECK(strstr(c.p[i].args, want) != NULL);
+        snprintf(want, sizeof want, "-p %d -u %d -d %d -U %d", QS_PRIO_ASSET, QS_UID_SERVICE, QS_UID_DETECTOR,
+                 QS_UID_ASSET_FIRST + k++);
+        size_t wl = strlen(want), al = strlen(c.p[i].args);
+        CHECK(al >= wl && !strcmp(c.p[i].args + al - wl, want));
+        CHECK(QS_UID_ASSET_FIRST + k - 1 <= QS_UID_ASSET_LAST);
     }
     /* the same station list (and so the same index order) as the detector: both end with {stations} */
     size_t lf = strlen(c.p[fc].args), ld = strlen(c.p[det].args);
     CHECK(lf >= 10 && ld >= 10 && !strcmp(c.p[fc].args + lf - 10, "{stations}") && !strcmp(c.p[det].args + ld - 10, "{stations}"));
     int n_as = 0;
-    for (int i = 0; i < c.n; i++) if (c.p[i].role == QS_ROLE_ASSET) { n_as++; CHECK(c.p[i].prio == 55); }
+    for (int i = 0; i < c.n; i++) if (c.p[i].role == QS_ROLE_ASSET) { n_as++; CHECK(c.p[i].prio == QS_PRIO_ASSET); }
     CHECK(n_as == 5);
     CHECK(strstr(c.p[det].args, "-c " QS_SETTINGS_CONF_DEFAULT) != NULL && strstr(c.p[st].args, "-c " QS_SETTINGS_CONF_DEFAULT));
     CHECK(strstr(c.p[st].args, "-r 1001") != NULL && strstr(c.p[rp].args, "--uid 1001") != NULL);
@@ -1304,6 +1322,49 @@ static void record_and_offsets(void)
     CHECK(r.ended && r.aborted);
 }
 
+/* M4: an asset that goes silent while the others report is "stalled" after 1 s (process line, log),
+ * SIGKILLed 2 s later and restarted like a crash; a status in between clears it; when every asset is
+ * silent (statusd's relay down) nobody is stalled. */
+static void stalled_asset(void)
+{
+    start_full(CONF_FULL);
+    step(S(2));
+    int pid = pid_of("asset-T2");
+    F.silent_as = 2;                                   /* T2 stops reporting; T1 and E-CEN go on */
+    step(QS_SUP_STALL_NS - MS(150));
+    const qs_process_status_t *p = last_ps("asset-T2");
+    CHECK(p && p->state == QS_PROC_RUNNING);           /* not yet: under 1 s silent */
+    step(MS(250));
+    p = last_ps("asset-T2");
+    CHECK(p && p->state == QS_PROC_STALLED && logged("stalled name=asset-T2"));
+    CHECK(!killed_with(pid, SIGKILL));
+    F.silent_as = 0;                                   /* it reports again: cleared, nothing killed */
+    step(MS(150));
+    p = last_ps("asset-T2");
+    CHECK(p && p->state == QS_PROC_RUNNING && logged("stall cleared name=asset-T2") && !killed_with(pid, SIGKILL));
+    CHECK(pid_of("asset-T2") == pid && SUP.ps[idx_of("asset-T2")].restarts == 0);
+    /* silent again, and for good: stalled, then SIGKILL 2 s later, then a restart (a crash) */
+    F.silent_as = 2;
+    step(QS_SUP_STALL_NS + MS(100));
+    CHECK(last_ps("asset-T2")->state == QS_PROC_STALLED);
+    step(QS_SUP_STALL_KILL_NS - MS(200));
+    CHECK(!killed_with(pid, SIGKILL));
+    step(MS(300));
+    CHECK(killed_with(pid, SIGKILL) && logged("stalled name=asset-T2 pid=") && logged("SIGKILL, restart"));
+    F.silent_as = 0;
+    step(MS(400));                                     /* death delivered, 0.1 s backoff, respawned */
+    CHECK(alive("asset-T2") && pid_of("asset-T2") != pid && SUP.ps[idx_of("asset-T2")].restarts == 1);
+    CHECK(last_ps("asset-T2")->state == QS_PROC_RUNNING);
+    /* every asset silent: the relay (statusd) is the likely fault, not the assets: nobody stalls */
+    F.auto_status = 0;
+    int n_kill = F.n_kill;
+    step(S(6));
+    for (int i = 0; i < SUP.cfg.n; i++) if (SUP.cfg.p[i].role == QS_ROLE_ASSET) CHECK(SUP.ps[i].state == QS_PROC_RUNNING);
+    CHECK(F.n_kill == n_kill);
+    /* other roles are never judged by status silence */
+    CHECK(SUP.ps[idx_of("detector")].state == QS_PROC_RUNNING && SUP.ps[idx_of("statusd")].state == QS_PROC_RUNNING);
+}
+
 int main(int argc, char **argv)
 {
     const char *conf = argc > 1 ? argv[1] : NULL;
@@ -1331,5 +1392,6 @@ int main(int argc, char **argv)
     TH_RUN(replayer_dies_before_start);
     TH_RUN(drill_fault_not_in_effect);
     TH_RUN(drill_duration_checked);
+    TH_RUN(stalled_asset);
     TH_DONE();
 }

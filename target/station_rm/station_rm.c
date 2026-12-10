@@ -10,6 +10,8 @@
  *            root through). Production runs pass -u <replayer uid> (procs.conf: 1001) and start
  *            the replayer with --uid <same>. The writer's flags are
  *            ignored; station_rm recomputes them with qs_health_update(qs_wall_ns()).
+ *   open     for reading: at most QS_RM_MAX_READERS (8) read descriptors per station, else EBUSY
+ *            (security gate 1, L5).
  *   read()   blocking; returns exactly one qs_pkt_t (nbytes >= sizeof(qs_pkt_t), else EINVAL).
  *            Every reader sees every packet written after its open (per-descriptor cursor into
  *            a 64-packet ring, see station_core.h); O_NONBLOCK gives EAGAIN when empty.
@@ -26,13 +28,17 @@
  *
  * Privileges: started as root, it attaches every path and the health timer and creates the thread
  * pool, then drops root for good, then starts the statusd link (it connects as the station uid) and
- * the pool (qs_drop_root, common/qs_priv.h:
- * non-root keeps PROCMGR_AID_CONNECTION only; setgroups(0), setgid(-G, default the uid), setuid(-U,
- * default QS_UID_STATION 1004); root abilities denied and locked after setuid). Pool threads created
- * later run at FIFO 50, inside the unprivileged range 1..63 of procnto's default -P 64 (the QSTI
- * passes no -P), so no PROCMGR_AID_PRIORITY is kept. The devices stay owned by the writer uid.
+ * the pool (qs_drop_root, common/qs_priv.h: non-root keeps PROCMGR_AID_CONNECTION, and
+ * PROCMGR_AID_PRIORITY for 67..70 only, both locked; setgroups(0), setgid(-G, default the uid),
+ * setuid(-U, default QS_UID_STATION 1004); root abilities denied and locked after setuid). Pool
+ * threads run at FIFO -p (68, the privileged band, security gate 1 H1). The resource-manager channel
+ * keeps client-priority inheritance, and a server without PROCMGR_AID_PRIORITY for a privileged
+ * client's priority is boosted only to 63 (SDP, "Priority inheritance and messages"); so the
+ * subrange also covers the replayer's 67 and the detector's 70, and their writes and reads are
+ * served at their own priorities, above any non-root spinner. A non-root client is served at its
+ * own (<= 63) priority. The devices stay owned by the writer uid.
  *
- * Usage: station_rm [-u 1001] [-U 1004] [-G uid] [-p prio] [-v] NET.STA [NET.STA ...]
+ * Usage: station_rm [-u 1001] [-U 1004] [-G uid] [-p 68] [-v] NET.STA [NET.STA ...]
  * The station index reported to statusd is the argument order (0-based). */
 #include <errno.h>
 #include <pthread.h>
@@ -63,7 +69,7 @@ struct station_ocb;
 
 #define QS_MAX_STATIONS 32
 #define QS_WRITE_MAX    8
-#define QS_RM_PRIO      50
+#define QS_RM_PRIO      QS_PRIO_STATION_RM   /* 68 (docs/priorities.md) */
 #define QS_STATUS_PRIO  QS_TELEMETRY_PRIO   /* statusd sender thread (25): below every decision-path thread */
 #define QS_STATUS_TMO_MS 200   /* bound on each MsgSend to statusd */
 
@@ -146,8 +152,14 @@ static int client_euid(resmgr_context_t *ctp, uid_t *euid)
 
 static int st_open(resmgr_context_t *ctp, io_open_t *msg, station_t *st, void *extra)
 {
-    if (!(msg->connect.ioflag & _IO_FLAG_WR))
-        return iofunc_open_default(ctp, msg, &st->hdr, extra);
+    if (!(msg->connect.ioflag & _IO_FLAG_WR)) {
+        int rc;
+        pthread_mutex_lock(&st->open_mu);     /* the count and the open together: no two slip past the cap */
+        if ((msg->connect.ioflag & _IO_FLAG_RD) && !qs_station_reader_ok((int)st->hdr.rcount)) rc = EBUSY;   /* L5 */
+        else rc = iofunc_open_default(ctp, msg, &st->hdr, extra);
+        pthread_mutex_unlock(&st->open_mu);
+        return rc;
+    }
 
     uid_t euid;
     int rc = client_euid(ctp, &euid);
@@ -488,7 +500,8 @@ int main(int argc, char **argv)
     pool.tid_name = "station_rm";
     thread_pool_t *tp = thread_pool_create(&pool, POOL_FLAG_EXIT_SELF);
     if (!tp) { perror("station_rm: thread_pool_create"); return 1; }
-    if (qs_drop_root("station_rm", (uid_t)run_uid, (gid_t)run_gid) != 0) return 1;
+    int plo = prio < QS_PRIO_REPLAYER ? prio : QS_PRIO_REPLAYER, phi = prio > QS_PRIO_DETECTOR ? prio : QS_PRIO_DETECTOR;
+    if (qs_drop_root("station_rm", (uid_t)run_uid, (gid_t)run_gid, plo, phi) != 0) return 1;
     /* the statusd link connects as the station uid; health posts come from pool threads, after start */
     g_statusd = qs_link_start(QS_CH_STATUSD, QS_STATUS_PRIO, QS_STATUS_TMO_MS);
     if (!g_statusd) { perror("station_rm: statusd link thread"); return 1; }

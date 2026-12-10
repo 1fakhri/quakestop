@@ -229,6 +229,9 @@ int  qs_sd_busy(const qs_sd_t *sd);
 
 /* A `reply` line into buf (with '\n'); detail / req may be NULL. Returns the length or -1. */
 int  qs_sd_reply(qs_sd_t *sd, uint64_t now, int err, const char *detail, const char *req, char *buf, size_t cap);
+/* The same with "server_proof" (the successful auth reply, docs/statusd-protocol.md) when proof != NULL. */
+int  qs_sd_reply_proof(qs_sd_t *sd, uint64_t now, int err, const char *detail, const char *req, const char *proof,
+                       char *buf, size_t cap);
 
 /* Event id for event_ns: "ev-<ms>-<boot6>". */
 void qs_sd_event_id(const char *boot_id, uint64_t event_ns, char *out, size_t cap);

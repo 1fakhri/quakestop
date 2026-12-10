@@ -40,12 +40,12 @@ int qs_det_settings_validate(const qs_det_settings_t *s, const char **err)
     const char *e = NULL;
     if (!in_range(s->sta_s, 0.05f, 2.0f)) e = "sta_s out of range [0.05, 2]";
     else if (!in_range(s->lta_s, 2.0f, 120.0f) || s->lta_s < 5.0f * s->sta_s) e = "lta_s out of range [2, 120] or < 5 sta_s";
-    else if (!in_range(s->trig_ratio, 1.5f, 50.0f)) e = "trig_ratio out of range [1.5, 50]";
-    else if (!in_range(s->detrig_ratio, 1.0f, 50.0f) || !(s->detrig_ratio < s->trig_ratio)) e = "detrig_ratio out of range [1, trig_ratio)";
+    else if (!in_range(s->trig_ratio, 2.0f, 10.0f)) e = "trig_ratio out of range [2, 10]";
+    else if (!in_range(s->detrig_ratio, 1.0f, 10.0f) || !(s->detrig_ratio < s->trig_ratio)) e = "detrig_ratio out of range [1, trig_ratio)";
     else if (s->vote_k < 1 || s->vote_k > QS_DET_MAX_ST) e = "vote_k out of range [1, 32]";
     else if (!in_range(s->vote_window_s, 0.5f, 30.0f)) e = "vote_window_s out of range [0.5, 30]";
-    else if (!in_range(s->mmi_slow, 1.0f, 10.0f)) e = "mmi_slow out of range [1, 10]";
-    else if (!in_range(s->mmi_stop, s->mmi_slow, 12.0f)) e = "mmi_stop out of range [mmi_slow, 12]";
+    else if (!in_range(s->mmi_slow, 3.0f, 6.0f)) e = "mmi_slow out of range [3, 6]";
+    else if (!in_range(s->mmi_stop, 4.0f, 7.0f) || !(s->mmi_stop > s->mmi_slow)) e = "mmi_stop out of range [4, 7] or <= mmi_slow";
     else if (s->mode != QS_CFG_DENSE && s->mode != QS_CFG_ONSITE) e = "mode must be dense or onsite";
     else if (!in_range(s->event_close_s, 5.0f, 600.0f)) e = "event_close_s out of range [5, 600]";
     else if (s->spike_veto != 0 && s->spike_veto != 1) e = "spike_veto must be 0 or 1";
@@ -270,6 +270,17 @@ void qs_det_settings_rejected(qs_det_t *d, uint32_t rev, const char *why, uint64
          rev, why, d->cfg.rev);
 }
 
+static void settings_now(qs_det_t *d, const qs_det_settings_t *s, uint64_t now_wall)
+{
+    if (s->sta_s != d->cfg.sta_s || s->lta_s != d->cfg.lta_s)
+        for (int i = 0; i < d->n; i++) qs_stalta_retune(&d->st[i].sl, s->sta_s, s->lta_s, (float)QS_RATE_HZ);
+    d->cfg = *s;
+    d->pol.mmi_stop = s->mmi_stop;
+    d->pol.mmi_slow = s->mmi_slow;
+    note(d, QS_DN_SETTINGS, 0, 0, 1, (int32_t)s->rev, now_wall, "settings rev %u applied (%s, k=%d)", s->rev,
+         s->mode == QS_CFG_DENSE ? "dense" : "onsite", s->vote_k);
+}
+
 int qs_det_apply_settings(qs_det_t *d, const qs_det_settings_t *s, uint64_t now_wall, const char **err)
 {
     const char *e = NULL;
@@ -279,14 +290,16 @@ int qs_det_apply_settings(qs_det_t *d, const qs_det_settings_t *s, uint64_t now_
         qs_det_settings_rejected(d, s->rev, e, now_wall);
         return -1;
     }
-    if (s->sta_s != d->cfg.sta_s || s->lta_s != d->cfg.lta_s)
-        for (int i = 0; i < d->n; i++) qs_stalta_retune(&d->st[i].sl, s->sta_s, s->lta_s, (float)QS_RATE_HZ);
-    d->cfg = *s;
-    d->pol.mmi_stop = s->mmi_stop;
-    d->pol.mmi_slow = s->mmi_slow;
     if (err) *err = NULL;
-    note(d, QS_DN_SETTINGS, 0, 0, 1, (int32_t)s->rev, now_wall, "settings rev %u applied (%s, k=%d)", s->rev,
-         s->mode == QS_CFG_DENSE ? "dense" : "onsite", s->vote_k);
+    if (d->ev_open) {                    /* H2b: never change the rules of an event in progress */
+        d->pending = 1;                  /* a later reload replaces an earlier pending one */
+        d->pending_s = *s;
+        note(d, QS_DN_SETTINGS, 0, 0, QS_DN_SETTINGS_DEFERRED, (int32_t)s->rev, now_wall,
+             "settings rev %u deferred: event %u open, applied when it closes", s->rev, d->ev_seq);
+        return 1;
+    }
+    d->pending = 0;
+    settings_now(d, s, now_wall);
     return 0;
 }
 
@@ -450,6 +463,10 @@ static void close_event(qs_det_t *d, uint64_t now_wall, const char *why)
     d->fallback = 0;
     d->escalated = 0;
     for (int i = 0; i < d->n; i++) clear_pick(&d->st[i]);
+    if (d->pending) {                    /* the reload deferred during the event (validated then) */
+        d->pending = 0;
+        settings_now(d, &d->pending_s, now_wall);
+    }
 }
 
 /* A pick must stay usable while a later pick can still join it in a vote (vote window) and

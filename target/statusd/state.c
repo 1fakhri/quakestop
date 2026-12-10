@@ -248,8 +248,8 @@ static void settings_line(qs_sd_t *sd, uint64_t now, qs_sd_emit_fn fn, void *ctx
     qs_settings_json(w, s);
     qs_jw_key(w, "settings_rev");
     qs_jw_u64(w, rev);
-    if (rejected) {
-        qs_jw_key(w, "rejected_rev");
+    if (rejected) {                       /* 1: refused by the detector; 2: deferred until the event closes */
+        qs_jw_key(w, rejected == 2 ? "deferred_rev" : "rejected_rev");
         qs_jw_u64(w, rejected_rev);
         if (detail && *detail) { qs_jw_key(w, "detail"); qs_jw_str(w, detail); }
     }
@@ -258,13 +258,13 @@ static void settings_line(qs_sd_t *sd, uint64_t now, qs_sd_emit_fn fn, void *ctx
 
 static void process_line(qs_sd_t *sd, uint64_t now, const qs_sd_proc_t *p, qs_sd_emit_fn fn, void *ctx)
 {
-    static const char *const st[] = { "running", "dead", "restarting", "backoff" };
+    static const char *const st[] = { "running", "dead", "restarting", "backoff", "stalled" };
     BEGIN("process");
     qs_jw_key(w, "name");     qs_jw_str(w, p->name);
     qs_jw_key(w, "pid");      qs_jw_u64(w, p->pid);
     qs_jw_key(w, "prio");     qs_jw_i64(w, p->prio);
     qs_jw_key(w, "policy");   qs_jw_str(w, p->policy == QS_POL_FIFO ? "FIFO" : p->policy == QS_POL_RR ? "RR" : "OTHER");
-    qs_jw_key(w, "state");    qs_jw_str(w, p->state >= 0 && p->state <= 3 ? st[p->state] : "dead");
+    qs_jw_key(w, "state");    qs_jw_str(w, p->state >= 0 && p->state <= QS_PROC_STALLED ? st[p->state] : "dead");
     qs_jw_key(w, "restarts"); qs_jw_u64(w, p->restarts);
     if (p->last_restart_ns) { qs_jw_key(w, "last_restart"); qs_jw_u64s(w, p->last_restart_ns); }
     if (p->backoff_ms) { qs_jw_key(w, "backoff_ms"); qs_jw_u64(w, p->backoff_ms); }
@@ -337,10 +337,17 @@ void qs_sd_connect(qs_sd_t *sd, uint64_t now, qs_sd_emit_fn fn, void *ctx)
 
 int qs_sd_reply(qs_sd_t *sd, uint64_t now, int err, const char *detail, const char *req, char *buf, size_t cap)
 {
+    return qs_sd_reply_proof(sd, now, err, detail, req, NULL, buf, cap);
+}
+
+int qs_sd_reply_proof(qs_sd_t *sd, uint64_t now, int err, const char *detail, const char *req, const char *proof,
+                      char *buf, size_t cap)
+{
     qs_jw_t w_, *w = &w_;
     begin(sd, w, buf, cap, "reply", now);
     qs_jw_key(w, "ok");
     qs_jw_bool(w, err == QS_E_OK);
+    if (proof && *proof) { qs_jw_key(w, "server_proof"); qs_jw_str(w, proof); }
     if (err != QS_E_OK) { qs_jw_key(w, "error"); qs_jw_str(w, qs_err_name(err) ? qs_err_name(err) : "E_CMD"); }
     if (detail && *detail) { qs_jw_key(w, "detail"); qs_jw_str(w, detail); }
     if (req && *req) { qs_jw_key(w, "req"); qs_jw_str(w, req); }
@@ -787,6 +794,14 @@ static void on_note(qs_sd_t *sd, const qs_det_note_t *n, uint64_t now)
 {
     if (n->kind == QS_DN_SETTINGS) {
         if (!sd->pending || (uint32_t)n->b != sd->rev_pending) return;   /* not ours (e.g. start-up note) */
+        if (n->a == QS_DN_SETTINGS_DEFERRED) {
+            /* valid, held by the detector until its open event closes (H2b): still pending; the
+             * settings line keeps the active object and says which revision waits */
+            char text[sizeof n->text + 1];
+            bounded(text, sizeof text, n->text, sizeof n->text);
+            settings_line(sd, now, sd->emit, sd->emit_ctx, &sd->set, sd->settings_rev, 2, sd->rev_pending, text);
+            return;
+        }
         sd->pending = 0;
         if (n->a == 1) {
             sd->set = sd->set_pending;

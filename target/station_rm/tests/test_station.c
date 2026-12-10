@@ -209,6 +209,16 @@ static void stale_uses_monotonic_clock(void)
     CHECK(qs_station_flags_now(&s, mono + 1300 * MS) & QS_H_STALE);
 }
 
+/* L5: at most QS_RM_MAX_READERS (8) read descriptors per station; the 9th open is refused. */
+static void reader_cap(void)
+{
+    CHECK(QS_RM_MAX_READERS == 8);
+    for (int r = 0; r < QS_RM_MAX_READERS; r++) CHECK(qs_station_reader_ok(r));
+    CHECK(!qs_station_reader_ok(QS_RM_MAX_READERS));
+    CHECK(!qs_station_reader_ok(QS_RM_MAX_READERS + 1));
+    CHECK(!qs_station_reader_ok(-1));
+}
+
 int main(void)
 {
     TH_RUN(ring_every_reader_sees_every_packet);
@@ -221,5 +231,6 @@ int main(void)
     TH_RUN(inject_gap_drops_then_flags_gap);
     TH_RUN(inject_spike_is_one_shot);
     TH_RUN(stale_uses_monotonic_clock);
+    TH_RUN(reader_cap);
     TH_DONE();
 }

@@ -414,7 +414,7 @@ int main(int argc, char **argv)
     /* ---- drop root for good (statusd's block, common/qs_priv.c): the channel and the name exist.
      * The links (their name_open), the control thread (FIFO -p, inside the unprivileged 1..63) and
      * the station opens (0644) all run as the forecaster uid. */
-    if (qs_drop_root("forecaster", (uid_t)g_svc_uid, (gid_t)g_svc_gid) != 0) return 1;
+    if (qs_drop_root("forecaster", (uid_t)g_svc_uid, (gid_t)g_svc_gid, 0, 0) != 0) return 1;
     g_det = qs_link_start(QS_CH_DETECTOR, g_prio, LINK_TMO_MS);
     g_statusd = qs_link_start(QS_CH_STATUSD, g_prio, LINK_TMO_MS);
     if (!g_det || !g_statusd) { perror("forecaster: link threads"); return 1; }

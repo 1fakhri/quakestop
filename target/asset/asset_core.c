@@ -772,8 +772,11 @@ int qs_asset_reset_blocked(const qs_asset_t *a)
 int qs_asset_reset(qs_asset_t *a, int force, uint64_t wall_ns, uint64_t mono_ns)
 {
     advance(a, wall_ns, mono_ns);
-    int blocked = qs_asset_reset_blocked(a) != QS_RESET_BLOCK_NONE;
-    if (blocked && !force) return QS_RESET_REFUSED;
+    int why = qs_asset_reset_blocked(a);
+    int blocked = why != QS_RESET_BLOCK_NONE;
+    /* H2a: force overrides only a lost detector (watchdog tripped: nobody can say the event is over);
+     * while the detector reports the event, nothing releases a safe state */
+    if (blocked && (!force || why != QS_RESET_BLOCK_DETECTOR_LOST)) return QS_RESET_REFUSED;
     a->level = 0;
     a->fault = 0;
     a->fault_why = QS_FAULT_NONE;

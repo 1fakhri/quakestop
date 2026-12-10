@@ -26,8 +26,10 @@
  * the next heartbeat is covered) or the detector is gone (watchdog tripped: the event state is
  * unknown, keep holding). A safe state is never released, not even for one heartbeat period, during
  * an event. The detector's level-0 heartbeat after the event re-enables it. A FORCED reset (the
- * operator's, QS_PC_RESET value 1) applies anyway, but never clears the watchdog: a train stays
- * restricted (train.restricted_kmh, never accelerating) until heartbeats resume.
+ * operator's, QS_PC_RESET value 1, root only: qsctl on the target) overrides only the lost-detector
+ * block (security gate 1, H2a): while the detector reports the event it is refused like a normal
+ * one. It never clears the watchdog: a train stays restricted (train.restricted_kmh, never
+ * accelerating) until heartbeats resume.
  * Trains: pos along [line_lo_km, line_hi_km]; normal running brakes for the terminal at the service
  * rate (at the stop rate if it is already behind the service curve), waits train.turnaround_s and
  * reverses. During an event a train that reaches a line end stays there. qs_asset_cfg_check() rejects
@@ -187,7 +189,7 @@ int  qs_asset_reset_blocked(const qs_asset_t *a);
 /* Results */
 #define QS_RESET_REFUSED 0               /* blocked and not forced: nothing changed (no dirty, no stamps) */
 #define QS_RESET_APPLIED 1
-#define QS_RESET_FORCED  2               /* blocked, applied because forced */
+#define QS_RESET_FORCED  2               /* blocked by a lost detector, applied because forced */
 int  qs_asset_reset(qs_asset_t *a, int force, uint64_t wall_ns, uint64_t mono_ns);
 /* Glue-declared controller fault (latched, fail-safe); why = QS_FAULT_*. */
 void qs_asset_fault(qs_asset_t *a, int why, uint64_t wall_ns, uint64_t mono_ns);

@@ -1,7 +1,7 @@
 /* supervisor: QuakeStop's process supervisor (QNX 8.0). The decisions live in sup_core.c (portable,
  * host-tested); this file is the QNX glue.
  *
- * Usage: supervisor [-c /data/quakestop/procs.conf] [-p 40] [-s service_uid] [-v]
+ * Usage: supervisor [-c /data/quakestop/procs.conf] [-p 64] [-s service_uid] [-v]
  *
  *  - Runs as root: the documented launcher exception (it spawns children as root so they can set up
  *    before their own drop, spawns under other uids, signals them, and needs
@@ -12,10 +12,13 @@
  *    power, hypervisor, swap, mounts, chroot, tracing, cross-process debug and memory reads,
  *    containers), with PROCMGR_AOP_INHERIT_YES so every child starts without them too. QNX 8.0 has
  *    no key-data ability to deny. It keeps what it uses: spawn (with uid/gid), signals, process
- *    events, channels and connections, path space, timers and priority. SCHED_FIFO 40, memory locked. Why 40: above everything that is not on the
- *    decision path (statusd 30, forecaster 20, the cpu_hog drill's load 15), so a restart is never
- *    delayed by the load it is meant to survive; below the decision path (detector 60, assets 55,
- *    station_rm / replayer 50), so supervising never preempts a decision.
+ *    events, channels and connections, path space, timers, and PROCMGR_AID_PRIORITY restricted to
+ *    64..(the table's highest priority, 70 shipped) and locked. SCHED_FIFO 64 (the privileged band,
+ *    under the stop path: detector 70, station_rm 68, replayer 67, assets 65), memory locked. Why 64:
+ *    above everything that is not on the decision path and above every non-root process (statusd 30,
+ *    forecaster 20, the cpu_hog drill's load 15, any local spinner <= 63), so a restart is never
+ *    delayed by the load it is meant to survive; below the decision path, so supervising never
+ *    preempts a decision.
  *  - procs.conf (schema: docs/procs-conf.md) must be a regular root-owned file, not group/world
  *    writable; each binary it names must be too (root-owned, not g/o-writable) or it is not spawned.
  *  - Channel qs/supervisor (name_attach, _NTO_CHF_FIXED_PRIORITY: messages run at the supervisor's
@@ -73,7 +76,7 @@
 #define RESEND_2_NS    4000000000ull
 
 static volatile sig_atomic_t g_stop;
-static int g_prio = 40, g_verbose;
+static int g_prio = QS_PRIO_SUPERVISOR, g_verbose;   /* 64: the privileged band, under the stop path */
 static long g_svc_uid = 1002;
 static slog2_buffer_t g_slog;
 static qs_link_t *g_st_link;              /* -> qs/statusd */
@@ -250,7 +253,7 @@ static int op_reset_assets(void *ctx, const char (*ids)[QS_SUP_NAME_MAX], int n)
             if (strcmp(ids[i], g_as_id[k]) || !g_as_link[k]) continue;
             int coid = qs_link_coid(g_as_link[k]);
             if (coid < 0) break;
-            if (MsgSendPulse(coid, -1, QS_PC_RESET, 0) == 0) ok++;
+            if (MsgSendPulse(coid, QS_PRIO_ASSET, QS_PC_RESET, 0) == 0) ok++;   /* the asset's own priority */
             else qs_link_broken(g_as_link[k], errno);   /* restarted asset: the link reopens */
             break;
         }
@@ -349,7 +352,7 @@ static void on_cmd(rcvid_t rcvid, const qs_sup_cmd_t *m)
 
 static void usage(void)
 {
-    fprintf(stderr, "usage: supervisor [-c procs.conf] [-p 40] [-s service_uid] [-v]\n");
+    fprintf(stderr, "usage: supervisor [-c procs.conf] [-p 64] [-s service_uid] [-v]\n");
     exit(1);
 }
 
@@ -378,6 +381,19 @@ static int lock_unused_abilities(void)
         op | PROCMGR_AID_CONTAINER_CREATE, op | PROCMGR_AID_CONTAINER_DESTROY, op | PROCMGR_AID_SETCONTAINERID,
         PROCMGR_AID_EOL);
     if (rc != EOK) { logf_("supervisor: procmgr_ability(lock unused root abilities): %s", strerror(rc)); return -1; }
+    return 0;
+}
+
+/* PROCMGR_AID_PRIORITY (root) for [64, hi] only, locked, not inherited (H1): hi = the highest priority
+ * of the table and its own, so it can still spawn the stop path (70 at most when shipped) and never
+ * above it. Below 64 no ability is needed. */
+static int lock_priority(int hi)
+{
+    if (hi <= QS_PRIO_UNPRIV_MAX) hi = QS_PRIO_UNPRIV_MAX + 1;
+    int rc = procmgr_ability(0, PROCMGR_ADN_ROOT | PROCMGR_AOP_ALLOW | PROCMGR_AID_PRIORITY,
+                             PROCMGR_ADN_ROOT | PROCMGR_AOP_SUBRANGE | PROCMGR_AOP_LOCK | PROCMGR_AID_PRIORITY,
+                             (uint64_t)(QS_PRIO_UNPRIV_MAX + 1), (uint64_t)hi, PROCMGR_AID_EOL);
+    if (rc != EOK) { logf_("supervisor: procmgr_ability(PRIORITY 64..%d only): %s", hi, strerror(rc)); return -1; }
     return 0;
 }
 
@@ -460,14 +476,17 @@ int main(int argc, char **argv)
 
     /* ---- the launcher exception: stays root, minus what it never uses (children inherit the denial) */
     if (lock_unused_abilities() != 0) return 1;
+    int prio_hi = g_prio;
+    for (int i = 0; i < g_conf.n; i++) if (g_conf.p[i].prio > prio_hi) prio_hi = g_conf.p[i].prio;
+    if (lock_priority(prio_hi) != 0) return 1;
 
     struct sched_param got;
     int pol = 0;
     pthread_getschedparam(pthread_self(), &pol, &got);
     logf_("supervisor: start pid=%d conf=%s processes=%d prio=%d sched=%s svc_uid=%ld death_events=%s chan=fixed_priority"
-          " abilities=locked_unused",
+          " abilities=locked_unused prio_max=%d",
           (int)getpid(), confp, g_conf.n, got.sched_priority, pol == SCHED_FIFO ? "FIFO" : "other", g_svc_uid,
-          death_id == -1 ? "no" : "yes");
+          death_id == -1 ? "no" : "yes", prio_hi);
 
     qs_sup_init(&g_sup, &g_conf, &OPS, NULL, qs_now_ns(), qs_wall_ns());
     self_status();

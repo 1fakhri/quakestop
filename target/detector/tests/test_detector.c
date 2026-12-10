@@ -802,11 +802,13 @@ static void hook_escalate_l1(qs_det_t *d, const qs_det_msg_t *m, void *vctx)
 static void escalate_level1_to_2_accepted_once(void)
 {
     ev_t e; REQUIRE_EVENT(RIDGECREST, &e);
-    qs_det_settings_t s = defaults(); s.mmi_stop = 12.0f;   /* deterministic layer can only reach 1 */
+    /* mmi_stop at the top of its range (7, security gate 1 H2b): Ridgecrest's on-site estimate (6.26)
+     * stays below it, so the deterministic layer can only reach 1 */
+    qs_det_settings_t s = defaults(); s.mmi_stop = 7.0f;
     esc1_ctx_t c; memset(&c, 0, sizeof c);
     result_t r; static qs_det_t d;
     run_event(&e, &s, &NO_FAULTS, 0, hook_escalate_l1, &c, &r, &d);
-    print_result("ridgecrest mmi_stop=12 + escalation", &e, &r);
+    print_result("ridgecrest mmi_stop=7 + escalation", &e, &r);
     CHECK(c.done);
     CHECK(c.range_rc == QS_ESC_RANGE && c.wrong_rc == QS_ESC_WRONG_EVENT);
     CHECK(c.ok_rc == QS_ESC_OK && c.again_rc == QS_ESC_NOT_HIGHER);

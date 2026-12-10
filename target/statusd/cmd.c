@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "cmd.h"
+#include "qs_sha256.h"
 
 size_t qs_ct_last_walk;
 
@@ -61,16 +62,18 @@ int qs_req_valid(const char *s)
 /* ------------------------------------------------------------------ settings */
 typedef struct { const char *json, *conf; double lo, hi; int kind; } skey_t;
 enum { SK_NUM = 0, SK_INT, SK_BOOL };
-/* Index = QS_SK_*. Per-key ranges are qs_det_settings_validate()'s (detector_core.c). */
+/* Index = QS_SK_*. Per-key ranges are qs_det_settings_validate()'s (detector_core.c), tightened by
+ * security gate 1 (H2b): trigger_ratio 2-10, mmi_slow 3-6, mmi_stop 4-7 and > mmi_slow, detrig below
+ * trigger. The bridge's console/bridge/validate.ts mirrors them. */
 static const skey_t SKEYS[QS_SK_N] = {
     [QS_SK_STA]      = { "sta_s",         "sta_s",         0.05, 2,   SK_NUM },
     [QS_SK_LTA]      = { "lta_s",         "lta_s",         2,    120, SK_NUM },
-    [QS_SK_TRIG]     = { "trigger_ratio", "trig_ratio",    1.5,  50,  SK_NUM },
-    [QS_SK_DETRIG]   = { "detrig_ratio",  "detrig_ratio",  1,    50,  SK_NUM },
+    [QS_SK_TRIG]     = { "trigger_ratio", "trig_ratio",    2,    10,  SK_NUM },
+    [QS_SK_DETRIG]   = { "detrig_ratio",  "detrig_ratio",  1,    10,  SK_NUM },
     [QS_SK_VOTE_K]   = { "vote_k",        "vote_k",        1,    32,  SK_INT },
     [QS_SK_VOTE_WIN] = { "vote_window_s", "vote_window_s", 0.5,  30,  SK_NUM },
-    [QS_SK_MMI_SLOW] = { "mmi_slow",      "mmi_slow",      1,    10,  SK_NUM },
-    [QS_SK_MMI_STOP] = { "mmi_stop",      "mmi_stop",      1,    12,  SK_NUM },
+    [QS_SK_MMI_SLOW] = { "mmi_slow",      "mmi_slow",      3,    6,   SK_NUM },
+    [QS_SK_MMI_STOP] = { "mmi_stop",      "mmi_stop",      4,    7,   SK_NUM },
     [QS_SK_CLOSE]    = { "event_close_s", "event_close_s", 5,    600, SK_NUM },
     [QS_SK_SPIKE]    = { "spike_veto",    "spike_veto",    0,    1,   SK_BOOL },
     [QS_SK_GLITCH]   = { "glitch_veto",   "glitch_veto",   0,    1,   SK_BOOL },
@@ -271,6 +274,7 @@ int qs_cmd_parse(const char *line, size_t len, qs_cmd_t *out)
 int qs_ct_equal(const char *a, size_t na, const char *b, size_t nb)
 {
     size_t n = na > nb ? na : nb;
+    if (n < QS_TOKEN_MAX) n = QS_TOKEN_MAX;            /* the walk never depends on the lengths (L1) */
     volatile unsigned d = (unsigned)(na ^ nb) | (unsigned)((na ^ nb) >> 16);
     for (size_t i = 0; i < n; i++) {
         unsigned char x = i < na ? (unsigned char)a[i] : 0;
@@ -340,7 +344,90 @@ void qs_wipe(void *p, size_t n)
     while (n--) *v++ = 0;
 }
 
-void qs_sess_init(qs_sess_t *s) { s->st = QS_SS_AUTH; }
+/* ------------------------------------------------------------------ authentication */
+int qs_lowhex(const char *s, size_t n)
+{
+    for (size_t i = 0; i < n; i++)
+        if (!((s[i] >= '0' && s[i] <= '9') || (s[i] >= 'a' && s[i] <= 'f'))) return 0;
+    return s[n] == 0;
+}
+
+static void mac_parts(const char *token, const char *const *p, int n, char *out)
+{
+    const void *parts[9];
+    size_t lens[9];
+    int k = 0;
+    for (int i = 0; i < n; i++) {
+        if (i) { parts[k] = "|"; lens[k++] = 1; }
+        parts[k] = p[i];
+        lens[k++] = strlen(p[i]);
+    }
+    uint8_t d[QS_SHA256_LEN];
+    qs_hmac_sha256_v(token, strlen(token), parts, lens, k, d);
+    qs_hex(d, sizeof d, out);
+    qs_wipe(d, sizeof d);
+}
+
+void qs_auth_client_mac(const char *token, const char *challenge, const char *boot_id, char *out)
+{
+    const char *p[3] = { "qs-c", challenge, boot_id };
+    mac_parts(token, p, 3, out);
+}
+
+void qs_auth_server_mac(const char *token, const char *challenge, const char *cnonce, const char *boot_id, char *out)
+{
+    const char *p[4] = { "qs-s", challenge, cnonce, boot_id };
+    mac_parts(token, p, 4, out);
+}
+
+/* ------------------------------------------------------------------ session */
+void qs_sess_init(qs_sess_t *s, const char *challenge, const char *boot_id, uint64_t now)
+{
+    memset(s, 0, sizeof *s);
+    s->st = QS_SS_AUTH;
+    snprintf(s->challenge, sizeof s->challenge, "%s", challenge);
+    snprintf(s->boot_id, sizeof s->boot_id, "%s", boot_id);
+    s->deadline = now + QS_AUTH_TIMEOUT_NS;
+    /* a malformed challenge or boot id can never be answered: the session fails closed */
+    if (!qs_lowhex(s->challenge, QS_CHALLENGE_HEX) || !qs_lowhex(s->boot_id, QS_BOOT_ID_HEX)) s->challenge[0] = 0;
+}
+
+int qs_sess_challenge_line(const qs_sess_t *s, char *buf, size_t cap)
+{
+    int n = snprintf(buf, cap, "{\"challenge\":\"%s\",\"boot_id\":\"%s\"}\n", s->challenge, s->boot_id);
+    return n < 0 || (size_t)n >= cap ? -1 : n;
+}
+
+int qs_sess_expired(qs_sess_t *s, uint64_t now)
+{
+    if (s->st != QS_SS_AUTH || now < s->deadline) return 0;
+    s->st = QS_SS_CLOSED;
+    qs_wipe(s->challenge, sizeof s->challenge);
+    return 1;
+}
+
+/* The answer: exactly {"auth":"<64 hex>","cnonce":"<32 hex>"} (either key order). 1 if it verifies. */
+static int auth_answer(qs_sess_t *s, const char *line, size_t len, const char *token, char *proof)
+{
+    static qs_json_t j;
+    int ok = 0;
+    char mac[QS_MAC_HEX + 2], cn[QS_NONCE_HEX + 2], want[QS_MAC_HEX + 1];
+    mac[0] = cn[0] = want[0] = 0;
+    if (s->challenge[0] && qs_json_parse(&j, line, len) == QS_JE_OK && j.tok[0].type == QS_JT_OBJ && j.tok[0].size == 2) {
+        int va = qs_json_get(&j, 0, "auth"), vc = qs_json_get(&j, 0, "cnonce");
+        int na = va > 0 && j.tok[va].type == QS_JT_STR ? qs_json_str(&j, va, mac, sizeof mac) : -1;
+        int nc = vc > 0 && j.tok[vc].type == QS_JT_STR ? qs_json_str(&j, vc, cn, sizeof cn) : -1;
+        if (na == QS_MAC_HEX && nc == QS_NONCE_HEX && qs_lowhex(mac, QS_MAC_HEX) && qs_lowhex(cn, QS_NONCE_HEX)) {
+            qs_auth_client_mac(token, s->challenge, s->boot_id, want);
+            ok = qs_ct_equal(mac, QS_MAC_HEX, want, QS_MAC_HEX);
+            if (ok) qs_auth_server_mac(token, s->challenge, cn, s->boot_id, proof);
+        }
+    }
+    qs_wipe(want, sizeof want);
+    qs_wipe(mac, sizeof mac);
+    qs_wipe(&j, sizeof j);
+    return ok;
+}
 
 void qs_sess_line(qs_sess_t *s, const char *line, size_t len, const char *token, qs_sess_out_t *out)
 {
@@ -349,24 +436,66 @@ void qs_sess_line(qs_sess_t *s, const char *line, size_t len, const char *token,
     if (len > 0 && line[len - 1] == '\r') len--;
     if (s->st == QS_SS_CLOSED) { out->err = QS_E_AUTH; out->close = 1; return; }
     if (s->st == QS_SS_AUTH) {
-        static qs_json_t j;
         int ok = 0;
-        if (len > QS_PREAUTH_LINE_MAX) { out->err = QS_E_SIZE; out->close = 1; s->st = QS_SS_CLOSED; return; }
-        if (qs_json_parse(&j, line, len) == QS_JE_OK && j.tok[0].type == QS_JT_OBJ && j.tok[0].size == 1) {
-            int v = qs_json_get(&j, 0, "auth");
-            char pv[QS_TOKEN_MAX + 2];
-            int pn = v > 0 ? qs_json_str(&j, v, pv, sizeof pv) : -1;   /* -1: not a string, or too long */
-            if (pn >= 0) ok = qs_ct_equal(pv, (size_t)pn, token, strlen(token));
-            qs_wipe(pv, sizeof pv);                                     /* the presented token */
-        }
-        qs_wipe(&j, sizeof j);                                          /* offsets into it, and src */
+        if (len > QS_PREAUTH_LINE_MAX) { out->err = QS_E_SIZE; out->close = 1; s->st = QS_SS_CLOSED; }
+        else ok = auth_answer(s, line, len, token, out->proof);
+        qs_wipe(s->challenge, sizeof s->challenge);     /* single use: one answer per challenge */
+        if (out->err) return;
         if (ok) { s->st = QS_SS_OPEN; out->reply_ok = 1; }
         else { s->st = QS_SS_CLOSED; out->err = QS_E_AUTH; out->close = 1; }
         return;
     }
     int e = qs_cmd_parse(line, len, &out->cmd);
+    if (e == QS_E_OK && out->cmd.op == QS_SC_RESET && out->cmd.force) {
+        out->err = QS_E_ARG;                            /* H2a: a forced reset is root-only (qsctl) */
+        out->detail = QS_FORCE_RESET_DETAIL;
+        return;
+    }
     if (e == QS_E_OK) out->has_cmd = 1;
     else out->err = e;
+}
+
+/* ------------------------------------------------------------------ per-peer delay */
+void qs_peers_init(qs_peers_t *t) { memset(t, 0, sizeof *t); }
+
+static qs_peer_t *peer_find(const qs_peers_t *t, uint32_t ip)
+{
+    for (int i = 0; i < QS_PEERS; i++) if (t->p[i].fails > 0 && t->p[i].ip == ip) return (qs_peer_t *)&t->p[i];
+    return NULL;
+}
+
+void qs_peers_fail(qs_peers_t *t, uint32_t ip, uint64_t now)
+{
+    qs_peer_t *p = peer_find(t, ip);
+    if (p && now - p->last_ns >= QS_PEER_FORGET_NS) p->fails = 0;
+    if (!p) {                                           /* a free slot, else the least recent */
+        p = &t->p[0];
+        for (int i = 0; i < QS_PEERS; i++) {
+            if (t->p[i].fails == 0) { p = &t->p[i]; break; }
+            if (t->p[i].last_ns < p->last_ns) p = &t->p[i];
+        }
+        p->ip = ip;
+        p->fails = 0;
+    }
+    if (p->fails < 30) p->fails++;
+    p->last_ns = now;
+}
+
+void qs_peers_ok(qs_peers_t *t, uint32_t ip)
+{
+    qs_peer_t *p = peer_find(t, ip);
+    if (p) memset(p, 0, sizeof *p);
+}
+
+uint64_t qs_peers_hold_until(const qs_peers_t *t, uint32_t ip, uint64_t now)
+{
+    const qs_peer_t *p = peer_find(t, ip);
+    if (!p || now - p->last_ns >= QS_PEER_FORGET_NS) return 0;
+    uint64_t d = QS_PEER_DELAY_MIN_NS;
+    for (int i = 1; i < p->fails && d < QS_PEER_DELAY_MAX_NS; i++) d *= 2;
+    if (d > QS_PEER_DELAY_MAX_NS) d = QS_PEER_DELAY_MAX_NS;
+    uint64_t until = p->last_ns + d;
+    return until > now ? until : 0;
 }
 
 /* ------------------------------------------------------------------ line assembly */

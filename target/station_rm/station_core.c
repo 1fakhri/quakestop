@@ -122,3 +122,5 @@ void qs_station_info(const qs_station_t *s, uint64_t now_mono_ns, qs_health_info
     out->pkts_dropped = s->pkts_dropped;
     out->pkts_rejected = s->pkts_rejected;
 }
+
+int qs_station_reader_ok(int readers) { return readers >= 0 && readers < QS_RM_MAX_READERS; }

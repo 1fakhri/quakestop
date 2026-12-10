@@ -48,7 +48,15 @@
  *   qs_probe inject <dev> spike|gap|flatline|clear
  *   qs_probe wait-flag <dev> <GAP|STALE|FLAT|SPIKE|CLIP|SKEW> <timeout_ms> [--inject MODE]
  *       optionally inject, then poll DCMD_QS_HEALTH every 10 ms; prints the elapsed time.
- *   qs_probe qsr <file.qsr>                       print the header (id, n, link_delay_ms) */
+ *   qs_probe qsr <file.qsr>                       print the header (id, n, link_delay_ms)
+ *   qs_probe tcp <ip> <port> <qs.env> <seconds> [--bad-mac | --raw-token]
+ *       a statusd TCP client with the challenge-response authentication (docs/statusd-protocol.md):
+ *       waits up to 10 s for the challenge (a held peer gets it late), answers with
+ *       HMAC-SHA-256(QS_TOKEN, "qs-c|" challenge "|" boot_id) and a /dev/urandom cnonce, checks the
+ *       reply's server_proof; then sends stdin's lines and prints every line statusd sends, for
+ *       <seconds> (0: exit right after the auth reply). --bad-mac flips one MAC character;
+ *       --raw-token sends the old {"auth":"<token>"} instead. Prints "qs_probe: challenge after N ms",
+ *       "qs_probe: server_proof ok" (or MISMATCH). Exit 0 authenticated and proof ok, 1 otherwise. */
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -70,6 +78,11 @@
 #include "qs_time.h"
 #include "qs_devctl.h"
 #include "qsr.h"
+#include "qs_sha256.h"
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <poll.h>
+#include <sys/socket.h>
 
 static const char *FLAG_NAMES[] = { "GAP", "STALE", "FLAT", "SPIKE", "CLIP", "SKEW" };
 
@@ -577,6 +590,126 @@ static int cmd_pulse(int argc, char **argv)
     return 0;
 }
 
+/* ------------------------------------------------------------------ tcp (statusd client) */
+static int json_field(const char *line, const char *key, char *out, size_t cap)   /* "key":"value" */
+{
+    char pat[48];
+    snprintf(pat, sizeof pat, "\"%s\":\"", key);
+    const char *p = strstr(line, pat);
+    if (!p) return -1;
+    p += strlen(pat);
+    size_t n = 0;
+    while (p[n] && p[n] != '"' && n + 1 < cap) { out[n] = p[n]; n++; }
+    out[n] = 0;
+    return p[n] == '"' ? (int)n : -1;
+}
+
+static void mac_hex(const char *tok, const char *const *parts, int n, char *out)
+{
+    const void *pp[9];
+    size_t ll[9];
+    int k = 0;
+    for (int i = 0; i < n; i++) {
+        if (i) { pp[k] = "|"; ll[k++] = 1; }
+        pp[k] = parts[i];
+        ll[k++] = strlen(parts[i]);
+    }
+    uint8_t d[QS_SHA256_LEN];
+    qs_hmac_sha256_v(tok, strlen(tok), pp, ll, k, d);
+    qs_hex(d, sizeof d, out);
+}
+
+static int cmd_tcp(int argc, char **argv)
+{
+    if (argc < 6) return 2;
+    int bad_mac = argc > 6 && !strcmp(argv[6], "--bad-mac"), raw = argc > 6 && !strcmp(argv[6], "--raw-token");
+    int secs = atoi(argv[5]);
+    static char env[4096], tok[300];
+    FILE *f = fopen(argv[4], "r");
+    if (!f) { printf("FAIL %s: %s\n", argv[4], strerror(errno)); return 1; }
+    size_t en = fread(env, 1, sizeof env - 1, f);
+    fclose(f);
+    env[en] = 0;
+    const char *t = strstr(env, "QS_TOKEN=");
+    if (!t) { printf("FAIL no QS_TOKEN in %s\n", argv[4]); return 1; }
+    t += 9;
+    size_t tn = strcspn(t, "\r\n");
+    if (tn >= sizeof tok) tn = sizeof tok - 1;
+    memcpy(tok, t, tn);
+    tok[tn] = 0;
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    struct sockaddr_in sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sin_family = AF_INET;
+    sa.sin_port = htons((uint16_t)atoi(argv[3]));
+    if (fd < 0 || inet_pton(AF_INET, argv[2], &sa.sin_addr) != 1 || connect(fd, (struct sockaddr *)&sa, sizeof sa) != 0) {
+        printf("FAIL connect %s:%s: %s\n", argv[2], argv[3], strerror(errno));
+        return 1;
+    }
+    uint64_t t0 = qs_now_ns(), stop_at = 0;
+    static char buf[1 << 16];
+    size_t bn = 0;
+    char chal[64] = "", boot[64] = "", cn[33] = "", line_out[512];
+    int state = 0, rc = 1, in_eof = 0;              /* 0 wait challenge, 1 wait reply, 2 open */
+    for (;;) {
+        uint64_t now = qs_now_ns();
+        if (state == 0 && now - t0 > 10ull * QS_NS_PER_S) { printf("FAIL no challenge within 10 s\n"); break; }
+        if (state == 2 && now >= stop_at) break;
+        struct pollfd pf[2] = { { fd, POLLIN, 0 }, { 0, POLLIN, 0 } };
+        int np = state == 2 && !in_eof ? 2 : 1;
+        if (poll(pf, (nfds_t)np, 100) < 0 && errno != EINTR) break;
+        if (np == 2 && (pf[1].revents & (POLLIN | POLLHUP))) {           /* stdin -> statusd, line by line */
+            char in[QS_CMD_TEXT_MAX + 2];
+            if (fgets(in, sizeof in, stdin)) (void)!send(fd, in, strlen(in), MSG_NOSIGNAL);
+            else in_eof = 1;
+        }
+        if (!(pf[0].revents & (POLLIN | POLLHUP))) continue;
+        ssize_t r = recv(fd, buf + bn, sizeof buf - 1 - bn, 0);
+        if (r <= 0) break;                                               /* statusd closed */
+        bn += (size_t)r;
+        buf[bn] = 0;
+        char *nl;
+        while ((nl = strchr(buf, '\n'))) {
+            *nl = 0;
+            printf("%s\n", buf);
+            fflush(stdout);
+            if (state == 0 && json_field(buf, "challenge", chal, sizeof chal) == 32 && json_field(buf, "boot_id", boot, sizeof boot) == 16) {
+                printf("qs_probe: challenge after %llu ms\n", (unsigned long long)((qs_now_ns() - t0) / 1000000ull));
+                uint8_t rnd[16] = { 0 };
+                int u = open("/dev/urandom", O_RDONLY);
+                if (u >= 0) { (void)!read(u, rnd, sizeof rnd); close(u); }
+                qs_hex(rnd, sizeof rnd, cn);
+                char mac[65];
+                const char *pc[3] = { "qs-c", chal, boot };
+                mac_hex(tok, pc, 3, mac);
+                if (bad_mac) mac[10] = mac[10] == '0' ? '1' : '0';
+                if (raw) snprintf(line_out, sizeof line_out, "{\"auth\":\"%s\"}\n", tok);
+                else snprintf(line_out, sizeof line_out, "{\"auth\":\"%s\",\"cnonce\":\"%s\"}\n", mac, cn);
+                (void)!send(fd, line_out, strlen(line_out), MSG_NOSIGNAL);
+                state = 1;
+            } else if (state == 1 && strstr(buf, "\"type\":\"reply\"")) {
+                char proof[80] = "", want[65];
+                const char *ps[4] = { "qs-s", chal, cn, boot };
+                mac_hex(tok, ps, 4, want);
+                if (!strstr(buf, "\"ok\":true")) { printf("qs_probe: auth refused\n"); state = 3; }
+                else if (json_field(buf, "server_proof", proof, sizeof proof) == 64 && !strcmp(proof, want)) {
+                    printf("qs_probe: server_proof ok\n");
+                    rc = 0;
+                    state = 2;
+                    stop_at = qs_now_ns() + (uint64_t)secs * QS_NS_PER_S;
+                } else { printf("qs_probe: server_proof MISMATCH\n"); rc = 1; state = 3; }
+            }
+            size_t used = (size_t)(nl - buf) + 1;
+            memmove(buf, nl + 1, bn - used + 1);
+            bn -= used;
+        }
+        if (state == 3) break;
+    }
+    close(fd);
+    memset(tok, 0, sizeof tok);
+    return rc;
+}
+
 static int cmd_qsr(int argc, char **argv)
 {
     if (argc < 3) return 2;
@@ -604,6 +737,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[1], "read-close")) rc = cmd_read_close(argc, argv);
         else if (!strcmp(argv[1], "listen")) rc = cmd_listen(argc, argv);
         else if (!strcmp(argv[1], "pulse")) rc = cmd_pulse(argc, argv);
+        else if (!strcmp(argv[1], "tcp")) rc = cmd_tcp(argc, argv);
     }
     if (rc == 2 && argc < 3) fprintf(stderr, "usage: see the header of tools/qs_probe.c\n");
     return rc;

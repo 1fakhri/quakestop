@@ -1,7 +1,7 @@
 /* replayer: true-timing replay of a corpus event into the station devices (QNX 8.0).
  *
  *   replayer -e <event_id> -c <corpus_dir> [--speed 1.0] [--duration S] [--uid N] [--gid N]
- *            [--prio 50] [--lead-ms 200]
+ *            [--prio 67] [--lead-ms 200]
  *
  * Loads every .qsr file in <corpus_dir>/<event_id> (sorted by name; at most 32), opens
  * /dev/qs/station/<NET>.<STA> for writing (station_rm must already serve it), then replays the
@@ -28,11 +28,13 @@
  *     SIGINT/SIGTERM/write error) at the end -> qs/statusd, queued to a SCHED_FIFO 25 link
  *     thread that bounds each MsgSend with TimerTimeout; at exit the replayer waits at most
  *     500 ms for the queue to drain. Non-fatal if statusd is absent or hung.
- * Privileges: started as root (the supervisor spawns it so), it reads the event and starts its link
- *   threads, then always drops root with qs_drop_root (common/qs_priv.h): non-root domain keeps only
- *   PROCMGR_AID_CONNECTION (locked), setgroups(0), setgid(--gid, default = --uid), setuid(--uid,
- *   default QS_UID_WRITER 1001, the station_rm writer uid; 0 is refused), then every root ability
- *   is denied and locked. It opens the station devices for writing only after the drop.
+ * Privileges: started as root (the supervisor spawns it so), it reads the event, then always drops
+ *   root with qs_drop_root (common/qs_priv.h): non-root domain keeps PROCMGR_AID_CONNECTION and
+ *   PROCMGR_AID_PRIORITY for exactly --prio (67, the privileged band, security gate 1 H1), both
+ *   locked; setgroups(0), setgid(--gid, default = --uid), setuid(--uid, default QS_UID_WRITER 1001,
+ *   the station_rm writer uid; 0 is refused), then every root ability is denied and locked. It
+ *   starts its link threads and opens the station devices for writing only after the drop. TICK
+ *   pulses go at the detector's priority (70), inside the detector's own range.
  * Exit status: 0 complete, 1 setup error, 3 aborted. */
 #include <ctype.h>
 #include <dirent.h>
@@ -152,7 +154,8 @@ static void send_tick(uint32_t tick)
 {
     int coid = qs_link_coid(g_detector);
     if (coid < 0) return;
-    if (MsgSendPulse(coid, -1, QS_PC_TICK, (int)tick) == -1) qs_link_broken(g_detector, errno);
+    /* at the detector's priority: a pulse above 63 must lie in the receiver's PRIORITY range */
+    if (MsgSendPulse(coid, QS_PRIO_DETECTOR, QS_PC_TICK, (int)tick) == -1) qs_link_broken(g_detector, errno);
 }
 
 
@@ -165,7 +168,7 @@ static struct timespec ts_of(uint64_t ns)
 static void usage(void)
 {
     fprintf(stderr, "usage: replayer -e <event_id> -c <corpus_dir> [--speed 1.0] [--duration S]\n"
-                    "                [--uid 1001] [--gid uid] [--prio 50] [--lead-ms 200]\n");
+                    "                [--uid 1001] [--gid uid] [--prio 67] [--lead-ms 200]\n");
     exit(1);
 }
 
@@ -174,7 +177,7 @@ int main(int argc, char **argv)
     const char *event = NULL, *corpus = NULL;
     double speed = 1.0, duration = 0.0;
     long uid = QS_UID_WRITER, gid = -1, lead_ms = 200;
-    int prio = 50;
+    int prio = QS_PRIO_REPLAYER;   /* 67: stands in for the sensor feed in the privileged band (H1) */
     static const struct option lo[] = {
         { "event", required_argument, NULL, 'e' }, { "corpus", required_argument, NULL, 'c' },
         { "speed", required_argument, NULL, 's' }, { "duration", required_argument, NULL, 'd' },
@@ -207,7 +210,7 @@ int main(int argc, char **argv)
     struct sched_param sp = { .sched_priority = prio };
     if ((errno = pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp)) != EOK)
         perror("replayer: SCHED_FIFO");
-    if (qs_drop_root("replayer", (uid_t)uid, (gid_t)gid) != 0) return 1;
+    if (qs_drop_root("replayer", (uid_t)uid, (gid_t)gid, prio, prio) != 0) return 1;
     /* Link threads after the drop: their name_open is made as the writer uid (PROCMGR_AID_CONNECTION
      * kept for the non-root domain), and FIFO 25 is inside procnto's unprivileged 1..63 (-P 64). */
     g_statusd = qs_link_start(QS_CH_STATUSD, LINK_PRIO, LINK_TMO_MS);

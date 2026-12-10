@@ -625,9 +625,9 @@ static void level1_decision_model_stop_escalates_after_decision(void)
     ev_t e; REQUIRE_EVENT(RIDGECREST, &e);
     static fsim_t s; static qs_det_t d; static qs_fc_t f;
     sim_defaults(&s);
-    s.ds.mmi_stop = 12.0f;
+    s.ds.mmi_stop = 7.0f;   /* the top of the H2b range; Ridgecrest's on-site estimate (6.26) stays below */
     run_sim(&e, &s, &d, &f);
-    print_sim("ridgecrest detector mmi_stop=12, forecaster default", &e, &s);
+    print_sim("ridgecrest detector mmi_stop=7, forecaster default", &e, &s);
     const qs_forecast_status_t *x = decided_forecast(&s, NULL);
     CHECK(x && x->kind == QS_FC_GBM && x->level == 2);
     CHECK(s.max_level_noai == 1 && s.n_esc == 1 && s.n_esc_ok == 1 && s.esc_rc[0] == QS_ESC_OK && s.max_level == 2);
@@ -641,7 +641,7 @@ static void model_says_level1_no_escalation(void)
     ev_t e; REQUIRE_EVENT(RIDGECREST, &e);
     static fsim_t s; static qs_det_t d; static qs_fc_t f;
     sim_defaults(&s);
-    s.ds.mmi_stop = 12.0f; s.fs.mmi_stop = 12.0f;   /* both policies: level 2 out of reach */
+    s.ds.mmi_stop = 7.0f; s.fs.mmi_stop = 6.0f;   /* both policies: level 2 out of reach (detector est 6.26 < 7, GBM est 5.67 < 6) */
     run_sim(&e, &s, &d, &f);
     const qs_forecast_status_t *x = decided_forecast(&s, NULL);
     CHECK(x && x->kind == QS_FC_GBM && x->level == 1);
@@ -662,7 +662,7 @@ static int clean_trigger(const ev_t *e, int *st, double *t_rel)
     return 0;
 }
 
-/* Real record: two packets lost in the trigger station's window, with the detector at mmi_stop=12
+/* Real record: two packets lost in the trigger station's window, with the detector at mmi_stop=7
  * (it decides level 1, so a forecast estimate of 2 would escalate): no estimate, no escalation. */
 static void gap_in_window_no_estimate(void)
 {
@@ -671,10 +671,10 @@ static void gap_in_window_no_estimate(void)
     CHECK(clean_trigger(&e, &st, &tr) == 0);
     static fsim_t s; static qs_det_t d; static qs_fc_t f;
     sim_defaults(&s);
-    s.ds.mmi_stop = 12.0f;
+    s.ds.mmi_stop = 7.0f;   /* the top of the H2b range; Ridgecrest's on-site estimate (6.26) stays below */
     s.drop_st = st; s.drop_from = tr + 1.0; s.drop_to = tr + 1.2;    /* two packets lost 1 s into the window */
     run_sim(&e, &s, &d, &f);
-    print_sim("ridgecrest detector mmi_stop=12, 0.2 s gap in the trigger station's window", &e, &s);
+    print_sim("ridgecrest detector mmi_stop=7, 0.2 s gap in the trigger station's window", &e, &s);
     const qs_forecast_status_t *x = NULL;
     for (int k = 0; k < s.n_st; k++) if (s.st[k].source == st && s.st[k].t_trigger_ns &&
                                          fabs((double)(s.st[k].t_trigger_ns - e.q[st].t0_ns) * 1e-9 - tr) < 0.02) x = &s.st[k];
@@ -690,10 +690,10 @@ static void decision_after_forecast_escalates_on_arrival(void)
     ev_t e; REQUIRE_EVENT(RIDGECREST, &e);
     static fsim_t s; static qs_det_t d; static qs_fc_t f;
     sim_defaults(&s);
-    s.ds.mmi_stop = 12.0f;
+    s.ds.mmi_stop = 7.0f;   /* the top of the H2b range; Ridgecrest's on-site estimate (6.26) stays below */
     s.dec_delay_s = 2.0;                       /* DECISION(seq, 1) reaches the forecaster after its forecast */
     run_sim(&e, &s, &d, &f);
-    print_sim("ridgecrest detector mmi_stop=12, DECISION pulse 2 s late", &e, &s);
+    print_sim("ridgecrest detector mmi_stop=7, DECISION pulse 2 s late", &e, &s);
     int k = -1;
     const qs_forecast_status_t *x = decided_forecast(&s, &k);
     CHECK(x && x->level == 2 && x->escalated == 0 && x->decided == 0);       /* first status: nothing heard yet */
@@ -709,7 +709,7 @@ static void wrong_seq_decision_ignored(void)
     ev_t e; REQUIRE_EVENT(RIDGECREST, &e);
     static fsim_t s; static qs_det_t d; static qs_fc_t f;
     sim_defaults(&s);
-    s.ds.mmi_stop = 12.0f;
+    s.ds.mmi_stop = 7.0f;   /* the top of the H2b range; Ridgecrest's on-site estimate (6.26) stays below */
     s.wrong_seq_only = 1;                      /* every DECISION names seq + 1 */
     run_sim(&e, &s, &d, &f);
     CHECK(f.wrong_seq >= 1 && s.n_esc == 0 && s.max_level == 1);

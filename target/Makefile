@@ -42,14 +42,15 @@ REPLAY_OBJ  := $(OUT)/port/qsr.o $(OUT)/port/schedule.o
 MSGQ_OBJ    := $(OUT)/port/qs_msgq.o
 DETECT_OBJ  := $(OUT)/port/detector_core.o
 ASSET_OBJ   := $(OUT)/port/asset_core.o $(OUT)/port/physics.o
-STATUSD_OBJ := $(OUT)/port/json.o $(OUT)/port/cmd.o $(OUT)/port/state.o
+SHA_OBJ     := $(OUT)/port/qs_sha256.o
+STATUSD_OBJ := $(OUT)/port/json.o $(OUT)/port/cmd.o $(OUT)/port/state.o $(SHA_OBJ)
 SUP_OBJ     := $(OUT)/port/sup_core.o
 FC_OBJ      := $(OUT)/port/forecaster_core.o $(OUT)/port/gbm.o $(OUT)/port/gbm_model.o
 SEND_OBJ    := $(OUT)/port/qs_senders.o
 LINK_OBJ    := $(OUT)/qnx-only/qs_link.o $(OUT)/qnx-only/qs_priv.o $(MSGQ_OBJ) $(SEND_OBJ)
 TESTS       := $(OUT)/test_dsp $(OUT)/test_station $(OUT)/test_replay $(OUT)/test_msgq $(OUT)/test_detector \
                $(OUT)/test_physics $(OUT)/test_asset $(OUT)/test_cmd $(OUT)/test_state $(OUT)/test_sup \
-               $(OUT)/test_forecaster $(OUT)/test_senders
+               $(OUT)/test_forecaster $(OUT)/test_senders $(OUT)/test_sha256 $(OUT)/test_det_settings
 QNX_BINS    := $(OUT)/station_rm $(OUT)/replayer $(OUT)/qs_probe $(OUT)/detector $(OUT)/asset_ctl \
                $(OUT)/statusd $(OUT)/qsctl $(OUT)/supervisor $(OUT)/qs_hog $(OUT)/forecaster
 # A real corpus record for test_replay (gitignored corpus; the test skips it when absent).
@@ -115,6 +116,10 @@ $(OUT)/port/%.o: $(HERE)forecaster/%.c $(HDRS)
 	@mkdir -p $(dir $@)
 	$(CC) $(FLAGS) -c $< -o $@
 
+$(OUT)/port/qs_sha256.o: $(HERE)common/qs_sha256.c $(HDRS)
+	@mkdir -p $(dir $@)
+	$(CC) $(FLAGS) -c $< -o $@
+
 $(OUT)/port/qs_senders.o: $(HERE)common/qs_senders.c $(HDRS)
 	@mkdir -p $(dir $@)
 	$(CC) $(FLAGS) -c $< -o $@
@@ -148,6 +153,12 @@ $(OUT)/test_msgq: $(HERE)common/tests/test_msgq.c $(MSGQ_OBJ) $(HDRS)
 
 $(OUT)/test_senders: $(HERE)common/tests/test_senders.c $(SEND_OBJ) $(HDRS)
 	$(CC) $(FLAGS) $< $(SEND_OBJ) -o $@
+
+$(OUT)/test_sha256: $(HERE)common/tests/test_sha256.c $(SHA_OBJ) $(HDRS)
+	$(CC) $(FLAGS) $< $(SHA_OBJ) -o $@
+
+$(OUT)/test_det_settings: $(HERE)detector/tests/test_det_settings.c $(DETECT_OBJ) $(OUT)/libqsdsp.a $(HDRS)
+	$(CC) $(FLAGS) $< $(DETECT_OBJ) $(OUT)/libqsdsp.a $(LIBM) -o $@
 
 $(OUT)/test_detector: $(HERE)detector/tests/test_detector.c $(DETECT_OBJ) $(OUT)/port/qsr.o $(OUT)/libqsdsp.a $(HDRS)
 	$(CC) $(FLAGS) $< $(DETECT_OBJ) $(OUT)/port/qsr.o $(OUT)/libqsdsp.a $(LIBM) -o $@
@@ -201,8 +212,8 @@ $(OUT)/qs_hog: $(HERE)tools/qs_hog.c $(HDRS)
 $(OUT)/qsctl: $(HERE)tools/qsctl.c $(STATUSD_OBJ) $(DETECT_OBJ) $(ASSET_OBJ) $(OUT)/libqsdsp.a $(HDRS)
 	$(CC) $(QNXFLAGS) $< $(STATUSD_OBJ) $(DETECT_OBJ) $(ASSET_OBJ) $(OUT)/libqsdsp.a $(LIBM) -o $@
 
-$(OUT)/qs_probe: $(HERE)tools/qs_probe.c $(REPLAY_OBJ) $(HDRS)
-	$(CC) $(QNXFLAGS) $< $(REPLAY_OBJ) $(LIBM) -o $@
+$(OUT)/qs_probe: $(HERE)tools/qs_probe.c $(REPLAY_OBJ) $(SHA_OBJ) $(HDRS)
+	$(CC) $(QNXFLAGS) $< $(REPLAY_OBJ) $(SHA_OBJ) $(LIBM) -lsocket -o $@
 
 ifdef HOST
 test: $(TESTS)
@@ -218,6 +229,8 @@ test: $(TESTS)
 	$(OUT)/test_sup $(HERE)conf/procs.conf
 	$(OUT)/test_forecaster $(GBM_FIXTURE) $(wildcard $(CORPUS_OUT))
 	$(OUT)/test_senders
+	$(OUT)/test_sha256
+	$(OUT)/test_det_settings
 
 statusd-golden: $(OUT)/test_state
 	$(OUT)/test_state $(SD_STREAM)

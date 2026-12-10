@@ -4,8 +4,8 @@
  *
  *   asset_ctl --id <id> [--type train|elevator|escalator|doors] [--station <id|index>]
  *             [--policy file] [--line /data/quakestop/line.conf] [--pos-km X] [--dir D]
- *             [--speed KMH] [--cruise KMH] [--height-m H] [--fresh] [-p 55] [-u 1002] [-d 1003]
- *             [-U 1005] [-G uid] [-v]
+ *             [--speed KMH] [--cruise KMH] [--height-m H] [--fresh] [-p 65] [-u 1002] [-d 1003]
+ *             [-U 1010..1029] [-G uid] [-v]
  *
  * Configuration: the asset's own `asset=` entry in line.conf (by --id), then the CLI flags on top.
  * An id missing from line.conf needs --type (and --pos-km or --station for a train). Policy:
@@ -18,17 +18,21 @@
  * trusted: logged snapshot_untrusted, unlinked, recreated (O_EXCL, 0600), no resume.
  * Privileges: started as root, it reads line.conf and the policy, starts the log thread, attaches
  * qs/asset/<id> and creates the tick timer, then drops root for good (qs_drop_root,
- * common/qs_priv.h: non-root keeps PROCMGR_AID_CONNECTION only; setgroups(0), setgid(-G, default the
- * uid), setuid(-U, default QS_UID_ASSET 1005); root abilities denied and locked after setuid). The
+ * common/qs_priv.h: non-root keeps PROCMGR_AID_CONNECTION and PROCMGR_AID_PRIORITY for exactly -p
+ * (65, the privileged band), both locked; setgroups(0), setgid(-G, default the uid), setuid(-U: its
+ * own uid, one per asset, 1010-1014 in procs.conf order, default QS_UID_ASSET_FIRST 1010; security
+ * gate 1 M4: no asset can signal another or touch its snapshot); root abilities denied and locked
+ * after setuid). The
  * statusd link starts after the drop (it connects as the asset uid). The snapshot is opened AFTER the drop, so it is created 0600 by the asset uid, and a restarted
  * controller (root again until it drops to the same uid) passes the ownership check and resumes.
- * A snapshot left by an older root-run controller cannot be opened by the asset uid (no resume;
- * scripts/deploy-target.sh and target_smoke.sh remove root-owned /dev/shmem/qs_asset_* while QuakeStop is stopped). A restarted controller whose snapshot is valid, of the same id and
+ * A snapshot left under another uid (an older root-run or shared-uid controller) cannot be opened by
+ * this asset's uid (no resume); scripts/deploy-target.sh and target_smoke.sh remove every
+ * /dev/shmem/qs_asset_* while QuakeStop is stopped. A restarted controller whose snapshot is valid, of the same id and
  * kind and younger than 2 s resumes from it (log resumed=1): the kill_asset drill restarts a train
  * where it was, still braking, with its latched level, t_cmd and t_safe. Otherwise (or --fresh) it
  * starts from line.conf in its normal state and adopts the level from the next heartbeat.
  *
- * Structure (main thread SCHED_FIFO -p, default 55, mlockall):
+ * Structure (main thread SCHED_FIFO -p, default 65, mlockall):
  *  - ChannelCreate(_NTO_CHF_FIXED_PRIORITY | _NTO_CHF_DISCONNECT), name_attach("qs/asset/<id>") on
  *    it (through dispatch_create_channel), one MsgReceive loop. FIXED_PRIORITY: the receive thread
  *    keeps its FIFO priority instead of taking each pulse's priority (heartbeats arrive at the
@@ -37,11 +41,12 @@
  *    work, and the scheduling analysis has one number per process. Pulses:
  *      QS_PC_DECISION  (detector; value = level)   -> qs_asset_decision (t_cmd = receipt wall time)
  *      QS_PC_HEARTBEAT (detector every 50 ms; value = current level) -> qs_asset_heartbeat (watchdog)
- *      QS_PC_RESET     (statusd / supervisor)      -> qs_asset_reset. value 0 normal: refused (logged
- *                      reset_refused reason=RESET_REFUSED_EVENT_ACTIVE | RESET_REFUSED_DETECTOR_LOST)
- *                      while a level is latched and the detector reports the event or is gone
- *                      (watchdog). value 1 force (operator): applies anyway, logged reset_forced;
- *                      the watchdog is kept, trains stay restricted. Other values are dropped.
+ *      QS_PC_RESET     (statusd / supervisor / qsctl) -> qs_asset_reset. value 0 normal: refused
+ *                      (logged reset_refused reason=RESET_REFUSED_EVENT_ACTIVE |
+ *                      RESET_REFUSED_DETECTOR_LOST) while a level is latched and the detector
+ *                      reports the event or is gone (watchdog). value 1 force (root only: qsctl):
+ *                      overrides only RESET_REFUSED_DETECTOR_LOST, logged reset_forced; the watchdog
+ *                      is kept, trains stay restricted. Other values are dropped.
  *    Sender checks (ConnectClientInfo on the pulse's scoid, rules in common/qs_senders.h):
  *    DECISION / HEARTBEAT only from root or the detector uid (-d, default 1003), RESET only from
  *    root or the service uid (-u, default 1002: statusd); others are dropped and logged
@@ -50,7 +55,8 @@
  *    QS_PC_TICK: a CLOCK_MONOTONIC timer (timer_create, SIGEV_PULSE at -p) every 20 ms on a side
  *    connection to the same channel steps the physics and the watchdog. The core integrates the
  *    monotonic clock, so an extra tick pulse from anyone only adds a step (harmless).
- *    _IO_CONNECT is replied EOK (name_open), disconnect pulses detach, other messages ENOSYS.
+ *    _IO_CONNECT (name_open) is replied EOK only for root, the detector uid and the service uid
+ *    (qs_ok_asset_peer; EPERM otherwise), disconnect pulses detach, other messages ENOSYS.
  *  - Status: QS_ST_ASSET (qs_status_t.u.asset) to qs/statusd on every state change and every
  *    100 ms, posted to a qs_link (SCHED_FIFO QS_TELEMETRY_PRIO 25, bounded MsgSend, drop-oldest): the control loop
  *    never blocks on statusd.
@@ -103,9 +109,9 @@
 
 static qs_asset_t g_a;
 static qs_link_t *g_statusd;
-static int g_prio = 55;
+static int g_prio = QS_PRIO_ASSET;     /* 65: the privileged band (docs/priorities.md) */
 static qs_uids_t g_uids;                  /* sender uids: -u service (RESET), -d detector (DECISION/HB) */
-static long g_run_uid = QS_UID_ASSET, g_run_gid = -1;   /* -U / -G: the uid/gid it drops to */
+static long g_run_uid = QS_UID_ASSET_FIRST, g_run_gid = -1;   /* -U / -G: the uid/gid it drops to */
 static int g_verbose;
 static volatile sig_atomic_t g_stop;
 static uint32_t g_n_hb, g_n_dec, g_n_reset, g_n_refused, g_n_tick, g_n_drop, g_n_bad, g_n_status;
@@ -223,7 +229,7 @@ static int pulse_sender_ok(const struct _pulse *p, uid_t *euid, int *err)
     *err = 0;
     if (ConnectClientInfo(p->scoid, &info, 0) == -1) { *err = errno; return 0; }
     *euid = info.cred.euid;
-    return qs_ok_asset_pulse(p->code, (long)info.cred.euid, &g_uids);
+    return qs_ok_asset_pulse(p->code, p->value.sival_int, (long)info.cred.euid, &g_uids);
 }
 
 static void handle_pulse(const struct _pulse *p, uint64_t wall, uint64_t mono)
@@ -236,7 +242,8 @@ static void handle_pulse(const struct _pulse *p, uint64_t wall, uint64_t mono)
             g_n_drop++;
             if (g_n_drop <= 5 || g_n_drop % 100 == 0)
                 log_text("asset: pulse_dropped id=%s code=%d value=%d euid=%d err=%d (%s) count=%u", g_a.cfg.id, code,
-                         value, (int)euid, err, err ? strerror(err) : code == QS_PC_RESET ? "root or the service uid only" : "root or the detector uid only", g_n_drop);
+                         value, (int)euid, err, err ? strerror(err) : code == QS_PC_RESET ? (value == 1 ? "a forced reset: root only" : "root or the service uid only")
+                         : "root or the detector uid only", g_n_drop);
             return;
         }
     }
@@ -266,7 +273,11 @@ static void handle_pulse(const struct _pulse *p, uint64_t wall, uint64_t mono)
         const char *reason = why == QS_RESET_BLOCK_DETECTOR_LOST ? "RESET_REFUSED_DETECTOR_LOST"
                            : why == QS_RESET_BLOCK_EVENT_ACTIVE  ? "RESET_REFUSED_EVENT_ACTIVE" : "none";
         int r = qs_asset_reset(&g_a, value, wall, mono);
-        if (r == QS_RESET_REFUSED) {
+        if (r == QS_RESET_REFUSED && value == 1) {     /* H2a: force overrides only a lost detector */
+            g_n_refused++;
+            log_text("asset: reset_refused id=%s reason=%s force=1 (force overrides only RESET_REFUSED_DETECTOR_LOST)"
+                     " hb_level=%d wd=%d state=%s level=%d", g_a.cfg.id, reason, hbl, g_a.wd, qs_asset_state_str(&g_a), lvl);
+        } else if (r == QS_RESET_REFUSED) {
             g_n_refused++;
             log_text("asset: reset_refused id=%s reason=%s hb_level=%d wd=%d state=%s level=%d", g_a.cfg.id, reason,
                      hbl, g_a.wd, qs_asset_state_str(&g_a), lvl);
@@ -529,7 +540,7 @@ int main(int argc, char **argv)
 
     /* ---- drop root: channel, name, timer and log thread are set up. The statusd link (its name_open)
      * and the snapshot come after, as the asset uid. */
-    if (qs_drop_root("asset_ctl", (uid_t)g_run_uid, (gid_t)g_run_gid) != 0) return 1;
+    if (qs_drop_root("asset_ctl", (uid_t)g_run_uid, (gid_t)g_run_gid, g_prio, g_prio) != 0) return 1;
     g_statusd = qs_link_start(QS_CH_STATUSD, LINK_PRIO, LINK_TMO_MS);
     if (!g_statusd) { perror("asset_ctl: statusd link"); return 1; }
 
@@ -571,7 +582,8 @@ int main(int argc, char **argv)
 
     union { struct _pulse pulse; uint16_t type; char buf[256]; } msg;
     while (!g_stop) {
-        rcvid_t rcvid = MsgReceive(chid, &msg, sizeof msg, NULL);
+        struct _msg_info info;
+        rcvid_t rcvid = MsgReceive(chid, &msg, sizeof msg, &info);
         wall = qs_wall_ns();                   /* receipt time: first, before anything else */
         mono = qs_now_ns();
         if (rcvid == -1) {
@@ -592,7 +604,12 @@ int main(int argc, char **argv)
         }
         recv_fail = 0;
         if (rcvid == 0) handle_pulse(&msg.pulse, wall, mono);
-        else if (msg.type == _IO_CONNECT) MsgReply(rcvid, EOK, NULL, 0);   /* name_open() */
+        else if (msg.type == _IO_CONNECT) {    /* name_open(): root, the detector, statusd only (H1) */
+            struct _client_info ci;
+            if (ConnectClientInfo(info.scoid, &ci, 0) == 0 && qs_ok_asset_peer((long)ci.cred.euid, &g_uids))
+                MsgReply(rcvid, EOK, NULL, 0);
+            else MsgError(rcvid, EPERM);
+        }
         else MsgError(rcvid, ENOSYS);          /* an asset takes pulses only */
         report(wall);
         snap_write();

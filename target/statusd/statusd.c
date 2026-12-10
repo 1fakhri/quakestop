@@ -23,8 +23,8 @@
  *    MsgReply'd EOK first (senders use qs_link with a 200 ms bound: they never wait on the network),
  *    then dispatched to the core. Senders (ConnectClientInfo; a non-root euid cached per connection; rules in
  *    common/qs_senders.h): a connection must come from root or a QuakeStop uid (writer -r, service
- *    -u, detector 1003, station 1004, asset 1005, forecaster 1007), else EPERM; then each message type
- *    only from its producer (DECISION / TRIGGER / DETNOTE detector, ASSET asset, HEALTH station,
+ *    -u, detector 1003, station 1004, assets 1010-1029, forecaster 1007), else EPERM; then each message type
+ *    only from its producer (DECISION / TRIGGER / DETNOTE detector, ASSET an asset uid, HEALTH station,
  *    FORECAST forecaster, REPLAY writer; PROCESS / DRILL / BUDGET root, i.e. the supervisor; root may
  *    send any), else EPERM. QS_ST_CMD (qsctl, run as root): root only (E_AUTH otherwise), validated
  *    by cmd.c, replied by the worker once run. A 10 Hz
@@ -32,15 +32,21 @@
  *  - network (-p): poll() over the listen socket, a wake pipe and <= 4 clients. Non-blocking
  *    sockets; per-client 512 KB output ring (holds the whole connect burst): a client that cannot
  *    keep up is dropped, never waited for. Input lines capped while reading: 300 bytes before auth,
- *    16 KB after (E_SIZE + close). Auth first, within 2 s, or the connection is closed. Each pass
- *    reads clients before accepting. With every slot taken, a new connection evicts the oldest
- *    unauthenticated client that has had a read pass and is >= 250 ms old (qs_admit); if there is
- *    none it gets a reply E_BUSY line and is closed. Nothing but that E_BUSY line
- *    and the auth reply is sent before a successful auth (hello comes after it).
+ *    16 KB after (E_SIZE + close). Authentication (security gate 1, M2; docs/statusd-protocol.md):
+ *    statusd sends {"challenge":<16 bytes of /dev/urandom as 32 hex>,"boot_id":...}; the client
+ *    answers with HMAC-SHA-256(token, "qs-c|" challenge "|" boot_id) and its cnonce within 2 s;
+ *    statusd checks it in constant time and replies ok with its own proof, HMAC(token, "qs-s|"
+ *    challenge "|" cnonce "|" boot_id). The token never crosses the socket; a challenge answers once.
+ *    A peer (IPv4 address) that failed gets its next challenges only after 0.5 s, doubling to 8 s
+ *    (qs_peers_*, L1). Each pass reads clients before accepting. With every slot taken, a new
+ *    connection evicts the oldest unauthenticated client that has had a read pass and is >= 250 ms
+ *    old (qs_admit); if there is none it gets a reply E_BUSY line and is closed. Nothing but the
+ *    challenge, that E_BUSY line and the auth reply is sent before a successful auth.
  *  - worker (-p): runs validated commands, one at a time (queue of 8; full -> E_BUSY): replay /
  *    drill / stop are forwarded to qs/supervisor as qs_sup_cmd_t (MsgSend bounded by TimerTimeout
  *    500 ms; absent or timed out -> E_BUSY "no supervisor"); a replay first sends QS_PC_RESET 0 to
- *    every asset of line.conf; reset [force] sends QS_PC_RESET 0/1 to every asset (a refused reset
+ *    every asset of line.conf; reset sends QS_PC_RESET 0 to every asset (`reset force` is refused
+ *    with E_ARG "force reset is target-local (qsctl)", from TCP and from qsctl alike; a refused reset
  *    shows only in the assets' next status: unchanged); settings writes settings.conf atomically
  *    (tmp + fsync + rename), pulses qs/detector QS_PC_SETTINGS with the new rev, and the `settings`
  *    line follows the detector's QS_DN_SETTINGS note.
@@ -91,6 +97,7 @@
 #include "qs_senders.h"
 #include "json.h"
 #include "cmd.h"
+#include "qs_sha256.h"
 #include "state.h"
 
 #define MAX_CLIENTS     4
@@ -98,7 +105,6 @@
  * QS_SD_CONNECT_MAX ~430 KB worst case) plus room for live lines arriving meanwhile */
 #define OUT_RING        (512 * 1024)
 _Static_assert(OUT_RING >= QS_SD_CONNECT_MAX + 64 * 1024, "OUT_RING must hold the connect burst");
-#define AUTH_DEADLINE_NS (2ull * QS_NS_PER_S)
 #define SUP_TIMEOUT_NS  500000000ull
 #define TICK_NS         100000000ull
 #define WAVE_PRIO       18               /* display only: below the forecaster, above the hog */
@@ -191,7 +197,9 @@ static int read_file(const char *path, char *buf, size_t cap)
 typedef struct {
     int      used, fd, authed, dead, close_after;
     uint32_t gen;
-    uint64_t deadline;
+    int      held;                    /* the peer failed auth recently: no challenge before hold_until (L1) */
+    uint64_t hold_until;
+    uint32_t ip;                      /* peer IPv4 (network order), for the per-peer delay */
     uint64_t since;                   /* accept time (monotonic): eviction order */
     int      polled;                  /* had a read pass since accept (qs_admit) */
     qs_sess_t sess;
@@ -200,6 +208,8 @@ typedef struct {
     char     out[OUT_RING];
 } client_t;
 static client_t g_cl[MAX_CLIENTS];
+static qs_peers_t g_peers;            /* per-peer delay after a failed auth (net thread only) */
+static int g_urandom = -1;            /* /dev/urandom, opened at start: the challenges */
 
 static void wake(void)
 {
@@ -419,9 +429,11 @@ static int run_cmd(const qs_cmd_t *cmd, char *detail, size_t dcap)
     case QS_SC_DRILL: return sup_send(QS_SUP_DRILL, cmd->arg, detail, dcap);
     case QS_SC_STOP: return sup_send(QS_SUP_STOP, "", detail, dcap);
     case QS_SC_RESET: {
-        int n = reset_assets(cmd->force ? 1 : 0);
-        logf_("statusd: reset%s: QS_PC_RESET %d sent to %d/%d assets", cmd->force ? " force" : "", cmd->force, n,
-              g_sd.line.n_as);
+        /* H2a: statusd never sends a forced reset (the assets take it from root only); qsctl sends it
+         * itself, as root, without statusd */
+        if (cmd->force) { snprintf(detail, dcap, "%s", QS_FORCE_RESET_DETAIL); return QS_E_ARG; }
+        int n = reset_assets(0);
+        logf_("statusd: reset: QS_PC_RESET 0 sent to %d/%d assets", n, g_sd.line.n_as);
         if (n == 0 && g_sd.line.n_as > 0) { snprintf(detail, dcap, "no asset reachable"); return QS_E_BUSY; }
         if (n < g_sd.line.n_as) snprintf(detail, dcap, "sent to %d of %d assets", n, g_sd.line.n_as);
         return QS_E_OK;
@@ -484,6 +496,8 @@ static int slot_free_locked(client_t *c)
     c->len = c->head = 0;
     qs_wipe(c->acc.buf, c->acc.len);
     c->acc.len = 0;
+    qs_wipe(&c->sess, sizeof c->sess);
+    c->held = 0;
     return 1;
 }
 
@@ -507,13 +521,15 @@ static int on_client_line(void *ctx, const char *line, size_t len)
     pthread_mutex_unlock(&g_parse);
     uint32_t gen = c->gen;
     if (o.reply_ok) {
-        /* reply, hello, settings, ring, processes: all under the core lock, then authed, so no
-         * broadcast line can come before them */
-        char b[256];
+        /* reply (with the server_proof), hello, settings, ring, processes: all under the core lock,
+         * then authed, so no broadcast line can come before them */
+        char b[384];
         uint64_t now = qs_wall_ns();
         cref_t r = { idx, gen };
+        qs_peers_ok(&g_peers, c->ip);
         pthread_mutex_lock(&g_core);
-        int n = qs_sd_reply(&g_sd, now, QS_E_OK, NULL, NULL, b, sizeof b);
+        int n = qs_sd_reply_proof(&g_sd, now, QS_E_OK, NULL, NULL, o.proof, b, sizeof b);
+        qs_wipe(o.proof, sizeof o.proof);
         if (n > 0) emit_one(&r, b, (size_t)n);
         qs_sd_connect(&g_sd, now, emit_one, &r);
         pthread_mutex_lock(&g_net);
@@ -533,14 +549,17 @@ static int on_client_line(void *ctx, const char *line, size_t len)
         if (job_push(&j) != 0) reply_client(idx, gen, QS_E_BUSY, "command queue full", o.cmd.has_req ? o.cmd.req : NULL);
         return 0;
     }
-    reply_client(idx, gen, o.err, NULL, o.cmd.has_req ? o.cmd.req : NULL);
+    reply_client(idx, gen, o.err, o.detail, o.cmd.has_req ? o.cmd.req : NULL);
     if (o.close) {
+        if (!c->authed) qs_peers_fail(&g_peers, c->ip, qs_now_ns());   /* the peer's next challenge waits (L1) */
         if (o.err == QS_E_AUTH) logf_("statusd: client %d failed authentication", idx);
         c->close_after = 1;
         return 1;
     }
     return 0;
 }
+
+static void challenge_due(int i, uint64_t mono);
 
 static void accept_clients(void)
 {
@@ -577,8 +596,12 @@ static void accept_clients(void)
             c->head = c->len = 0;
             c->since = mono;
             c->polled = 0;
-            c->deadline = mono + AUTH_DEADLINE_NS;
-            qs_sess_init(&c->sess);
+            c->ip = sa.sin_addr.s_addr;
+            c->hold_until = qs_peers_hold_until(&g_peers, c->ip, mono);
+            c->held = 1;                           /* challenged below, or once the hold ends */
+            memset(&c->sess, 0, sizeof c->sess);
+            c->sess.st = QS_SS_AUTH;
+            c->sess.deadline = UINT64_MAX;
             qs_lineacc_init(&c->acc);
             qs_lineacc_set_max(&c->acc, QS_PREAUTH_LINE_MAX);   /* 300 bytes until authenticated */
         }
@@ -596,8 +619,33 @@ static void accept_clients(void)
             logf_("statusd: refused client from %s (4 clients, none evictable)", ip);
             continue;
         }
-        logf_("statusd: client %d connected from %s", slot, ip);
+        logf_("statusd: client %d connected from %s%s", slot, ip, g_cl[slot].hold_until ? " (held: a recent failed auth)" : "");
+        challenge_due(slot, mono);
     }
+}
+
+/* Sends the challenge once the client's hold (if any) is over: 16 bytes from /dev/urandom, as 32 hex,
+ * single-use (cmd.c qs_sess_*). No randomness: the connection is closed (never a guessable one). */
+static void challenge_due(int i, uint64_t mono)
+{
+    client_t *c = &g_cl[i];
+    if (!c->used || !c->held || mono < c->hold_until) return;
+    uint8_t rnd[QS_CHALLENGE_HEX / 2];
+    char hex[QS_CHALLENGE_HEX + 1], line[128];
+    if (g_urandom < 0 || read(g_urandom, rnd, sizeof rnd) != (ssize_t)sizeof rnd) {
+        logf_("statusd: client %d: no challenge (/dev/urandom: %s): closing", i, strerror(errno));
+        client_close(i, "no randomness");
+        return;
+    }
+    qs_hex(rnd, sizeof rnd, hex);
+    qs_wipe(rnd, sizeof rnd);
+    pthread_mutex_lock(&g_net);
+    qs_sess_init(&c->sess, hex, g_sd.boot_id, mono);
+    int n = qs_sess_challenge_line(&c->sess, line, sizeof line);
+    if (n > 0) ring_put(c, line, (size_t)n);
+    c->held = 0;
+    pthread_mutex_unlock(&g_net);
+    qs_wipe(hex, sizeof hex);
 }
 
 /* send what fits; 0 ok, -1 to close */
@@ -633,7 +681,8 @@ static void *net_thread(void *arg)
         for (int i = 0; i < MAX_CLIENTS; i++) {
             if (!g_cl[i].used) continue;
             pf[np].fd = g_cl[i].fd;
-            pf[np].events = (short)((g_cl[i].close_after ? 0 : POLLIN) | (g_cl[i].len ? POLLOUT : 0));
+            /* a held client is not read until it has its challenge (nothing it sends can be an answer) */
+            pf[np].events = (short)((g_cl[i].close_after || g_cl[i].held ? 0 : POLLIN) | (g_cl[i].len ? POLLOUT : 0));
             gens[np] = g_cl[i].gen;
             map[np++] = i;
         }
@@ -685,8 +734,10 @@ static void *net_thread(void *arg)
             client_t *c = &g_cl[i];
             if (!c->used) continue;
             if (c->dead) { client_close(i, "output ring overflow (slow client dropped)"); continue; }
+            challenge_due(i, mono);
+            if (!c->used) continue;
             if (flush_client(c) < 0) { client_close(i, "send error"); continue; }
-            if (!c->authed && !c->close_after && mono > c->deadline) {
+            if (!c->authed && !c->close_after && !c->held && qs_sess_expired(&c->sess, mono)) {
                 reply_client(i, c->gen, QS_E_AUTH, "auth timeout", NULL);
                 flush_client(c);
                 client_close(i, "auth timeout");
@@ -843,8 +894,8 @@ static void log_refused(pid_t pid, uid_t euid, const char *what)
     g_refused_next = (g_refused_next + 1) % 16;
     if (g_refused_n < 16) g_refused_n++;
     logf_("statusd: refused %s from pid %d euid %d (allowed: 0, writer %ld, service %ld, detector %ld, station %ld,"
-          " asset %ld; per type: qs_senders.h)", what, (int)pid, (int)euid, g_uids.writer, g_uids.service,
-          g_uids.detector, g_uids.station, g_uids.asset);
+          " forecaster %ld, assets %ld-%ld; per type: qs_senders.h)", what, (int)pid, (int)euid, g_uids.writer,
+          g_uids.service, g_uids.detector, g_uids.station, g_uids.forecaster, g_uids.asset_lo, g_uids.asset_hi);
 }
 
 /* 1 if the connection may send status; on 0 the caller replies EPERM */
@@ -1008,14 +1059,17 @@ int main(int argc, char **argv)
         else { g_conf_base = c; rev = qs_settings_conf_rev(text); }
     }
 
-    /* ---- boot id: 8 random bytes */
+    /* ---- boot id: 8 random bytes. /dev/urandom (the QSTI starts `random` before anything else,
+     * startup.sh) stays open: every connection's challenge comes from it. Without it statusd does
+     * not start: a predictable challenge would make the answer replayable. */
     unsigned char rnd[8] = { 0 };
-    int rfd = open("/dev/urandom", O_RDONLY);
-    if (rfd < 0 || read(rfd, rnd, sizeof rnd) != (ssize_t)sizeof rnd) {
-        uint64_t x = qs_wall_ns() ^ ((uint64_t)getpid() << 32);
-        memcpy(rnd, &x, sizeof rnd);
+    g_urandom = open("/dev/urandom", O_RDONLY);
+    if (g_urandom < 0 || read(g_urandom, rnd, sizeof rnd) != (ssize_t)sizeof rnd) {
+        fprintf(stderr, "statusd: /dev/urandom: %s: refusing to start (challenges need it)\n", strerror(errno));
+        return 1;
     }
-    if (rfd >= 0) close(rfd);
+    fcntl(g_urandom, F_SETFD, FD_CLOEXEC);
+    qs_peers_init(&g_peers);
     char boot[17];
     for (int i = 0; i < 8; i++) snprintf(boot + 2 * i, 3, "%02x", rnd[i]);
 
@@ -1084,7 +1138,7 @@ int main(int argc, char **argv)
      * other non-root ability is denied and locked; setgroups(0), setgid(-g), setuid(-u); then every
      * root ability is denied and locked. Socket, channel, name, timer, mlockall and the files
      * (qs.env, line.conf) were all acquired above as root. */
-    if (qs_drop_root("statusd", (uid_t)g_svc_uid, (gid_t)g_svc_gid) != 0) return 1;
+    if (qs_drop_root("statusd", (uid_t)g_svc_uid, (gid_t)g_svc_gid, 0, 0) != 0) return 1;
     /* the supervisor's copy of the run statuses (drill evaluation, Task 7): drop-oldest, never blocks
      * this loop. QS_TELEMETRY_PRIO (25): below statusd itself, above the cpu_hog drill's load (15).
      * Started after the drop, so qs/supervisor sees the service uid from the first connect. */

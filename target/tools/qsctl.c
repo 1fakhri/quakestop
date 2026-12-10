@@ -2,6 +2,11 @@
  *
  *   qsctl replay <event_id> | drill <name> | settings '<json object>' | reset [force] | stop
  *
+ * `reset force` does not go through statusd (security gate 1, H2a): qsctl, running as root, sends
+ * QS_PC_RESET 1 itself to every qs/asset/<id> of /data/quakestop/line.conf. The assets take a forced
+ * reset from root only, and apply it only where the detector is lost (watchdog tripped); elsewhere
+ * it is refused like a normal reset (their log says reset_refused ... force=1).
+ *
  * Builds the same {"cmd":...,"args":[...]} line the bridge sends, checks it with the same cmd.c
  * allow-list (so a bad command fails here with the same E_* code), and sends it to qs/statusd as a
  * QS_ST_CMD message. statusd authenticates the sender with ConnectClientInfo: root only (run it as
@@ -19,6 +24,38 @@
 #include "qs_time.h"
 #include "json.h"
 #include "cmd.h"
+#include "asset_core.h"
+
+#define LINE_CONF "/data/quakestop/line.conf"
+
+/* QS_PC_RESET 1 straight to every asset of line.conf, as root (H2a). Exit status like a command. */
+static int force_reset(void)
+{
+    static char text[16384];
+    FILE *f = fopen(LINE_CONF, "r");
+    if (!f) { printf("E_ARG cannot read %s (%s)\n", LINE_CONF, strerror(errno)); return 2; }
+    size_t n = fread(text, 1, sizeof text - 1, f);
+    fclose(f);
+    text[n] = 0;
+    static qs_line_t line;
+    char err[128];
+    if (qs_line_parse(text, &line, err, sizeof err) != 0) { printf("E_ARG %s: %s\n", LINE_CONF, err); return 2; }
+    int sent = 0;
+    for (int i = 0; i < line.n_as; i++) {
+        char name[64];
+        snprintf(name, sizeof name, "%s%s", QS_CH_ASSET_PREFIX, line.as[i].id);
+        int coid = name_open(name, 0);
+        if (coid == -1) { printf("  %s: not reachable (%s)\n", line.as[i].id, strerror(errno)); continue; }
+        /* at the asset's own priority: a pulse above 63 must be inside the receiver's range */
+        if (MsgSendPulse(coid, QS_PRIO_ASSET, QS_PC_RESET, 1) == 0) sent++;
+        else printf("  %s: %s\n", line.as[i].id, strerror(errno));
+        name_close(coid);
+    }
+    if (sent == 0 && line.n_as > 0) { printf("E_BUSY no asset reachable\n"); return 1; }
+    printf("ok forced reset sent to %d of %d assets (applied only where the detector is lost; see their logs)\n",
+           sent, line.n_as);
+    return 0;
+}
 
 #define QSCTL_TIMEOUT_NS (3ull * QS_NS_PER_S)   /* settings waits for an fsync; replay for the supervisor */
 
@@ -51,6 +88,7 @@ int main(int argc, char **argv)
     qs_cmd_t cmd;
     int e = qs_cmd_parse(line, (size_t)n, &cmd);
     if (e != QS_E_OK) { printf("%s (checked locally)\n", qs_err_name(e)); return 2; }
+    if (cmd.op == QS_SC_RESET && cmd.force) return force_reset();
 
     int coid = name_open(QS_CH_STATUSD, 0);
     if (coid == -1) { printf("statusd not running (%s: %s)\n", QS_CH_STATUSD, strerror(errno)); return 3; }

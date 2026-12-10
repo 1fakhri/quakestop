@@ -99,9 +99,11 @@ typedef struct {
 
 void qs_det_settings_default(qs_det_settings_t *s);
 /* 0 if every value is in range, else -1 and *err (static string) names the first bad key.
- * Ranges: sta_s [0.05, 2]; lta_s [2, 120] and >= 5 sta_s; trig_ratio [1.5, 50];
- * detrig_ratio [1, trig_ratio); vote_k [1, 32]; vote_window_s [0.5, 30];
- * mmi_slow [1, 10]; mmi_stop [mmi_slow, 12]; event_close_s [5, 600]; spike_veto {0, 1}; glitch_veto {0, 1}. */
+ * Ranges (tightened by security gate 1, H2b, so that no setting can disable or force stops):
+ * sta_s [0.05, 2]; lta_s [2, 120] and >= 5 sta_s; trig_ratio [2, 10]; detrig_ratio [1, trig_ratio);
+ * vote_k [1, 32] (and <= the station count, checked by the caller); vote_window_s [0.5, 30];
+ * mmi_slow [3, 6]; mmi_stop [4, 7] and > mmi_slow; event_close_s [5, 600]; spike_veto {0, 1};
+ * glitch_veto {0, 1}. */
 int  qs_det_settings_validate(const qs_det_settings_t *s, const char **err);
 
 /* settings.conf: one key=value per line; blank lines and '#' comments ignored; whitespace around
@@ -186,6 +188,9 @@ typedef struct {
     float pgv_log10_offset;      /* regional correction in use (QS_DET_PGV_LOG10_CA; tests vary it) */
     /* counters */
     uint32_t esc_accepted, esc_rejected, decisions, events, vetoes, glitch_vetoes;
+    /* a valid settings reload received while an event was open: applied when it closes (H2b) */
+    int pending;
+    qs_det_settings_t pending_s;
 } qs_det_t;
 
 /* n_stations in [1, QS_DET_MAX_ST]; s must be valid (else defaults are used). */
@@ -193,8 +198,10 @@ typedef struct {
  * (vote_k capped at n_stations) and queue a QS_DN_SETTINGS "rejected" note saying why. */
 void qs_det_init(qs_det_t *d, const qs_det_settings_t *s, int n_stations);
 /* Validate and apply new settings without resetting the filters (STA/LTA retuned in place).
- * Also rejects vote_k > number of stations. Returns 0, or -1 with *err (old settings kept).
- * Emits a QS_DN_SETTINGS note either way. */
+ * Also rejects vote_k > number of stations. Returns 0 (applied), -1 with *err (rejected, old settings
+ * kept), or 1: valid but an event is open, so it is held and applied when the event closes (a later
+ * reload replaces it); the QS_DN_SETTINGS note then says a = QS_DN_SETTINGS_DEFERRED, and a second
+ * note (a = 1, same rev) follows when it is applied. Emits a QS_DN_SETTINGS note in every case. */
 int  qs_det_apply_settings(qs_det_t *d, const qs_det_settings_t *s, uint64_t now_wall, const char **err);
 /* Report a settings reload that failed before validation (unreadable file, parse error): emits
  * the same QS_DN_SETTINGS rejection note; the active settings are unchanged. */

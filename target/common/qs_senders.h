@@ -4,11 +4,13 @@
  * where noted. Every QuakeStop process starts its qs_link threads after its root drop, so its
  * connections are made as its own uid. The uid layout (qs_proto.h QS_UID_*, docs/priorities.md):
  *   writer 1001 replayer | service 1002 statusd | detector 1003 | station 1004 station_rm
- *   | asset 1005 asset_ctl | forecaster 1007 (gid 1002, to read run/settings.conf)
+ *   | forecaster 1007 (gid 1002, to read run/settings.conf) | assets 1010-1029, one per asset
+ *   (procs.conf order; 1010-1014 shipped)
  * Rules:
- *   asset_ctl   QS_PC_DECISION, QS_PC_HEARTBEAT: root or the detector uid. QS_PC_RESET: root (the
- *               supervisor's resets) or the service uid (statusd's `reset`). Other codes (its own tick
- *               timer, disconnect) are not sender-checked.
+ *   asset_ctl   QS_PC_DECISION, QS_PC_HEARTBEAT: root or the detector uid. QS_PC_RESET value 0: root
+ *               (the supervisor's resets) or the service uid (statusd's `reset`); value 1 (force):
+ *               root only (qsctl on the target, H2a). Other codes (its own tick timer, disconnect)
+ *               are not sender-checked.
  *   detector    QS_PC_ESCALATE: root or the forecaster uid. QS_PC_SETTINGS: root or the service uid.
  *               QS_PC_TICK: root or the writer uid (the replayer's 100 ms record-time tick; the
  *               detector has no tick timer of its own on this channel). A TICK whose sender has
@@ -20,19 +22,26 @@
  *               supervisor's aborted end is root); PROCESS, DRILL, BUDGET (reserved) root only; CMD
  *               (qsctl, run as root) root only.
  *   supervisor  any message on qs/supervisor: root or the service uid (statusd's commands and copies).
+ *   connect     _IO_CONNECT on qs/detector: root, writer, service, forecaster; on qs/asset/<id>: root,
+ *               detector, service (H1). qs/statusd: qs_ok_statusd_peer. Pulses are checked again
+ *               per pulse (a raw ConnectAttach skips _IO_CONNECT).
  * A uid field set to -1 matches nobody (root still matches where allowed). */
 #ifndef QS_SENDERS_H
 #define QS_SENDERS_H
 
 typedef struct {
-    long writer, service, detector, station, asset, forecaster;
+    long writer, service, detector, station, forecaster;
+    long asset_lo, asset_hi;        /* one uid per asset (M4): any uid in [asset_lo, asset_hi] */
 } qs_uids_t;
 
 void qs_uids_default(qs_uids_t *u);                         /* the QS_UID_* layout */
-int  qs_ok_asset_pulse(int code, long euid, const qs_uids_t *u);
+int  qs_ok_asset_pulse(int code, int value, long euid, const qs_uids_t *u);
 int  qs_ok_detector_pulse(int code, long euid, const qs_uids_t *u);
 int  qs_ok_forecaster_pulse(int code, long euid, const qs_uids_t *u);
 int  qs_ok_statusd_peer(long euid, const qs_uids_t *u);       /* connect, before the type is known */
+/* _IO_CONNECT (name_open) on qs/detector and qs/asset/<id> (H1): only the uids that send to them */
+int  qs_ok_detector_peer(long euid, const qs_uids_t *u);     /* root, writer, service, forecaster */
+int  qs_ok_asset_peer(long euid, const qs_uids_t *u);        /* root, detector, service */
 int  qs_ok_status(int type, long euid, const qs_uids_t *u);   /* QS_ST_* incl. QS_ST_CMD */
 int  qs_ok_supervisor(long euid, const qs_uids_t *u);
 /* 1 if a receiver may cache this euid per connection: a non-root euid is final (qs_drop_root locks

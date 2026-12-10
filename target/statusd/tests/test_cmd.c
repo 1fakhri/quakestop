@@ -19,14 +19,29 @@ static int contains(const char *hay, size_t n, const char *needle)
 }
 
 static const char *TOK = "0123456789abcdef0123456789abcdef-token";   /* 38 chars, test only */
+#define CHAL  "00112233445566778899aabbccddeeff"
+#define BOOT  "0123456789abcdef"
+#define CNONCE "ffeeddccbbaa99887766554433221100"
+/* HMAC-SHA-256(TOK, "qs-c|" CHAL "|" BOOT) and (TOK, "qs-s|" CHAL "|" CNONCE "|" BOOT), computed
+ * independently with Python's hmac module (hmac.new(tok, msg, hashlib.sha256).hexdigest()) */
+#define WANT_C "e68e8c66fb1274f6fe9e36d178ea7da315996baad963a2fccbb23e22ca5219ca"
+#define WANT_S "eb4a092b5c250429024ecff00e88dd03c26e216d6ae90c31790f583e66d4d3d5"
+
+/* the client's answer line to challenge `chal` with token `tok` */
+static void answer(char *out, size_t cap, const char *tok, const char *chal, const char *cnonce)
+{
+    char mac[QS_MAC_HEX + 1];
+    qs_auth_client_mac(tok, chal, BOOT, mac);
+    snprintf(out, cap, "{\"auth\":\"%s\",\"cnonce\":\"%s\"}", mac, cnonce);
+}
 
 /* run one line through a fresh session that is already authenticated */
 static int authed(const char *line, qs_sess_out_t *o)
 {
     qs_sess_t s;
-    qs_sess_init(&s);
-    char auth[128];
-    snprintf(auth, sizeof auth, "{\"auth\":\"%s\"}", TOK);
+    qs_sess_init(&s, CHAL, BOOT, 0);
+    char auth[256];
+    answer(auth, sizeof auth, TOK, CHAL, CNONCE);
     qs_sess_out_t a;
     qs_sess_line(&s, auth, strlen(auth), TOK, &a);
     if (!a.reply_ok) return -100;
@@ -58,12 +73,12 @@ static void brief_cases(void)
     CHECK(qs_lineacc_feed(&acc, big, QS_LINE_MAX + 2, count_line, &lines) == QS_E_SIZE && lines == 0);
     /* ... and the session rejects an oversize line handed to it directly */
     qs_sess_t s;
-    qs_sess_init(&s);
+    qs_sess_init(&s, CHAL, BOOT, 0);
     qs_sess_line(&s, big, QS_LINE_MAX + 1, TOK, &o);
     CHECK(o.err == QS_E_SIZE && o.close);
 
     /* missing auth: a command first -> E_AUTH and close */
-    qs_sess_init(&s);
+    qs_sess_init(&s, CHAL, BOOT, 0);
     const char *c = "{\"cmd\":\"replay\",\"args\":[\"napa_2014\"]}";
     qs_sess_line(&s, c, strlen(c), TOK, &o);
     CHECK(o.err == QS_E_AUTH && o.close && !o.has_cmd && !o.reply_ok);
@@ -119,30 +134,31 @@ static void preauth_line_cap_and_wipe(void)
     qs_lineacc_set_max(&a, QS_PREAUTH_LINE_MAX);
     buf[QS_PREAUTH_LINE_MAX] = '\n';
     CHECK(qs_lineacc_feed(&a, buf, QS_PREAUTH_LINE_MAX + 1, count_line, &n) == 0 && n == 1);
-    /* the largest valid auth line fits the pre-auth cap */
-    CHECK(QS_TOKEN_MAX + strlen("{\"auth\":\"\"}") <= QS_PREAUTH_LINE_MAX);
-    /* the session enforces it too (a caller that forgot the assembler cap) */
+    /* the one valid answer fits the pre-auth cap with room to spare */
+    char auth[256];
+    answer(auth, sizeof auth, TOKEN, CHAL, CNONCE);
+    CHECK(strlen(auth) == 119 && strlen(auth) <= QS_PREAUTH_LINE_MAX);
+    /* the session enforces the cap too (a caller that forgot the assembler cap) */
     qs_sess_t s;
     qs_sess_out_t o;
-    qs_sess_init(&s);
+    qs_sess_init(&s, CHAL, BOOT, 0);
     char big[QS_PREAUTH_LINE_MAX + 40];
     snprintf(big, sizeof big, "{\"auth\":\"%0*d\"}", QS_PREAUTH_LINE_MAX, 0);
     qs_sess_line(&s, big, strlen(big), TOKEN, &o);
     CHECK(o.err == QS_E_SIZE && o.close && s.st == QS_SS_CLOSED);
     /* after auth, 16 KB lines are fine again */
-    qs_sess_init(&s);
-    char auth[128];
-    snprintf(auth, sizeof auth, "{\"auth\":\"%s\"}", TOKEN);
+    qs_sess_init(&s, CHAL, BOOT, 0);
     qs_sess_line(&s, auth, strlen(auth), TOKEN, &o);
     CHECK(o.reply_ok);
     qs_sess_line(&s, big, strlen(big), TOKEN, &o);
     CHECK(o.err == QS_E_CMD && !o.close);
-    /* consumed lines are wiped from the assembler's buffer (the presented token does not linger) */
+    /* consumed lines are wiped from the assembler's buffer (the presented MAC does not linger) */
     qs_lineacc_init(&a);
     char *seen = NULL;
     CHECK(qs_lineacc_feed(&a, auth, strlen(auth), keep_line, &seen) == 0 && seen == NULL);
     CHECK(qs_lineacc_feed(&a, "\n", 1, keep_line, &seen) == 0 && seen == a.buf);
-    CHECK(!contains(a.buf, sizeof a.buf, TOKEN));
+    CHECK(!contains(a.buf, sizeof a.buf, WANT_C));
+    CHECK(!contains(auth, strlen(auth), TOKEN));            /* the token itself never appears on the wire */
 }
 
 /* ------------------------------------------------------------------ admission */
@@ -183,46 +199,161 @@ static void admission_policy(void)
 }
 
 /* ------------------------------------------------------------------ auth */
-static void auth_first_ordering_and_wrong_token(void)
+/* The MACs, the challenge line and the good path (M2: docs/statusd-protocol.md, "Authentication"). */
+static void auth_challenge_response(void)
 {
+    char mac[QS_MAC_HEX + 1];
+    qs_auth_client_mac(TOK, CHAL, BOOT, mac);
+    CHECK(!strcmp(mac, WANT_C));
+    qs_auth_server_mac(TOK, CHAL, CNONCE, BOOT, mac);
+    CHECK(!strcmp(mac, WANT_S));
     qs_sess_t s;
     qs_sess_out_t o;
-    char auth[128];
-    /* wrong token -> E_AUTH, close */
-    qs_sess_init(&s);
-    snprintf(auth, sizeof auth, "{\"auth\":\"%s\"}", "0123456789abcdef0123456789abcdef-tokeX");
+    qs_sess_init(&s, CHAL, BOOT, 1000);
+    char line[128];
+    int n = qs_sess_challenge_line(&s, line, sizeof line);
+    CHECK(n > 0 && !strcmp(line, "{\"challenge\":\"" CHAL "\",\"boot_id\":\"" BOOT "\"}\n"));
+    char auth[256];
+    answer(auth, sizeof auth, TOK, CHAL, CNONCE);
+    CHECK(!strcmp(auth, "{\"auth\":\"" WANT_C "\",\"cnonce\":\"" CNONCE "\"}"));
     qs_sess_line(&s, auth, strlen(auth), TOK, &o);
-    CHECK(o.err == QS_E_AUTH && o.close && !o.reply_ok);
-    /* after a failed auth nothing more is accepted, not even the right token */
-    snprintf(auth, sizeof auth, "{\"auth\":\"%s\"}", TOK);
+    CHECK(o.reply_ok && o.err == QS_E_OK && !o.close && !strcmp(o.proof, WANT_S));
+    CHECK(s.st == QS_SS_OPEN && s.challenge[0] == 0);       /* the challenge is gone: single use */
+    /* key order does not matter; a CRLF line works */
+    qs_sess_init(&s, CHAL, BOOT, 0);
+    qs_auth_client_mac(TOK, CHAL, BOOT, mac);
+    snprintf(auth, sizeof auth, "{\"cnonce\":\"%s\",\"auth\":\"%s\"}\r", CNONCE, mac);
     qs_sess_line(&s, auth, strlen(auth), TOK, &o);
-    CHECK(o.err == QS_E_AUTH && o.close && !o.reply_ok);
-    /* prefix / longer token / non-string / extra key / not JSON -> E_AUTH */
-    const char *bad[] = {
-        "{\"auth\":\"0123456789abcdef0123456789abcdef-toke\"}",
-        "{\"auth\":\"0123456789abcdef0123456789abcdef-token1\"}",
-        "{\"auth\":123}", "{\"auth\":null}", "[\"auth\"]", "auth", "",
-        "{\"auth\":\"0123456789abcdef0123456789abcdef-token\",\"cmd\":\"stop\"}",
-        "{\"auth\":\"0123456789abcdef0123456789abcdef-token\"} x",
-    };
-    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
-        qs_sess_init(&s);
-        qs_sess_line(&s, bad[i], strlen(bad[i]), TOK, &o);
-        if (!(o.err == QS_E_AUTH && o.close && !o.reply_ok)) printf("    auth case %zu not rejected\n", i);
-        CHECK(o.err == QS_E_AUTH && o.close && !o.reply_ok);
-    }
-    /* right token -> ok; a CRLF line works */
-    qs_sess_init(&s);
-    snprintf(auth, sizeof auth, "{\"auth\":\"%s\"}\r", TOK);
-    qs_sess_line(&s, auth, strlen(auth), TOK, &o);
-    CHECK(o.reply_ok && o.err == QS_E_OK && !o.close);
+    CHECK(o.reply_ok && !strcmp(o.proof, WANT_S));
     /* auth again after auth -> E_CMD (not a command), session stays open */
-    snprintf(auth, sizeof auth, "{\"auth\":\"%s\"}", TOK);
+    answer(auth, sizeof auth, TOK, CHAL, CNONCE);
     qs_sess_line(&s, auth, strlen(auth), TOK, &o);
     CHECK(o.err == QS_E_CMD && !o.close && !o.reply_ok);
     const char *stop = "{\"cmd\":\"stop\",\"args\":[]}";
     qs_sess_line(&s, stop, strlen(stop), TOK, &o);
     CHECK(o.has_cmd && o.cmd.op == QS_SC_STOP);
+}
+
+static void auth_bad_answers(void)
+{
+    qs_sess_t s;
+    qs_sess_out_t o;
+    char auth[512], mac[QS_MAC_HEX + 1], up[QS_MAC_HEX + 1];
+    qs_auth_client_mac(TOK, CHAL, BOOT, mac);
+    for (int i = 0; i <= QS_MAC_HEX; i++) up[i] = (char)(mac[i] >= 'a' && mac[i] <= 'f' ? mac[i] - 32 : mac[i]);
+    char wrongtok[QS_MAC_HEX + 1], wrongboot[QS_MAC_HEX + 1], flipped[QS_MAC_HEX + 1];
+    qs_auth_client_mac("0123456789abcdef0123456789abcdef-tokeX", CHAL, BOOT, wrongtok);
+    qs_auth_client_mac(TOK, CHAL, "fedcba9876543210", wrongboot);
+    memcpy(flipped, mac, sizeof flipped);
+    flipped[QS_MAC_HEX - 1] = flipped[QS_MAC_HEX - 1] == '0' ? '1' : '0';
+    char bad[16][512];
+    int nb = 0;
+    snprintf(bad[nb++], 512, "{\"auth\":\"%s\",\"cnonce\":\"%s\"}", wrongtok, CNONCE);      /* wrong token */
+    snprintf(bad[nb++], 512, "{\"auth\":\"%s\",\"cnonce\":\"%s\"}", wrongboot, CNONCE);     /* other boot id */
+    snprintf(bad[nb++], 512, "{\"auth\":\"%s\",\"cnonce\":\"%s\"}", flipped, CNONCE);       /* last char off */
+    snprintf(bad[nb++], 512, "{\"auth\":\"%s\",\"cnonce\":\"%s\"}", up, CNONCE);            /* uppercase hex */
+    snprintf(bad[nb++], 512, "{\"auth\":\"%.63s\",\"cnonce\":\"%s\"}", mac, CNONCE);        /* 63 chars */
+    snprintf(bad[nb++], 512, "{\"auth\":\"%s0\",\"cnonce\":\"%s\"}", mac, CNONCE);          /* 65 chars */
+    snprintf(bad[nb++], 512, "{\"auth\":\"%s\",\"cnonce\":\"%.31s\"}", mac, CNONCE);        /* short nonce */
+    snprintf(bad[nb++], 512, "{\"auth\":\"%s\",\"cnonce\":\"%.31sg\"}", mac, CNONCE);       /* non-hex nonce */
+    snprintf(bad[nb++], 512, "{\"auth\":\"%s\"}", mac);                                     /* no nonce */
+    snprintf(bad[nb++], 512, "{\"auth\":\"%s\",\"cnonce\":\"%s\",\"cmd\":\"stop\"}", mac, CNONCE);   /* extra key */
+    snprintf(bad[nb++], 512, "{\"auth\":\"%s\",\"auth\":\"%s\"}", mac, mac);                /* no nonce, twice */
+    snprintf(bad[nb++], 512, "{\"auth\":\"%s\"}", TOK);                                     /* the old raw token */
+    snprintf(bad[nb++], 512, "{\"auth\":\"%s\",\"cnonce\":%d}", mac, 1);                   /* nonce not a string */
+    snprintf(bad[nb++], 512, "{\"auth\":\"%s\",\"cnonce\":\"%s\"} x", mac, CNONCE);         /* trailing junk */
+    snprintf(bad[nb++], 512, "%s", "{\"cmd\":\"stop\",\"args\":[]}");                       /* a command first */
+    snprintf(bad[nb++], 512, "%s", "");
+    for (int i = 0; i < nb; i++) {
+        qs_sess_init(&s, CHAL, BOOT, 0);
+        qs_sess_line(&s, bad[i], strlen(bad[i]), TOK, &o);
+        if (!(o.err == QS_E_AUTH && o.close && !o.reply_ok && !o.proof[0])) printf("    bad answer %d accepted: %s\n", i, bad[i]);
+        CHECK(o.err == QS_E_AUTH && o.close && !o.reply_ok && !o.proof[0]);
+        /* after a failed answer nothing more is accepted, not even the right one */
+        answer(auth, sizeof auth, TOK, CHAL, CNONCE);
+        qs_sess_line(&s, auth, strlen(auth), TOK, &o);
+        CHECK(o.err == QS_E_AUTH && o.close && !o.reply_ok);
+    }
+}
+
+/* A replayed answer never verifies: each connection gets its own challenge, and a session checks the
+ * first line against its challenge only once. */
+static void auth_replayed_challenge(void)
+{
+    qs_sess_t a, b;
+    qs_sess_out_t o;
+    char ans[256];
+    answer(ans, sizeof ans, TOK, CHAL, CNONCE);         /* recorded from connection A */
+    qs_sess_init(&a, CHAL, BOOT, 0);
+    qs_sess_line(&a, ans, strlen(ans), TOK, &o);
+    CHECK(o.reply_ok);
+    qs_sess_init(&b, "ffffffffffffffffffffffffffffffff", BOOT, 0);   /* connection B, another challenge */
+    qs_sess_line(&b, ans, strlen(ans), TOK, &o);
+    CHECK(o.err == QS_E_AUTH && o.close && !o.reply_ok);
+    /* a malformed challenge or boot id can never be answered (fails closed) */
+    qs_sess_init(&b, "0011", BOOT, 0);
+    answer(ans, sizeof ans, TOK, "0011", CNONCE);
+    qs_sess_line(&b, ans, strlen(ans), TOK, &o);
+    CHECK(o.err == QS_E_AUTH && !o.reply_ok);
+    qs_sess_init(&b, CHAL, "not-hex-boot-id!", 0);
+    qs_sess_line(&b, ans, strlen(ans), TOK, &o);
+    CHECK(o.err == QS_E_AUTH && !o.reply_ok);
+    /* a different cnonce gives a different server proof (the client binds its own freshness) */
+    char p1[QS_MAC_HEX + 1], p2[QS_MAC_HEX + 1];
+    qs_auth_server_mac(TOK, CHAL, CNONCE, BOOT, p1);
+    qs_auth_server_mac(TOK, CHAL, "00000000000000000000000000000000", BOOT, p2);
+    CHECK(strcmp(p1, p2) != 0);
+}
+
+/* 2 s from the challenge to the answer, then E_AUTH "auth timeout" and close. */
+static void auth_timeout(void)
+{
+    const uint64_t T0 = 5000000000ull;
+    qs_sess_t s;
+    qs_sess_out_t o;
+    qs_sess_init(&s, CHAL, BOOT, T0);
+    CHECK(QS_AUTH_TIMEOUT_NS == 2000000000ull);
+    CHECK(!qs_sess_expired(&s, T0) && !qs_sess_expired(&s, T0 + QS_AUTH_TIMEOUT_NS - 1));
+    CHECK(qs_sess_expired(&s, T0 + QS_AUTH_TIMEOUT_NS) && s.st == QS_SS_CLOSED && !s.challenge[0]);
+    char ans[256];
+    answer(ans, sizeof ans, TOK, CHAL, CNONCE);
+    qs_sess_line(&s, ans, strlen(ans), TOK, &o);           /* the right answer, too late */
+    CHECK(o.err == QS_E_AUTH && o.close && !o.reply_ok);
+    /* an authenticated session never expires */
+    qs_sess_init(&s, CHAL, BOOT, T0);
+    qs_sess_line(&s, ans, strlen(ans), TOK, &o);
+    CHECK(o.reply_ok && !qs_sess_expired(&s, T0 + 100ull * QS_AUTH_TIMEOUT_NS) && s.st == QS_SS_OPEN);
+}
+
+/* L1: a peer that failed waits 0.5 s, 1 s, 2 s ... (cap 8 s) for its next challenge; success or
+ * 60 s of quiet clears it; other peers are not held. */
+static void auth_peer_delay(void)
+{
+    static qs_peers_t t;
+    qs_peers_init(&t);
+    const uint32_t A = 0x0202000au, B = 0x0f02000au;    /* 10.0.2.2, 10.0.2.15 (network order bytes) */
+    const uint64_t S = 1000000000ull, T0 = 100 * S;
+    CHECK(qs_peers_hold_until(&t, A, T0) == 0);
+    qs_peers_fail(&t, A, T0);
+    CHECK(qs_peers_hold_until(&t, A, T0) == T0 + QS_PEER_DELAY_MIN_NS);
+    CHECK(qs_peers_hold_until(&t, A, T0 + QS_PEER_DELAY_MIN_NS) == 0);   /* the hold is over */
+    CHECK(qs_peers_hold_until(&t, B, T0) == 0);                          /* another peer: no hold */
+    uint64_t now = T0, want = QS_PEER_DELAY_MIN_NS;
+    for (int k = 2; k <= 8; k++) {                                       /* 1, 2, 4, 8, 8, 8 s */
+        now += S;
+        qs_peers_fail(&t, A, now);
+        want = want * 2 > QS_PEER_DELAY_MAX_NS ? QS_PEER_DELAY_MAX_NS : want * 2;
+        CHECK(qs_peers_hold_until(&t, A, now) == now + want);
+    }
+    CHECK(want == QS_PEER_DELAY_MAX_NS && QS_PEER_DELAY_MAX_NS == 8 * S);
+    qs_peers_ok(&t, A);                                                  /* a success clears it */
+    CHECK(qs_peers_hold_until(&t, A, now) == 0);
+    qs_peers_fail(&t, A, now);
+    CHECK(qs_peers_hold_until(&t, A, now + QS_PEER_FORGET_NS) == 0);     /* 60 s quiet: forgotten */
+    qs_peers_fail(&t, A, now + QS_PEER_FORGET_NS);                       /* and starts again at 0.5 s */
+    CHECK(qs_peers_hold_until(&t, A, now + QS_PEER_FORGET_NS) == now + QS_PEER_FORGET_NS + QS_PEER_DELAY_MIN_NS);
+    for (uint32_t ip = 1; ip <= 2 * QS_PEERS; ip++) qs_peers_fail(&t, ip << 8, now + ip);   /* table full: reused */
+    CHECK(qs_peers_hold_until(&t, (2 * QS_PEERS) << 8, now + 2 * QS_PEERS) > 0);
 }
 
 static void token_compare_constant_time(void)
@@ -239,10 +370,10 @@ static void token_compare_constant_time(void)
     size_t w1 = qs_ct_last_walk;
     CHECK(qs_ct_equal(b, n, t, n) == 0);
     size_t w2 = qs_ct_last_walk;
-    CHECK(w1 == n && w2 == n);              /* no early exit at the first mismatch */
-    CHECK(qs_ct_equal("short", 5, t, n) == 0 && qs_ct_last_walk == n);   /* walks the longer one */
+    CHECK(w1 == QS_TOKEN_MAX && w2 == QS_TOKEN_MAX);       /* no early exit; always QS_TOKEN_MAX bytes (L1) */
+    CHECK(qs_ct_equal("short", 5, t, n) == 0 && qs_ct_last_walk == QS_TOKEN_MAX);   /* not the lengths either */
     CHECK(qs_ct_equal(t, n - 1, t, n) == 0);                             /* prefix is not equal */
-    CHECK(qs_ct_equal("", 0, "", 0) == 1);
+    CHECK(qs_ct_equal("", 0, "", 0) == 1 && qs_ct_last_walk == QS_TOKEN_MAX);
 }
 
 static void token_rules(void)
@@ -338,7 +469,13 @@ static void reset_command(void)
     qs_sess_out_t o;
     CHECK(authed("{\"cmd\":\"reset\",\"args\":[]}", &o) == QS_E_OK && o.cmd.op == QS_SC_RESET && o.cmd.force == 0);
     CHECK(authed("{\"cmd\":\"reset\"}", &o) == QS_E_OK && o.cmd.op == QS_SC_RESET && o.cmd.force == 0);
-    CHECK(authed("{\"cmd\":\"reset\",\"args\":[\"force\"]}", &o) == QS_E_OK && o.cmd.op == QS_SC_RESET && o.cmd.force == 1);
+    /* H2a: over TCP a forced reset is refused with E_ARG and its detail (qsctl alone, as root, sends it);
+     * the parser itself still knows it (qsctl uses qs_cmd_parse) */
+    CHECK(authed("{\"cmd\":\"reset\",\"args\":[\"force\"]}", &o) == QS_E_ARG && !o.has_cmd && !o.close);
+    CHECK(o.detail && !strcmp(o.detail, "force reset is target-local (qsctl)"));
+    qs_cmd_t c;
+    const char *f = "{\"cmd\":\"reset\",\"args\":[\"force\"]}";
+    CHECK(qs_cmd_parse(f, strlen(f), &c) == QS_E_OK && c.op == QS_SC_RESET && c.force == 1);
     CHECK(cmd_err("{\"cmd\":\"reset\",\"args\":[\"FORCE\"]}") == QS_E_ARG);
     CHECK(cmd_err("{\"cmd\":\"reset\",\"args\":[\"force\",\"force\"]}") == QS_E_ARG);
     CHECK(cmd_err("{\"cmd\":\"reset\",\"args\":[true]}") == QS_E_ARG);
@@ -359,12 +496,16 @@ static void settings_ranges_per_key(void)
     CHECK(authed("{\"cmd\":\"settings\",\"args\":[{\"vote_k\":3,\"trigger_ratio\":6.5,\"spike_veto\":true}]}", &o) == QS_E_OK);
     CHECK(o.cmd.op == QS_SC_SETTINGS && o.cmd.set.mask == ((1u << QS_SK_VOTE_K) | (1u << QS_SK_TRIG) | (1u << QS_SK_SPIKE)));
     CHECK(o.cmd.set.v[QS_SK_VOTE_K] == 3 && o.cmd.set.v[QS_SK_TRIG] == 6.5 && o.cmd.set.v[QS_SK_SPIKE] == 1);
-    /* every key: inside, at both ends, just outside both ends */
+    /* every key: inside, at both ends, just outside both ends. The ranges are security gate 1's
+     * (build/security-review.md, H2b): trigger_ratio 2-10, mmi_slow 3-6, mmi_stop 4-7 */
     struct { const char *k; double lo, hi, eps; } r[] = {
-        { "sta_s", 0.05, 2, 0.001 }, { "lta_s", 2, 120, 0.01 }, { "trigger_ratio", 1.5, 50, 0.01 },
-        { "detrig_ratio", 1, 50, 0.01 }, { "vote_k", 1, 32, 1 }, { "vote_window_s", 0.5, 30, 0.01 },
-        { "mmi_slow", 1, 10, 0.01 }, { "mmi_stop", 1, 12, 0.01 }, { "event_close_s", 5, 600, 0.01 },
+        { "sta_s", 0.05, 2, 0.001 }, { "lta_s", 2, 120, 0.01 }, { "trigger_ratio", 2, 10, 0.01 },
+        { "detrig_ratio", 1, 10, 0.01 }, { "vote_k", 1, 32, 1 }, { "vote_window_s", 0.5, 30, 0.01 },
+        { "mmi_slow", 3, 6, 0.01 }, { "mmi_stop", 4, 7, 0.01 }, { "event_close_s", 5, 600, 0.01 },
     };
+    /* the values the review named as stop-disabling or stop-forcing are refused */
+    CHECK(set_err("{\"mmi_stop\":12}") == QS_E_ARG && set_err("{\"trigger_ratio\":50}") == QS_E_ARG);
+    CHECK(set_err("{\"mmi_stop\":1}") == QS_E_ARG && set_err("{\"mmi_slow\":1}") == QS_E_ARG);
     for (size_t i = 0; i < sizeof r / sizeof r[0]; i++) {
         char obj[96];
         snprintf(obj, sizeof obj, "{\"%s\":%.6g}", r[i].k, r[i].lo);
@@ -423,9 +564,23 @@ static void settings_merge_like_the_detector(void)
     CHECK(qs_settings_merge(&cur, &p, 3, &out, &why) == QS_E_ARG && strstr(why, "stations"));
     CHECK(qs_settings_merge(&cur, &p, 0, &out, &why) == QS_E_OK && out.vote_k == 4);   /* n unknown */
     p.mask = (1u << QS_SK_MMI_STOP) | (1u << QS_SK_GLITCH);
-    p.v[QS_SK_MMI_STOP] = 12;
+    p.v[QS_SK_MMI_STOP] = 7;
     p.v[QS_SK_GLITCH] = 0;
-    CHECK(qs_settings_merge(&cur, &p, 3, &out, &why) == QS_E_OK && out.mmi_stop == 12.0f && out.glitch_veto == 0);
+    CHECK(qs_settings_merge(&cur, &p, 3, &out, &why) == QS_E_OK && out.mmi_stop == 7.0f && out.glitch_veto == 0);
+    /* H2b: mmi_stop strictly above mmi_slow (equal would make every slow a stop) */
+    p.mask = (1u << QS_SK_MMI_SLOW) | (1u << QS_SK_MMI_STOP);
+    p.v[QS_SK_MMI_SLOW] = 5.0;
+    p.v[QS_SK_MMI_STOP] = 5.0;
+    CHECK(qs_settings_merge(&cur, &p, 3, &out, &why) == QS_E_ARG && why);
+    p.v[QS_SK_MMI_SLOW] = 6.0;
+    p.v[QS_SK_MMI_STOP] = 5.0;
+    CHECK(qs_settings_merge(&cur, &p, 3, &out, &why) == QS_E_ARG);
+    p.v[QS_SK_MMI_SLOW] = 5.5;
+    p.v[QS_SK_MMI_STOP] = 6.0;
+    CHECK(qs_settings_merge(&cur, &p, 3, &out, &why) == QS_E_OK);
+    p.mask = 1u << QS_SK_MMI_SLOW;                       /* raising slow above the current stop (4) */
+    p.v[QS_SK_MMI_SLOW] = 4.5;
+    CHECK(qs_settings_merge(&cur, &p, 3, &out, &why) == QS_E_ARG);
     CHECK(out.sta_s == cur.sta_s && out.vote_k == cur.vote_k);    /* untouched keys kept */
 }
 
@@ -632,7 +787,11 @@ int main(int argc, char **argv)
     if (argc > 1) g_seed_path = argv[1];
     TH_RUN(brief_cases);
     TH_RUN(line_assembler);
-    TH_RUN(auth_first_ordering_and_wrong_token);
+    TH_RUN(auth_challenge_response);
+    TH_RUN(auth_bad_answers);
+    TH_RUN(auth_replayed_challenge);
+    TH_RUN(auth_timeout);
+    TH_RUN(auth_peer_delay);
     TH_RUN(preauth_line_cap_and_wipe);
     TH_RUN(admission_policy);
     TH_RUN(token_compare_constant_time);

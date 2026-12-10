@@ -3,6 +3,7 @@
 #include "qs_proto.h"
 
 static int is(long euid, long uid) { return uid >= 0 && euid == uid; }
+static int is_asset(long euid, const qs_uids_t *u) { return u->asset_lo > 0 && euid >= u->asset_lo && euid <= u->asset_hi; }
 
 void qs_uids_default(qs_uids_t *u)
 {
@@ -10,16 +11,17 @@ void qs_uids_default(qs_uids_t *u)
     u->service = QS_UID_SERVICE;
     u->detector = QS_UID_DETECTOR;
     u->station = QS_UID_STATION;
-    u->asset = QS_UID_ASSET;
+    u->asset_lo = QS_UID_ASSET_FIRST;
+    u->asset_hi = QS_UID_ASSET_LAST;
     u->forecaster = QS_UID_FORECASTER;
 }
 
-int qs_ok_asset_pulse(int code, long euid, const qs_uids_t *u)
+int qs_ok_asset_pulse(int code, int value, long euid, const qs_uids_t *u)
 {
     switch (code) {
     case QS_PC_DECISION:
     case QS_PC_HEARTBEAT: return euid == 0 || is(euid, u->detector);
-    case QS_PC_RESET:     return euid == 0 || is(euid, u->service);
+    case QS_PC_RESET:     return euid == 0 || (value == 0 && is(euid, u->service));   /* force: root only */
     default:              return 1;
     }
 }
@@ -46,7 +48,17 @@ int qs_ok_forecaster_pulse(int code, long euid, const qs_uids_t *u)
 int qs_ok_statusd_peer(long euid, const qs_uids_t *u)
 {
     return euid == 0 || is(euid, u->writer) || is(euid, u->service) || is(euid, u->detector) ||
-           is(euid, u->station) || is(euid, u->asset) || is(euid, u->forecaster);
+           is(euid, u->station) || is_asset(euid, u) || is(euid, u->forecaster);
+}
+
+int qs_ok_detector_peer(long euid, const qs_uids_t *u)
+{
+    return euid == 0 || is(euid, u->writer) || is(euid, u->service) || is(euid, u->forecaster);
+}
+
+int qs_ok_asset_peer(long euid, const qs_uids_t *u)
+{
+    return euid == 0 || is(euid, u->detector) || is(euid, u->service);
 }
 
 int qs_ok_status(int type, long euid, const qs_uids_t *u)
@@ -56,7 +68,7 @@ int qs_ok_status(int type, long euid, const qs_uids_t *u)
     case QS_ST_DECISION:
     case QS_ST_TRIGGER:
     case QS_ST_DETNOTE:  return is(euid, u->detector);
-    case QS_ST_ASSET:    return is(euid, u->asset);
+    case QS_ST_ASSET:    return is_asset(euid, u);
     case QS_ST_HEALTH:   return is(euid, u->station);
     case QS_ST_FORECAST: return is(euid, u->forecaster);
     case QS_ST_REPLAY:   return is(euid, u->writer);

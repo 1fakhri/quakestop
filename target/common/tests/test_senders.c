@@ -16,7 +16,7 @@ static long uid_of(const qs_uids_t *u, int w)
     case SERVICE: return u->service;
     case DETECTOR: return u->detector;
     case STATION: return u->station;
-    case ASSET: return u->asset;
+    case ASSET: return u->asset_lo + 3;              /* any uid of the per-asset range (M4) */
     case FORECASTER: return u->forecaster;
     default: return 4242;
     }
@@ -24,6 +24,12 @@ static long uid_of(const qs_uids_t *u, int w)
 
 /* one row: a rule and the senders it accepts (1), in the order ROOT..STRANGER of the enum */
 typedef struct { const char *what; int (*fn)(int, long, const qs_uids_t *); int code; int ok[N_WHO]; } row_t;
+
+/* the asset rule with the pulse value: 0 (a normal reset, and every other code) or 1 (forced reset) */
+static int asset_v0(int code, long euid, const qs_uids_t *u) { return qs_ok_asset_pulse(code, 0, euid, u); }
+static int asset_force(int code, long euid, const qs_uids_t *u) { (void)code; return qs_ok_asset_pulse(QS_PC_RESET, 1, euid, u); }
+static int det_peer(int code, long euid, const qs_uids_t *u) { (void)code; return qs_ok_detector_peer(euid, u); }
+static int asset_peer(int code, long euid, const qs_uids_t *u) { (void)code; return qs_ok_asset_peer(euid, u); }
 
 static void check_rows(const row_t *rows, int n, const qs_uids_t *u)
 {
@@ -39,7 +45,9 @@ static void layout_is_distinct(void)
 {
     qs_uids_t u;
     qs_uids_default(&u);
-    long all[7] = { u.writer, u.service, u.detector, u.station, u.asset, u.forecaster, QS_UID_HOG };
+    long all[7] = { u.writer, u.service, u.detector, u.station, u.asset_lo, u.forecaster, QS_UID_HOG };
+    for (int i = 0; i < 7; i++) if (i != 4) CHECK(all[i] < u.asset_lo || all[i] > u.asset_hi);   /* outside the range */
+    CHECK(u.asset_lo == 1010 && u.asset_hi >= 1014);         /* five shipped assets: 1010-1014 */
     for (int i = 0; i < 7; i++) {
         CHECK(all[i] > 0);
         for (int j = i + 1; j < 7; j++) CHECK(all[i] != all[j]);
@@ -55,10 +63,13 @@ static void pulse_rules(void)
     qs_uids_default(&u);
     /*                                                           root wr  svc det sta ast fc  str */
     const row_t rows[] = {
-        { "asset DECISION",      qs_ok_asset_pulse,      QS_PC_DECISION,  { 1, 0, 0, 1, 0, 0, 0, 0 } },
-        { "asset HEARTBEAT",     qs_ok_asset_pulse,      QS_PC_HEARTBEAT, { 1, 0, 0, 1, 0, 0, 0, 0 } },
-        { "asset RESET",         qs_ok_asset_pulse,      QS_PC_RESET,     { 1, 0, 1, 0, 0, 0, 0, 0 } },
-        { "asset TICK",          qs_ok_asset_pulse,      QS_PC_TICK,      { 1, 1, 1, 1, 1, 1, 1, 1 } },
+        { "asset DECISION",      asset_v0,               QS_PC_DECISION,  { 1, 0, 0, 1, 0, 0, 0, 0 } },
+        { "asset HEARTBEAT",     asset_v0,               QS_PC_HEARTBEAT, { 1, 0, 0, 1, 0, 0, 0, 0 } },
+        { "asset RESET",         asset_v0,               QS_PC_RESET,     { 1, 0, 1, 0, 0, 0, 0, 0 } },
+        { "asset RESET force",   asset_force,            QS_PC_RESET,     { 1, 0, 0, 0, 0, 0, 0, 0 } },
+        { "asset TICK",          asset_v0,               QS_PC_TICK,      { 1, 1, 1, 1, 1, 1, 1, 1 } },
+        { "connect qs/detector", det_peer,               0,               { 1, 1, 1, 0, 0, 0, 1, 0 } },
+        { "connect qs/asset",    asset_peer,             0,               { 1, 0, 1, 1, 0, 0, 0, 0 } },
         { "detector ESCALATE",   qs_ok_detector_pulse,   QS_PC_ESCALATE,  { 1, 0, 0, 0, 0, 0, 1, 0 } },
         { "detector SETTINGS",   qs_ok_detector_pulse,   QS_PC_SETTINGS,  { 1, 0, 1, 0, 0, 0, 0, 0 } },
         { "detector TICK",       qs_ok_detector_pulse,   QS_PC_TICK,      { 1, 1, 0, 0, 0, 0, 0, 0 } },
@@ -68,9 +79,13 @@ static void pulse_rules(void)
     check_rows(rows, (int)(sizeof rows / sizeof rows[0]), &u);
     /* the holes this closes: statusd's uid could stop or release trains (DECISION / HEARTBEAT) or
      * escalate; the forecaster could change settings, reset assets or command (it only escalates) */
-    CHECK(!qs_ok_asset_pulse(QS_PC_DECISION, u.service, &u) && !qs_ok_asset_pulse(QS_PC_HEARTBEAT, u.service, &u));
+    CHECK(!qs_ok_asset_pulse(QS_PC_DECISION, 0, u.service, &u) && !qs_ok_asset_pulse(QS_PC_HEARTBEAT, 0, u.service, &u));
+    /* H2a: statusd's uid cannot force a reset; no asset can reach or pulse another asset (M4) */
+    CHECK(!qs_ok_asset_pulse(QS_PC_RESET, 1, u.service, &u) && qs_ok_asset_pulse(QS_PC_RESET, 1, 0, &u));
+    CHECK(!qs_ok_asset_peer(u.asset_lo, &u) && !qs_ok_asset_peer(u.asset_lo + 1, &u));
+    CHECK(!qs_ok_asset_pulse(QS_PC_RESET, 0, u.asset_lo + 1, &u));
     CHECK(!qs_ok_detector_pulse(QS_PC_ESCALATE, u.service, &u));
-    CHECK(!qs_ok_detector_pulse(QS_PC_SETTINGS, u.forecaster, &u) && !qs_ok_asset_pulse(QS_PC_RESET, u.forecaster, &u));
+    CHECK(!qs_ok_detector_pulse(QS_PC_SETTINGS, u.forecaster, &u) && !qs_ok_asset_pulse(QS_PC_RESET, 0, u.forecaster, &u));
     CHECK(!qs_ok_status(QS_ST_CMD, u.forecaster, &u) && !qs_ok_supervisor(u.forecaster, &u));
 }
 
@@ -107,8 +122,8 @@ static void euid_cache_rule(void)
     qs_uids_t u;
     qs_uids_default(&u);
     CHECK(!qs_euid_cacheable(0));             /* root may still drop: re-read at every message */
-    long all[6] = { u.writer, u.service, u.detector, u.station, u.asset, u.forecaster };
-    for (int i = 0; i < 6; i++) CHECK(qs_euid_cacheable(all[i]));   /* non-root is final after the drop */
+    long all[7] = { u.writer, u.service, u.detector, u.station, u.asset_lo, u.asset_hi, u.forecaster };
+    for (int i = 0; i < 7; i++) CHECK(qs_euid_cacheable(all[i]));   /* non-root is final after the drop */
     CHECK(!qs_euid_cacheable(-1));            /* unknown (ConnectClientInfo failed): never cached */
 }
 
@@ -117,9 +132,9 @@ static void unset_uid_matches_nobody(void)
     qs_uids_t u;
     qs_uids_default(&u);
     u.detector = -1;
-    CHECK(!qs_ok_asset_pulse(QS_PC_DECISION, -1, &u));      /* -1 never equals an unset field */
+    CHECK(!qs_ok_asset_pulse(QS_PC_DECISION, 0, -1, &u));   /* -1 never equals an unset field */
     CHECK(!qs_ok_forecaster_pulse(QS_PC_TRIGGER, -1, &u));
-    CHECK(qs_ok_asset_pulse(QS_PC_DECISION, 0, &u));        /* root still does */
+    CHECK(qs_ok_asset_pulse(QS_PC_DECISION, 0, 0, &u));     /* root still does */
     CHECK(!qs_ok_statusd_peer(-1, &u));
 }
 

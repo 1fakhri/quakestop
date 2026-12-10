@@ -1,19 +1,22 @@
 /* detector: QuakeStop deterministic detector (QNX 8.0). Every decision is made by the portable
  * core (detector_core.h, host-tested on the real corpus); this file is only QNX glue.
  *
- *   detector [-c /data/quakestop/run/settings.conf] [-a asset,...] [-p 60] [-u 1002] [-w 1001] [-f 1007]
+ *   detector [-c /data/quakestop/run/settings.conf] [-a asset,...] [-p 70] [-u 1002] [-w 1001] [-f 1007]
  *            [-U 1003] [-G 1002] [-v]
  *            [NET.STA ...]
  *
  * Privileges: what needs root happens first (settings read, mlockall, the fixed-priority channel and
  * qs/detector, the heartbeat channel and timer); then it drops root for good (qs_drop_root, common/qs_priv.h:
- * non-root keeps PROCMGR_AID_CONNECTION only; setgroups(0), setgid(-G, default QS_GID_SERVICE 1002,
+ * non-root keeps PROCMGR_AID_CONNECTION and PROCMGR_AID_PRIORITY for exactly -p (70, the privileged
+ * band: a non-root spinner at 63 never preempts it), both locked; setgroups(0), setgid(-G, default QS_GID_SERVICE 1002,
  * the group that may read run/settings.conf), setuid(-U, default QS_UID_DETECTOR 1003); root
  * abilities denied and locked after setuid). After the drop it starts its qs_link threads (so every
  * name_open is made as the detector uid), its log / control / heartbeat threads, and opens the
  * stations (0644); it re-reads settings.conf (0640, group 1002) on QS_PC_SETTINGS. Senders
  * (qs_senders.h): ESCALATE root or the forecaster uid 1007, SETTINGS root or -u (1002), TICK root
- * or the replayer's writer uid 1001.
+ * or the replayer's writer uid 1001. name_open of qs/detector (_IO_CONNECT) only from root, 1001,
+ * 1002 or 1007 (EPERM otherwise). Pulses out go at the receiver's priority (assets 65, forecaster
+ * 20): a pulse above 63 must lie in the receiver's own range.
  *
  * Stations (= detector station index order): the command line, else `stations=` in the conf, else
  * every NET.STA under /dev/qs/station/ sorted by name (the order replayer/station_rm use when
@@ -21,7 +24,7 @@
  * The station and asset lists are read at start only; a reload that changes them is logged as
  * needing a restart (the supervisor restarts the detector with station_rm for another event).
  *
- * Threads (all SCHED_FIFO at -p, default 60; one PTHREAD_PRIO_INHERIT mutex guards the core):
+ * Threads (all SCHED_FIFO at -p, default 70; one PTHREAD_PRIO_INHERIT mutex guards the core):
  *  - station thread (main): select() over every /dev/qs/station/<id> (O_NONBLOCK; station_rm's
  *    iofunc_notify), reads every packet that is ready and feeds the core; a 100 ms select timeout
  *    drives qs_det_tick() (staleness, fallback, event close) and reopens lost devices once per s.
@@ -119,7 +122,7 @@ static int g_nas;
 static qs_link_t *g_statusd, *g_fcst;
 static const char *g_conf = CONF_DEFAULT;
 static qs_det_conf_t g_start_conf;     /* stations/assets as started (reload compares) */
-static int g_prio = 60;
+static int g_prio = QS_PRIO_DETECTOR;    /* 70: the privileged band (docs/priorities.md) */
 static int g_verbose;
 static volatile sig_atomic_t g_stop;
 static _Atomic uint32_t g_hb_sent, g_hb_late, g_hb_withheld, g_pulse_fail, g_pulse_dropped;
@@ -132,11 +135,14 @@ static int g_hb_chid = -1;              /* the heartbeat thread's private channe
 static void on_signal(int sig) { (void)sig; g_stop = 1; }
 
 /* ------------------------------------------------------------------ dispatch */
-static void pulse(qs_link_t *l, int code, int value)
+/* At the receiver's priority (QS_PRIO_ASSET, QS_PRIO_FORECASTER), not ours: a pulse above 63 must lie
+ * inside the receiving process's own PROCMGR_AID_PRIORITY range (the SDP's sigevent / MsgDeliverEvent
+ * rule), and each receiver keeps only its own priority. */
+static void pulse(qs_link_t *l, int prio, int code, int value)
 {
     int coid = qs_link_coid(l);
     if (coid < 0) { atomic_fetch_add(&g_pulse_fail, 1); return; }
-    if (MsgSendPulse(coid, -1, code, value) == -1) {
+    if (MsgSendPulse(coid, prio, code, value) == -1) {
         atomic_fetch_add(&g_pulse_fail, 1);
         qs_link_broken(l, errno);
     }
@@ -154,13 +160,13 @@ static int dispatch(logged_t *log)
         uint32_t cmd_us = 0;
         if (m.type == QS_ST_DECISION) {
             atomic_store(&g_level, m.d.level);
-            for (int i = 0; i < g_nas; i++) pulse(g_as[i].link, QS_PC_DECISION, m.d.level);
+            for (int i = 0; i < g_nas; i++) pulse(g_as[i].link, QS_PRIO_ASSET, QS_PC_DECISION, m.d.level);
             uint64_t sent = qs_wall_ns();
             cmd_us = sent > m.d.t_ns ? (uint32_t)((sent - m.d.t_ns) / 1000u) : 0;
-            pulse(g_fcst, QS_PC_DECISION, QS_PV_PACK(m.d.event_seq, m.d.level));
+            pulse(g_fcst, QS_PRIO_FORECASTER, QS_PC_DECISION, QS_PV_PACK(m.d.event_seq, m.d.level));
             qs_link_post(g_statusd, &m.d, sizeof m.d);
         } else if (m.type == QS_ST_TRIGGER) {
-            if (m.t.first) pulse(g_fcst, QS_PC_TRIGGER, QS_PV_PACK(m.t.event_seq, m.t.source));
+            if (m.t.first) pulse(g_fcst, QS_PRIO_FORECASTER, QS_PC_TRIGGER, QS_PV_PACK(m.t.event_seq, m.t.source));
             qs_link_post(g_statusd, &m.t, sizeof m.t);
         } else if (m.type == QS_ST_DETNOTE) {
             if (m.n.kind == QS_DN_EVENT_END) atomic_store(&g_level, 0);
@@ -407,7 +413,8 @@ static void *control_thread(void *arg)
     name_attach_t *att = arg;
     union { struct _pulse pulse; uint16_t type; char buf[256]; } msg;
     for (;;) {
-        rcvid_t rcvid = MsgReceive(att->chid, &msg, sizeof msg, NULL);
+        struct _msg_info info;
+        rcvid_t rcvid = MsgReceive(att->chid, &msg, sizeof msg, &info);
         if (rcvid == -1) {
             if (errno == EINTR) continue;
             log_text("detector: MsgReceive: %s", strerror(errno));
@@ -453,7 +460,13 @@ static void *control_thread(void *arg)
             log_msgs(log, n);
             continue;
         }
-        if (msg.type == _IO_CONNECT) { MsgReply(rcvid, EOK, NULL, 0); continue; }   /* name_open() */
+        if (msg.type == _IO_CONNECT) {     /* name_open(): only the uids that send here (H1, qs_senders.h) */
+            struct _client_info ci;
+            if (ConnectClientInfo(info.scoid, &ci, 0) == 0 && qs_ok_detector_peer((long)ci.cred.euid, &g_uids))
+                MsgReply(rcvid, EOK, NULL, 0);
+            else MsgError(rcvid, EPERM);
+            continue;
+        }
         MsgError(rcvid, ENOSYS);           /* the detector takes pulses only */
     }
     return NULL;
@@ -504,7 +517,7 @@ static void *heartbeat_thread(void *arg)
         if (withheld) log_text("detector: heartbeat resumed: station loop alive again");
         withheld = 0;
         int level = atomic_load(&g_level);
-        for (int i = 0; i < g_nas; i++) pulse(g_as[i].link, QS_PC_HEARTBEAT, level);
+        for (int i = 0; i < g_nas; i++) pulse(g_as[i].link, QS_PRIO_ASSET, QS_PC_HEARTBEAT, level);
         atomic_fetch_add(&g_hb_sent, 1);
     }
     return NULL;
@@ -754,9 +767,10 @@ int main(int argc, char **argv)
     if (heartbeat_setup() != 0) return 1;
 
     /* ---- drop root for good: the channel, the name and both timers exist. Everything below runs as
-     * the detector uid: the links connect as it (their name_open), the threads are FIFO 10..60, inside
-     * the unprivileged 1..63, and the stations are 0644. */
-    if (qs_drop_root("detector", (uid_t)g_run_uid, (gid_t)g_run_gid) != 0) return 1;
+     * the detector uid: the links connect as it (their name_open), the log and link threads are FIFO
+     * 10 / 25, the control and heartbeat threads FIFO -p (70: the PRIORITY subrange kept for exactly
+     * that), and the stations are 0644. */
+    if (qs_drop_root("detector", (uid_t)g_run_uid, (gid_t)g_run_gid, g_prio, g_prio) != 0) return 1;
 
     g_statusd = qs_link_start(QS_CH_STATUSD, LINK_PRIO, LINK_TMO_MS);
     g_fcst = qs_link_start(QS_CH_FORECASTER, LINK_PRIO, LINK_TMO_MS);

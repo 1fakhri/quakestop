@@ -244,7 +244,9 @@ typedef struct {
 #define QS_DN_ESC_REJECTED  2   /* a = requested level, b = current level, reason = QS_ESC_* */
 #define QS_DN_EVENT_END     3   /* a = final level, b = escalated_by_ai */
 #define QS_DN_FALLBACK      4   /* a = 1 dense -> on-site fallback, 0 dense restored; b = healthy count */
-#define QS_DN_SETTINGS      5   /* a = 1 applied / 0 rejected (old kept), b = settings_rev */
+#define QS_DN_SETTINGS      5   /* a = 1 applied / 0 rejected (old kept) / 2 deferred (event open:
+                                 * applied at its close, then a second note a = 1), b = settings_rev */
+#define QS_DN_SETTINGS_DEFERRED 2
 #define QS_DN_STATION       6   /* source = station, a = 1 opened / 0 lost */
 #define QS_DN_SPIKE_VETO    7   /* source = station: its pick had QS_H_SPIKE in [pick - 0.5 s, pick + 3 s];
                                  * it may neither decide nor vote for that pick */
@@ -296,6 +298,8 @@ typedef struct {
 #define QS_PROC_DEAD        1
 #define QS_PROC_RESTARTING  2
 #define QS_PROC_BACKOFF     3
+#define QS_PROC_STALLED     4     /* an asset alive but silent > 1 s while the others report (M4): SIGKILLed
+                                   * and restarted 2 s later unless it reports again */
 #define QS_POL_FIFO         1     /* SCHED_FIFO */
 #define QS_POL_RR           2     /* SCHED_RR */
 #define QS_POL_OTHER        3
@@ -439,6 +443,20 @@ _Static_assert(sizeof(qs_det_note_t) <= QS_ST_MSG_MAX, "qs_det_note_t exceeds QS
  * QS_TELEMETRY_PRIO, so status lines and the detector's re-open of a restarted asset never starve
  * under the hog. */
 #define QS_TELEMETRY_PRIO      25
+/* The stop path runs in the privileged band above 63 (security gate 1, H1): procnto's default -P 64
+ * leaves 1..63 to any non-root process, so a non-root FIFO 63 spinner preempts nothing below.
+ * Each of these processes keeps PROCMGR_AID_PRIORITY only for its own priority (qs_drop_root's
+ * subrange, locked); station_rm's covers 67..70 so that priority inheritance can serve the replayer
+ * (67) and the detector (70) at their own priorities. A pulse to another process is sent at the
+ * receiver's priority (a pulse above 63 must lie in the receiving process's range). */
+#define QS_PRIO_UNPRIV_MAX     63
+#define QS_PRIO_DETECTOR       70
+#define QS_PRIO_STATION_RM     68
+#define QS_PRIO_REPLAYER       67
+#define QS_PRIO_ASSET          65
+#define QS_PRIO_SUPERVISOR     64
+#define QS_PRIO_STATUSD        30
+#define QS_PRIO_FORECASTER     20
 
 /* ---- uid layout: every process but the supervisor drops root to its own uid after setup
  * (common/qs_priv.h; the table: docs/priorities.md). The defaults of every -u / -d / --uid flag. */
@@ -447,7 +465,9 @@ _Static_assert(sizeof(qs_det_note_t) <= QS_ST_MSG_MAX, "qs_det_note_t exceeds QS
 #define QS_GID_SERVICE         1002   /* group quakestop: QS_RUN_DIR and settings.conf (0750 / 0640) */
 #define QS_UID_DETECTOR        1003   /* detector (gid QS_GID_SERVICE: it reads run/settings.conf)  */
 #define QS_UID_STATION         1004   /* station_rm                                                   */
-#define QS_UID_ASSET           1005   /* asset_ctl (its restart snapshot is created after the drop)  */
+#define QS_UID_ASSET_FIRST     1010   /* asset_ctl: one uid per asset (security gate 1, M4), procs.conf */
+#define QS_UID_ASSET_LAST      1029   /* order from 1010 (1010-1014 shipped); restart snapshots are    */
+                                      /* created after the drop, so each belongs to its own asset     */
 #define QS_UID_HOG             1006   /* qs_hog, the cpu_hog drill's load: spawned as this uid       */
 #define QS_UID_FORECASTER      1007   /* forecaster (gid QS_GID_SERVICE: it reads run/settings.conf) */
 /* The supervisor stays root (it spawns under other uids and receives process-death events) and

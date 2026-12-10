@@ -418,6 +418,11 @@ static void reset_returns_to_normal(void)
     CHECK(qs_asset_reset(&s.a, 0, W(&s), M(&s)) == 0);
     CHECK(s.a.state == QS_AS_SAFE && s.a.level == 2 && s.a.t_cmd_ns == tc && s.a.t_safe_ns == ts);
     CHECK(s.a.cmd_src == QS_CMD_DECISION && qs_asset_take_dirty(&s.a) == 0);
+    /* H2a: a forced reset does not override a live event either (force only overrides a lost detector) */
+    CHECK(qs_asset_reset_blocked(&s.a) == QS_RESET_BLOCK_EVENT_ACTIVE);
+    CHECK(qs_asset_reset(&s.a, 1, W(&s), M(&s)) == QS_RESET_REFUSED);
+    CHECK(s.a.state == QS_AS_SAFE && s.a.level == 2 && s.a.t_cmd_ns == tc && s.a.t_safe_ns == ts && s.a.safe_reached);
+    CHECK(qs_asset_take_dirty(&s.a) == 0);
     int blip = 0;
     for (int i = 0; i < 100; i++) {                 /* 1 s: never leaves the safe state, never moves */
         sim_run(&s, 0.01);

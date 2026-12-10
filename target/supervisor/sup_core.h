@@ -4,7 +4,8 @@
  *
  * What the core decides:
  *  - procs.conf (docs/procs-conf.md): the process table, parsed and validated (qs_sup_conf_parse).
- *  - Each process's life: running / dead / restarting / backoff. A death the supervisor did not ask
+ *  - Each process's life: running / dead / restarting / backoff / stalled (an asset that went silent:
+ *    QS_SUP_STALL_*; see qs_sup_on_status). A death the supervisor did not ask
  *    for restarts a restart=always process after a backoff of 0.1, 0.2, 0.4 ... s, capped at 5 s;
  *    the streak resets once the process has stayed up QS_SUP_STABLE_NS (10 s). QS_SUP_STORM_N (5)
  *    restarts within QS_SUP_STORM_WINDOW_NS (30 s) is a restart_storm (logged, flag in the process
@@ -43,6 +44,11 @@
 #define QS_SUP_STORM_N          5                 /* restarts ...                             */
 #define QS_SUP_STORM_WINDOW_NS  30000000000ull    /* ... within 30 s = restart_storm          */
 #define QS_SUP_STOP_GRACE_NS    2000000000ull     /* SIGTERM -> SIGKILL                        */
+/* ---- stalled assets (security gate 1, M4) ---- */
+#define QS_SUP_STALL_NS         1000000000ull     /* a running asset with no status this long ...   */
+#define QS_SUP_STALL_RELAY_NS   500000000ull      /* ... while another asset's status came this recently
+                                                   * (so statusd's relay works: a dead statusd stalls nobody) */
+#define QS_SUP_STALL_KILL_NS    2000000000ull     /* stalled this long: SIGKILL, restarted as a crash  */
 
 /* ---- replay phases ---- */
 #define QS_SUP_DEV_TIMEOUT_NS   3000000000ull     /* station_rm devices to appear (then go on, logged) */
@@ -200,6 +206,8 @@ typedef struct {
     int      last_sig, last_code;     /* the last death: signaled?, exit code / signal */
     uint64_t hist[QS_SUP_STORM_N];
     int      hist_n, hist_next;
+    uint64_t last_status;             /* role asset: monotonic time of its last QS_ST_ASSET (0 = none yet) */
+    uint64_t stalled_since;           /* state QS_PROC_STALLED: when it was declared */
 } qs_sup_ps_t;
 
 enum { QS_RP_IDLE, QS_RP_STOP_OLD, QS_RP_START_RM, QS_RP_START_DET, QS_RP_RESET, QS_RP_REPLAY, QS_RP_RUNNING,
@@ -258,7 +266,10 @@ void qs_sup_boot(qs_sup_t *s, uint64_t mono, uint64_t wall);
 void qs_sup_on_death(qs_sup_t *s, int pid, int signaled, int code, uint64_t mono, uint64_t wall);
 /* statusd's command: QS_SUP_OK / BUSY / BADARG / FAIL, at once (the work runs from qs_sup_tick). */
 int  qs_sup_command(qs_sup_t *s, int op, const char *arg, char *detail, size_t dcap, uint64_t mono, uint64_t wall);
-/* A status copied by statusd (QS_ST_*). */
+/* A status copied by statusd (QS_ST_*). An asset's QS_ST_ASSET also feeds the stall watch: a running
+ * asset silent for QS_SUP_STALL_NS (counted from its spawn or its last status) while another asset
+ * reported within QS_SUP_STALL_RELAY_NS is marked stalled (process line, log); still silent
+ * QS_SUP_STALL_KILL_NS later it is SIGKILLed and restarts like a crash; a status in between clears it. */
 void qs_sup_on_status(qs_sup_t *s, const void *msg, size_t len, uint64_t mono, uint64_t wall);
 /* Every QS_SUP_TICK (50 ms): backoff restarts, stop escalation, replay/drill phases, faults. */
 void qs_sup_tick(qs_sup_t *s, uint64_t mono, uint64_t wall);
