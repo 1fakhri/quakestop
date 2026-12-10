@@ -142,13 +142,25 @@ export function modeOf(s: ConsoleState): ConsoleMode {
 }
 
 /** M13: a recorded event's human title from the corpus manifest (magnitude, site, date); the id stays secondary. */
-export function corpusTitle(corpusId: string | undefined, corpus: CorpusEvent[]): { title: string; short: string } | undefined {
+/**
+ * Human title of a corpus event. With a catalogue place (P1): "M7.1 · Ridgecrest Earthquake Sequence · 2019-07-06"
+ * (the source's own wording) and `site` for the secondary line ("site: Ridgecrest"); without one, the previous
+ * "M7.1 Ridgecrest · 2019-07-06" from the protected-site name. Never invents a place.
+ */
+export function corpusTitle(
+  corpusId: string | undefined,
+  corpus: CorpusEvent[],
+): { title: string; short: string; site?: string; place?: string; placeSource?: string } | undefined {
   if (!corpusId) return undefined;
   const c = corpus.find((x) => x.id === corpusId);
-  if (!c || c.mag === undefined || !c.site) return undefined;
-  const short = `M${c.mag.toFixed(1)} ${c.site}`;
+  if (!c || c.mag === undefined || (!c.site && !c.place)) return undefined;
+  const m = `M${c.mag.toFixed(1)}`;
   const date = c.origin_time && /^\d{4}-\d{2}-\d{2}/.test(c.origin_time) ? c.origin_time.slice(0, 10) : undefined;
-  return { title: date ? `${short} · ${date}` : short, short };
+  if (c.place) {
+    return { title: [m, c.place, date].filter(Boolean).join(" · "), short: `${m} ${c.place}`, site: c.site, place: c.place, placeSource: c.place_source_url };
+  }
+  const short = `${m} ${c.site}`;
+  return { title: date ? `${short} · ${date}` : short, short, site: c.site };
 }
 
 /** Metro stations: hello.line if statusd sends it, else derived from the assets' station ids (evenly spaced). */

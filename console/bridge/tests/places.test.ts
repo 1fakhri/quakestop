@@ -1,0 +1,54 @@
+// P1: the bridge merges corpus/out/places.json into the corpus list; anything unchecked falls back.
+import { describe, expect, it } from "vitest";
+import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { corpusDetail, listCorpus, loadPlaces } from "../corpus.ts";
+
+function corpus(places?: unknown): string {
+  const dir = mkdtempSync(join(tmpdir(), "qs-places-"));
+  mkdirSync(join(dir, "out", "hero"), { recursive: true });
+  const ev = (id: string, extra: Record<string, unknown> = {}) => ({
+    event_id: id, origin_time: "2019-07-06T03:19:53.040Z", mag: 7.1, lat: 35.7695, lon: -117.5993,
+    site: { name: "Ridgecrest", lat: 35.62, lon: -117.67 }, expected: "stop", class: "local_stop", site_mode: "fixed", n_samples: 15000,
+    stations: [{ net: "CI", sta: "SRT", dist_km: 16.1, site_dist_km: 10.8 }, { net: "CI", sta: "LRL", dist_km: 33.0, site_dist_km: 15.6 }],
+    ...extra,
+  });
+  writeFileSync(join(dir, "out", "hero", "manifest.json"), JSON.stringify({ events: [ev("hero-a"), ev("hero-b"), ev("hero-c"), ev("hero-d")] }));
+  if (places !== undefined) writeFileSync(join(dir, "out", "places.json"), typeof places === "string" ? places : JSON.stringify(places));
+  return dir;
+}
+
+describe("places merge", () => {
+  it("adds the catalogue place and its source to each event that has a valid one", () => {
+    const dir = corpus({
+      "hero-a": { place: "Ridgecrest Earthquake Sequence", source_url: "https://earthquake.usgs.gov/fdsnws/event/1/query?eventid=ci38457511&format=geojson", retrieved: "2026-12-10" },
+      "hero-b": { place: "x\u0007y", source_url: "https://example.org/q" },                  // control character: dropped
+      "hero-c": { place: "Somewhere", source_url: "http://insecure.example/q" },             // not https: dropped
+      "hero-d": { place: "y".repeat(97), source_url: "https://example.org/q" },             // too long: dropped
+      "../etc": { place: "Nope", source_url: "https://example.org/q" },
+    });
+    const list = listCorpus(dir);
+    const a = list.find((e) => e.id === "hero-a")!;
+    expect(a.place).toBe("Ridgecrest Earthquake Sequence");
+    expect(a.place_source_url).toMatch(/^https:\/\/earthquake\.usgs\.gov\//);
+    expect(a.place_retrieved).toBe("2026-12-10");
+    for (const id of ["hero-b", "hero-c", "hero-d"]) expect(list.find((e) => e.id === id)!.place).toBeUndefined();
+    expect(loadPlaces(dir).size).toBe(1);
+    expect(corpusDetail(dir, "hero-a")!.place).toBe("Ridgecrest Earthquake Sequence");
+  });
+
+  it("no file or a broken file: no places, the titles fall back", () => {
+    expect(listCorpus(corpus()).every((e) => e.place === undefined)).toBe(true);
+    expect(listCorpus(corpus("{not json")).every((e) => e.place === undefined)).toBe(true);
+    expect(listCorpus(corpus([1, 2])).every((e) => e.place === undefined)).toBe(true);
+  });
+
+  it("names the site station and its epicentral distance; citations carry each station's distance to the site", () => {
+    const dir = corpus();
+    const a = listCorpus(dir).find((e) => e.id === "hero-a")!;
+    expect(a.site_station).toBe("CI.SRT");
+    expect(a.site_station_km).toBe(16.1);
+    expect(corpusDetail(dir, "hero-a")!.citations.map((c) => [c.station, c.site_dist_km])).toEqual([["CI.SRT", 10.8], ["CI.LRL", 15.6]]);
+  });
+});

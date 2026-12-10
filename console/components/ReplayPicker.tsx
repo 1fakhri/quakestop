@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import * as Popover from "@radix-ui/react-popover";
 import { CaretRightIcon, WarningOctagonIcon } from "@phosphor-icons/react";
+import { corpusTitle } from "@/lib/derive";
 import type { CorpusEvent } from "@/lib/types";
 import { Button, Kbd } from "./ui";
 import { iconWeight } from "./Status";
@@ -26,6 +27,8 @@ const ERR: Record<string, string> = {
 };
 
 function describe(e: CorpusEvent): string {
+  const t = corpusTitle(e.id, [e]);
+  if (t) return t.title;
   const name = [e.mag !== undefined ? `M${e.mag.toFixed(1)}` : "", e.site ?? ""].filter(Boolean).join(" ");
   return [name, e.origin_time?.slice(0, 10) ?? ""].filter(Boolean).join(" · ");
 }
@@ -151,7 +154,10 @@ function Group({ title, items, busy, onPick }: { title: string; items: CorpusEve
             >
               <div className="min-w-0 flex-1">
                 <p className="truncate text-body font-medium text-ink">{describe(e) || "Recorded event"}</p>
-                <p className="truncate font-mono text-[12px] leading-4 text-ink-3">{e.id}</p>
+                <p className="truncate text-[12px] leading-4 text-ink-3">
+                  {e.place && e.site && <>site: {e.site} · </>}
+                  <span className="font-mono">{e.id}</span>
+                </p>
               </div>
               <span className="shrink-0 text-body text-ink-2">{busy === e.id ? "Starting…" : e.expected === "stop" ? "expect stop" : e.expected === "no_stop" ? "expect no stop" : ""}</span>
             </button>

@@ -189,6 +189,13 @@ export interface CorpusEvent {
   site_mmi?: number;
   /** "epicentral": the site sits at the epicentre, so its distance is not meaningful */
   site_mode?: "fixed" | "epicentral";
+  /** the site station (first-listed: where the label's shaking is measured) and its epicentral distance, km */
+  site_station?: string;
+  site_station_km?: number;
+  /** epicentre place name from the issuing catalogue (corpus/out/places.json); absent: titles use the site */
+  place?: string;
+  place_source_url?: string;
+  place_retrieved?: string;
 }
 
 /** The active settings as the bridge reports them (kind "settings"). */
@@ -258,6 +265,8 @@ export interface WaveStation {
   net: string;
   sta: string;
   dist_km?: number;
+  /** station -> protected site, km */
+  site_dist_km?: number;
   source_url?: string;
   licence?: string;
   retrieved?: string;
@@ -280,6 +289,13 @@ export interface EventWaves {
   data_centre?: string;
   networks?: string;
   dist_km?: number;
+  site_mmi?: number;
+  site_mode?: "fixed" | "epicentral";
+  site_station?: string;
+  site_station_km?: number;
+  place?: string;
+  place_source_url?: string;
+  place_retrieved?: string;
   stations: WaveStation[];
 }
 

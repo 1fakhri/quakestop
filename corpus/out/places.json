@@ -1,0 +1,416 @@
+{
+ "hero-cianjur-20221121": {
+  "place": "Java, Indonesia",
+  "source_url": "https://geofon.gfz.de/fdsnws/event/1/query?starttime=2022-11-21T06%3A20%3A11&endtime=2022-11-21T06%3A22%3A11&format=text",
+  "retrieved": "2026-12-10",
+  "catalog_event_id": "gfz2022wulo"
+ },
+ "hero-napa-72282711": {
+  "place": "The 2014 South Napa, California Earthquake",
+  "source_url": "https://earthquake.usgs.gov/fdsnws/event/1/query?eventid=nc72282711&format=geojson",
+  "retrieved": "2026-12-10",
+  "catalog_event_id": "nc72282711"
+ },
+ "hero-ridgecrest-38443183": {
+  "place": "Ridgecrest Earthquake Sequence",
+  "source_url": "https://earthquake.usgs.gov/fdsnws/event/1/query?eventid=ci38443183&format=geojson",
+  "retrieved": "2026-12-10",
+  "catalog_event_id": "ci38443183"
+ },
+ "hero-ridgecrest-38457511": {
+  "place": "Ridgecrest Earthquake Sequence",
+  "source_url": "https://earthquake.usgs.gov/fdsnws/event/1/query?eventid=ci38457511&format=geojson",
+  "retrieved": "2026-12-10",
+  "catalog_event_id": "ci38457511"
+ },
+ "ncedc-71444201": {
+  "place": "2 km N of Aromas, California",
+  "source_url": "https://earthquake.usgs.gov/fdsnws/event/1/query?eventid=nc71444201&format=geojson",
+  "retrieved": "2026-12-10",
+  "catalog_event_id": "nc71444201"
+ },
+ "ncedc-71627835": {
+  "place": "21 km NE of Soledad, California",
+  "source_url": "https://earthquake.usgs.gov/fdsnws/event/1/query?eventid=nc71627835&format=geojson",
+  "retrieved": "2026-12-10",
+  "catalog_event_id": "nc71627835"
+ },
+ "ncedc-71736656": {
+  "place": "Northern California",
+  "source_url": "https://earthquake.usgs.gov/fdsnws/event/1/query?eventid=nc71736656&format=geojson",
+  "retrieved": "2026-12-10",
+  "catalog_event_id": "nc71736656"
+ },
+ "ncedc-71813266": {
+  "place": "6 km NW of The Geysers, CA",
+  "source_url": "https://earthquake.usgs.gov/fdsnws/event/1/query?eventid=nc71813266&format=geojson",
+  "retrieved": "2026-12-10",
+  "catalog_event_id": "nc71813266"
+ },
+ "ncedc-72662921": {
+  "place": "25 km WSW of Volta, California",
+  "source_url": "https://earthquake.usgs.gov/fdsnws/event/1/query?eventid=nc72662921&format=geojson",
+  "retrieved": "2026-12-10",
+  "catalog_event_id": "nc72662921"
+ },
+ "ncedc-72737985": {
+  "place": "10 km W of Cobb, California",
+  "source_url": "https://earthquake.usgs.gov/fdsnws/event/1/query?eventid=nc72737985&format=geojson",
+  "retrieved": "2026-12-10",
+  "catalog_event_id": "nc72737985"
+ },
+ "ncedc-72876100": {
+  "place": "5 km WSW of Cobb, California",
+  "source_url": "https://earthquake.usgs.gov/fdsnws/event/1/query?eventid=nc72876100&format=geojson",
+  "retrieved": "2026-12-10",
+  "catalog_event_id": "nc72876100"
+ },
+ "ncedc-72882765": {
+  "place": "11 km WNW of Calistoga, California",
+  "source_url": "https://earthquake.usgs.gov/fdsnws/event/1/query?eventid=nc72882765&format=geojson",
+  "retrieved": "2026-12-10",
+  "catalog_event_id": "nc72882765"
+ },
+ "ncedc-72923380": {
+  "place": "18 km SSE of Tres Pinos, California",
+  "source_url": "https://earthquake.usgs.gov/fdsnws/event/1/query?eventid=nc72923380&format=geojson",
+  "retrieved": "2026-12-10",
+  "catalog_event_id": "nc72923380"
+ },
+ "ncedc-73105346": {
+  "place": "13km S of Tres Pinos, CA",
+  "source_url": "https://earthquake.usgs.gov/fdsnws/event/1/query?eventid=nc73105346&format=geojson",
+  "retrieved": "2026-12-10",
+  "catalog_event_id": "nc73105346"
+ },
+ "ncedc-73292360": {
+  "place": "17km SSE of Tres Pinos, CA",
+  "source_url": "https://earthquake.usgs.gov/fdsnws/event/1/query?eventid=nc73292360&format=geojson",
+  "retrieved": "2026-12-10",
+  "catalog_event_id": "nc73292360"
+ },
+ "ncedc-73510910": {
+  "place": "2km W of Concord, CA",
+  "source_url": "https://earthquake.usgs.gov/fdsnws/event/1/query?eventid=nc73510910&format=geojson",
+  "retrieved": "2026-12-10",
+  "catalog_event_id": "nc73510910"
+ },
+ "ncedc-73574191": {
+  "place": "7km WNW of The Geysers, CA",
+  "source_url": "https://earthquake.usgs.gov/fdsnws/event/1/query?eventid=nc73574191&format=geojson",
+  "retrieved": "2026-12-10",
+  "catalog_event_id": "nc73574191"
+ },
+ "ncedc-73799091": {
+  "place": "15km ESE of Alum Rock, CA",
+  "source_url": "https://earthquake.usgs.gov/fdsnws/event/1/query?eventid=nc73799091&format=geojson",
+  "retrieved": "2026-12-10",
+  "catalog_event_id": "nc73799091"
+ },
+ "ncedc-75111126": {
+  "place": "4 km NW of Cobb, CA",
+  "source_url": "https://earthquake.usgs.gov/fdsnws/event/1/query?eventid=nc75111126&format=geojson",
+  "retrieved": "2026-12-10",
+  "catalog_event_id": "nc75111126"
+ },
+ "ncedc-75132987": {
+  "place": "2 km E of Hayward, CA",
+  "source_url": "https://earthquake.usgs.gov/fdsnws/event/1/query?eventid=nc75132987&format=geojson",
+  "retrieved": "2026-12-10",
+  "catalog_event_id": "nc75132987"
+ },
+ "ncedc-75268551": {
+  "place": "1 km NNW of The Geysers, CA",
+  "source_url": "https://earthquake.usgs.gov/fdsnws/event/1/query?eventid=nc75268551&format=geojson",
+  "retrieved": "2026-12-10",
+  "catalog_event_id": "nc75268551"
+ },
+ "ncedc-75270286": {
+  "place": "1 km NW of The Geysers, CA",
+  "source_url": "https://earthquake.usgs.gov/fdsnws/event/1/query?eventid=nc75270286&format=geojson",
+  "retrieved": "2026-12-10",
+  "catalog_event_id": "nc75270286"
+ },
+ "scedc-37219156": {
+  "place": "16km ESE of Little Lake, CA",
+  "source_url": "https://earthquake.usgs.gov/fdsnws/event/1/query?eventid=ci37219156&format=geojson",
+  "retrieved": "2026-12-10",
+  "catalog_event_id": "ci37219156"
+ },
+ "scedc-37219668": {
+  "place": "17km ESE of Little Lake, CA",
+  "source_url": "https://earthquake.usgs.gov/fdsnws/event/1/query?eventid=ci37219668&format=geojson",
+  "retrieved": "2026-12-10",
+  "catalog_event_id": "ci37219668"
+ },
+ "scedc-37219740": {
+  "place": "23km E of Little Lake, CA",
+  "source_url": "https://earthquake.usgs.gov/fdsnws/event/1/query?eventid=ci37219740&format=geojson",
+  "retrieved": "2026-12-10",
+  "catalog_event_id": "ci37219740"
+ },
+ "scedc-37219908": {
+  "place": "22km ESE of Little Lake, CA",
+  "source_url": "https://earthquake.usgs.gov/fdsnws/event/1/query?eventid=ci37219908&format=geojson",
+  "retrieved": "2026-12-10",
+  "catalog_event_id": "ci37219908"
+ },
+ "scedc-37222508": {
+  "place": "12km SW of Searles Valley, CA",
+  "source_url": "https://earthquake.usgs.gov/fdsnws/event/1/query?eventid=ci37222508&format=geojson",
+  "retrieved": "2026-12-10",
+  "catalog_event_id": "ci37222508"
+ },
+ "scedc-38443215": {
+  "place": "12km SW of Searles Valley, CA",
+  "source_url": "https://earthquake.usgs.gov/fdsnws/event/1/query?eventid=ci38443215&format=geojson",
+  "retrieved": "2026-12-10",
+  "catalog_event_id": "ci38443215"
+ },
+ "scedc-38446159": {
+  "place": "12km SW of Searles Valley, CA",
+  "source_url": "https://earthquake.usgs.gov/fdsnws/event/1/query?eventid=ci38446159&format=geojson",
+  "retrieved": "2026-12-10",
+  "catalog_event_id": "ci38446159"
+ },
+ "scedc-38447623": {
+  "place": "10km SW of Searles Valley, CA",
+  "source_url": "https://earthquake.usgs.gov/fdsnws/event/1/query?eventid=ci38447623&format=geojson",
+  "retrieved": "2026-12-10",
+  "catalog_event_id": "ci38447623"
+ },
+ "scedc-38450263": {
+  "place": "16km W of Searles Valley, CA",
+  "source_url": "https://earthquake.usgs.gov/fdsnws/event/1/query?eventid=ci38450263&format=geojson",
+  "retrieved": "2026-12-10",
+  "catalog_event_id": "ci38450263"
+ },
+ "scedc-38453279": {
+  "place": "9km E of Ridgecrest, CA",
+  "source_url": "https://earthquake.usgs.gov/fdsnws/event/1/query?eventid=ci38453279&format=geojson",
+  "retrieved": "2026-12-10",
+  "catalog_event_id": "ci38453279"
+ },
+ "scedc-38457487": {
+  "place": "14km WSW of Searles Valley, CA",
+  "source_url": "https://earthquake.usgs.gov/fdsnws/event/1/query?eventid=ci38457487&format=geojson",
+  "retrieved": "2026-12-10",
+  "catalog_event_id": "ci38457487"
+ },
+ "scedc-38457687": {
+  "place": "15km ESE of Little Lake, CA",
+  "source_url": "https://earthquake.usgs.gov/fdsnws/event/1/query?eventid=ci38457687&format=geojson",
+  "retrieved": "2026-12-10",
+  "catalog_event_id": "ci38457687"
+ },
+ "scedc-38457703": {
+  "place": "19km E of Little Lake, CA",
+  "source_url": "https://earthquake.usgs.gov/fdsnws/event/1/query?eventid=ci38457703&format=geojson",
+  "retrieved": "2026-12-10",
+  "catalog_event_id": "ci38457703"
+ },
+ "scedc-38457847": {
+  "place": "20km E of Little Lake, CA",
+  "source_url": "https://earthquake.usgs.gov/fdsnws/event/1/query?eventid=ci38457847&format=geojson",
+  "retrieved": "2026-12-10",
+  "catalog_event_id": "ci38457847"
+ },
+ "scedc-38457967": {
+  "place": "16km ESE of Little Lake, CA",
+  "source_url": "https://earthquake.usgs.gov/fdsnws/event/1/query?eventid=ci38457967&format=geojson",
+  "retrieved": "2026-12-10",
+  "catalog_event_id": "ci38457967"
+ },
+ "scedc-38461007": {
+  "place": "18km ESE of Little Lake, CA",
+  "source_url": "https://earthquake.usgs.gov/fdsnws/event/1/query?eventid=ci38461007&format=geojson",
+  "retrieved": "2026-12-10",
+  "catalog_event_id": "ci38461007"
+ },
+ "scedc-38467815": {
+  "place": "13km SW of Searles Valley, CA",
+  "source_url": "https://earthquake.usgs.gov/fdsnws/event/1/query?eventid=ci38467815&format=geojson",
+  "retrieved": "2026-12-10",
+  "catalog_event_id": "ci38467815"
+ },
+ "scedc-38485391": {
+  "place": "14km SSW of Searles Valley, CA",
+  "source_url": "https://earthquake.usgs.gov/fdsnws/event/1/query?eventid=ci38485391&format=geojson",
+  "retrieved": "2026-12-10",
+  "catalog_event_id": "ci38485391"
+ },
+ "scedc-38522647": {
+  "place": "14km ENE of Ridgecrest, CA",
+  "source_url": "https://earthquake.usgs.gov/fdsnws/event/1/query?eventid=ci38522647&format=geojson",
+  "retrieved": "2026-12-10",
+  "catalog_event_id": "ci38522647"
+ },
+ "scedc-38548295": {
+  "place": "8km ENE of Ridgecrest, CA",
+  "source_url": "https://earthquake.usgs.gov/fdsnws/event/1/query?eventid=ci38548295&format=geojson",
+  "retrieved": "2026-12-10",
+  "catalog_event_id": "ci38548295"
+ },
+ "scedc-38583335": {
+  "place": "19km NNE of Ridgecrest, CA",
+  "source_url": "https://earthquake.usgs.gov/fdsnws/event/1/query?eventid=ci38583335&format=geojson",
+  "retrieved": "2026-12-10",
+  "catalog_event_id": "ci38583335"
+ },
+ "scedc-38585023": {
+  "place": "10km NE of Coso Junction, CA",
+  "source_url": "https://earthquake.usgs.gov/fdsnws/event/1/query?eventid=ci38585023&format=geojson",
+  "retrieved": "2026-12-10",
+  "catalog_event_id": "ci38585023"
+ },
+ "scedc-39232936": {
+  "place": "14km NE of Ridgecrest, CA",
+  "source_url": "https://earthquake.usgs.gov/fdsnws/event/1/query?eventid=ci39232936&format=geojson",
+  "retrieved": "2026-12-10",
+  "catalog_event_id": "ci39232936"
+ },
+ "strong-ncedc-71508850": {
+  "place": "9 km SSE of San Juan Bautista, California",
+  "source_url": "https://earthquake.usgs.gov/fdsnws/event/1/query?eventid=nc71508850&format=geojson",
+  "retrieved": "2026-12-10",
+  "catalog_event_id": "nc71508850"
+ },
+ "strong-ncedc-71863625": {
+  "place": "24 km NE of San Lucas, California",
+  "source_url": "https://earthquake.usgs.gov/fdsnws/event/1/query?eventid=nc71863625&format=geojson",
+  "retrieved": "2026-12-10",
+  "catalog_event_id": "nc71863625"
+ },
+ "strong-ncedc-72141176": {
+  "place": "8 km W of Cobb, California",
+  "source_url": "https://earthquake.usgs.gov/fdsnws/event/1/query?eventid=nc72141176&format=geojson",
+  "retrieved": "2026-12-10",
+  "catalog_event_id": "nc72141176"
+ },
+ "strong-ncedc-73291880": {
+  "place": "1km SSE of Pleasant Hill, CA",
+  "source_url": "https://earthquake.usgs.gov/fdsnws/event/1/query?eventid=nc73291880&format=geojson",
+  "retrieved": "2026-12-10",
+  "catalog_event_id": "nc73291880"
+ },
+ "strong-ncedc-73559265": {
+  "place": "19km NW of Truckee, CA",
+  "source_url": "https://earthquake.usgs.gov/fdsnws/event/1/query?eventid=nc73559265&format=geojson",
+  "retrieved": "2026-12-10",
+  "catalog_event_id": "nc73559265"
+ },
+ "strong-ncedc-73938736": {
+  "place": "15 km SW of Westley, CA",
+  "source_url": "https://earthquake.usgs.gov/fdsnws/event/1/query?eventid=nc73938736&format=geojson",
+  "retrieved": "2026-12-10",
+  "catalog_event_id": "nc73938736"
+ },
+ "strong-ncedc-75017972": {
+  "place": "7 km NW of The Geysers, CA",
+  "source_url": "https://earthquake.usgs.gov/fdsnws/event/1/query?eventid=nc75017972&format=geojson",
+  "retrieved": "2026-12-10",
+  "catalog_event_id": "nc75017972"
+ },
+ "strong-scedc-10159042": {
+  "place": "8km ESE of Ocotillo, CA",
+  "source_url": "https://earthquake.usgs.gov/fdsnws/event/1/query?eventid=ci10159042&format=geojson",
+  "retrieved": "2026-12-10",
+  "catalog_event_id": "ci10159042"
+ },
+ "strong-scedc-10736069": {
+  "place": "20km NNW of Borrego Springs, CA",
+  "source_url": "https://earthquake.usgs.gov/fdsnws/event/1/query?eventid=ci10736069&format=geojson",
+  "retrieved": "2026-12-10",
+  "catalog_event_id": "ci10736069"
+ },
+ "strong-scedc-14745580": {
+  "place": "8km ESE of Ocotillo, CA",
+  "source_url": "https://earthquake.usgs.gov/fdsnws/event/1/query?eventid=ci14745580&format=geojson",
+  "retrieved": "2026-12-10",
+  "catalog_event_id": "ci14745580"
+ },
+ "strong-scedc-15200401": {
+  "place": "4km NNW of Brawley, CA",
+  "source_url": "https://earthquake.usgs.gov/fdsnws/event/1/query?eventid=ci15200401&format=geojson",
+  "retrieved": "2026-12-10",
+  "catalog_event_id": "ci15200401"
+ },
+ "strong-scedc-37088500": {
+  "place": "5 km NNW of Brawley, CA",
+  "source_url": "https://earthquake.usgs.gov/fdsnws/event/1/query?eventid=ci37088500&format=geojson",
+  "retrieved": "2026-12-10",
+  "catalog_event_id": "ci37088500"
+ },
+ "strong-scedc-39462536": {
+  "place": "17km S of Searles Valley, CA",
+  "source_url": "https://earthquake.usgs.gov/fdsnws/event/1/query?eventid=ci39462536&format=geojson",
+  "retrieved": "2026-12-10",
+  "catalog_event_id": "ci39462536"
+ },
+ "strong-scedc-39493944": {
+  "place": "18km SSE of Lone Pine, CA",
+  "source_url": "https://earthquake.usgs.gov/fdsnws/event/1/query?eventid=ci39493944&format=geojson",
+  "retrieved": "2026-12-10",
+  "catalog_event_id": "ci39493944"
+ },
+ "tele-us10001rvu": {
+  "place": "53 km SE of Kokopo, Papua New Guinea",
+  "source_url": "https://earthquake.usgs.gov/fdsnws/event/1/query?eventid=us10001rvu&format=geojson",
+  "retrieved": "2026-12-10",
+  "catalog_event_id": "us10001rvu"
+ },
+ "tele-us100040ww": {
+  "place": "155 km WNW of Iñapari, Peru",
+  "source_url": "https://earthquake.usgs.gov/fdsnws/event/1/query?eventid=us100040ww&format=geojson",
+  "retrieved": "2026-12-10",
+  "catalog_event_id": "us100040ww"
+ },
+ "tele-us20002bnf": {
+  "place": "131 km SSW of Kokopo, Papua New Guinea",
+  "source_url": "https://earthquake.usgs.gov/fdsnws/event/1/query?eventid=us20002bnf&format=geojson",
+  "retrieved": "2026-12-10",
+  "catalog_event_id": "us20002bnf"
+ },
+ "tele-us20002ki3": {
+  "place": "Bonin Islands, Japan region",
+  "source_url": "https://earthquake.usgs.gov/fdsnws/event/1/query?eventid=us20002ki3&format=geojson",
+  "retrieved": "2026-12-10",
+  "catalog_event_id": "us20002ki3"
+ },
+ "tele-us20003k7a": {
+  "place": "2015 Illapel Earthquake, Chile",
+  "source_url": "https://earthquake.usgs.gov/fdsnws/event/1/query?eventid=us20003k7a&format=geojson",
+  "retrieved": "2026-12-10",
+  "catalog_event_id": "us20003k7a"
+ },
+ "tele-usb000pr89": {
+  "place": "70 km SW of Panguna, Papua New Guinea",
+  "source_url": "https://earthquake.usgs.gov/fdsnws/event/1/query?eventid=usb000pr89&format=geojson",
+  "retrieved": "2026-12-10",
+  "catalog_event_id": "usb000pr89"
+ },
+ "tele-usc000nzvd": {
+  "place": "2014 Iquique, Chile Earthquake",
+  "source_url": "https://earthquake.usgs.gov/fdsnws/event/1/query?eventid=usc000nzvd&format=geojson",
+  "retrieved": "2026-12-10",
+  "catalog_event_id": "usc000nzvd"
+ },
+ "tele-usc000p27i": {
+  "place": "53 km SW of Iquique, Chile",
+  "source_url": "https://earthquake.usgs.gov/fdsnws/event/1/query?eventid=usc000p27i&format=geojson",
+  "retrieved": "2026-12-10",
+  "catalog_event_id": "usc000p27i"
+ },
+ "tele-usc000phx5": {
+  "place": "93 km SSE of Kirakira, Solomon Islands",
+  "source_url": "https://earthquake.usgs.gov/fdsnws/event/1/query?eventid=usc000phx5&format=geojson",
+  "retrieved": "2026-12-10",
+  "catalog_event_id": "usc000phx5"
+ },
+ "tele-usc000rki5": {
+  "place": "Rat Islands, Aleutian Islands, Alaska",
+  "source_url": "https://earthquake.usgs.gov/fdsnws/event/1/query?eventid=usc000rki5&format=geojson",
+  "retrieved": "2026-12-10",
+  "catalog_event_id": "usc000rki5"
+ }
+}

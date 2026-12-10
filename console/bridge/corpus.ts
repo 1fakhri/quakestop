@@ -115,6 +115,13 @@ export interface CorpusEntry {
   site_mmi?: number;
   /** "epicentral": the protected site is placed at the epicentre (distance ~0 by construction) */
   site_mode?: "fixed" | "epicentral";
+  /** the site station (first-listed, where the label's shaking is measured): epicentral distance, km */
+  site_station?: string;
+  site_station_km?: number;
+  /** epicentre place name from the issuing catalogue (`out/places.json`, P1); absent: the title falls back */
+  place?: string;
+  place_source_url?: string;
+  place_retrieved?: string;
 }
 
 const num = (x: unknown): number | undefined => (typeof x === "number" && Number.isFinite(x) ? x : undefined);
@@ -147,11 +154,48 @@ function manifestEvents(corpusDir: string): any[] {
   return [...out.values()];
 }
 
-function entryOf(e: any): CorpusEntry {
+export interface PlaceEntry {
+  place: string;
+  source_url: string;
+  retrieved?: string;
+}
+
+const PLACE_RE = /^[^\u0000-\u001f\u007f]{1,96}$/;
+
+/**
+ * `out/places.json` ({event_id: {place, source_url, retrieved}}, written by corpus/quakestop_corpus/places.py).
+ * Entries that are not a printable place of at most 96 characters with an https source are dropped, so a title
+ * falls back to the magnitude and site rather than show something unchecked. A missing or broken file: no places.
+ */
+export function loadPlaces(corpusDir: string): Map<string, PlaceEntry> {
+  const out = new Map<string, PlaceEntry>();
+  const p = join(corpusDir, "out", "places.json");
+  if (!existsSync(p)) return out;
+  let doc: unknown;
+  try {
+    doc = JSON.parse(readFileSync(p, "utf8"));
+  } catch {
+    return out;
+  }
+  if (!doc || typeof doc !== "object" || Array.isArray(doc)) return out;
+  for (const [id, v] of Object.entries(doc as Record<string, any>)) {
+    if (!CORPUS_ID_RE.test(id) || !v || typeof v !== "object") continue;
+    const place = typeof v.place === "string" ? v.place.trim() : "";
+    const url = typeof v.source_url === "string" && v.source_url.length <= 1024 && /^https:\/\//.test(v.source_url) ? v.source_url : undefined;
+    if (!PLACE_RE.test(place) || !url) continue;
+    out.set(id, { place, source_url: url, retrieved: typeof v.retrieved === "string" && v.retrieved.length <= 32 ? v.retrieved : undefined });
+  }
+  return out;
+}
+
+function entryOf(e: any, places?: Map<string, PlaceEntry>): CorpusEntry {
   const stations: string[] = Array.isArray(e.stations) ? e.stations.map((s: any) => `${s?.net}.${s?.sta}`).filter((s: string) => STATION_RE.test(s)) : [];
   const nets = [...new Set(stations.map((s) => s.split(".")[0]))].sort().join(",");
   const lat = num(e.lat), lon = num(e.lon), slat = num(e.site?.lat), slon = num(e.site?.lon);
   const n = num(e.n_samples);
+  const st0 = Array.isArray(e.stations) ? e.stations[0] : undefined;
+  const st0Id = st0 ? `${st0?.net}.${st0?.sta}` : "";
+  const place = places?.get(e.event_id);
   return {
     id: e.event_id,
     mag: num(e.mag),
@@ -166,6 +210,9 @@ function entryOf(e: any): CorpusEntry {
     duration_s: n !== undefined && n > 0 ? n / 100 : undefined,
     site_mmi: num(e.site_mmi),
     site_mode: e.site_mode === "fixed" || e.site_mode === "epicentral" ? e.site_mode : undefined,
+    site_station: STATION_RE.test(st0Id) ? st0Id : undefined,
+    site_station_km: STATION_RE.test(st0Id) ? num(st0?.dist_km) : undefined,
+    ...(place ? { place: place.place, place_source_url: place.source_url, place_retrieved: place.retrieved } : {}),
   };
 }
 
@@ -174,6 +221,8 @@ export interface StationCitation {
   net: string;
   sta: string;
   dist_km?: number;
+  /** station -> protected site, km (manifest `site_dist_km`) */
+  site_dist_km?: number;
   source_url?: string;
   licence?: string;
   retrieved?: string;
@@ -191,15 +240,16 @@ export function corpusDetail(corpusDir: string, corpusId: string): (CorpusEntry 
     if (!STATION_RE.test(station) || citations.some((c) => c.station === station)) continue;
     const url = str(s.source_url, 1024);
     citations.push({
-      station, net: s.net, sta: s.sta, dist_km: num(s.dist_km),
+      station, net: s.net, sta: s.sta, dist_km: num(s.dist_km), site_dist_km: num(s.site_dist_km),
       source_url: url && /^https:\/\//.test(url) ? url : undefined,
       licence: str(s.licence), retrieved: str(s.retrieved, 32),
     });
   }
-  return { ...entryOf(e), citations };
+  return { ...entryOf(e, loadPlaces(corpusDir)), citations };
 }
 
 /** Replayable events from `out/manifest.json` and `out/hero/manifest.json` (hero first, deduped by id). */
 export function listCorpus(corpusDir: string): CorpusEntry[] {
-  return manifestEvents(corpusDir).map(entryOf);
+  const places = loadPlaces(corpusDir);
+  return manifestEvents(corpusDir).map((e) => entryOf(e, places));
 }

@@ -32,7 +32,10 @@ export function EventName({ ev, corpus }: { ev: StoredEvent; corpus: CorpusEvent
   return (
     <span className="block min-w-0">
       <span className="block truncate text-body font-medium text-ink">{t?.title ?? ev.corpus_id ?? (ev.source === "live" ? "Live event" : "Recorded event")}</span>
-      <span className="block truncate font-mono text-[12px] leading-4 text-ink-3">{ev.corpus_id && t ? ev.corpus_id : ev.id}</span>
+      <span className="block truncate text-[12px] leading-4 text-ink-3">
+        {t?.place && t.site && <>site: {t.site} · </>}
+        <span className="font-mono">{ev.corpus_id && t ? ev.corpus_id : ev.id}</span>
+      </span>
     </span>
   );
 }
