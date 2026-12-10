@@ -297,7 +297,9 @@ static void shipped_procs_conf(const char *path)
     /* the brief's priorities */
     CHECK(c.p[rm].prio == 50 && c.p[det].prio == 60 && c.p[fc].prio == 20 && c.p[st].prio == 30 && c.p[rp].prio == 50);
     CHECK(c.p[hog].prio == 15 && strstr(c.p[hog].args, "-t 4 -p 15 -s 20") != NULL);
-    CHECK(c.p[fc].optional == 1);
+    /* the forecaster (Task 8b) is installed: not optional; drops to the service uid the detector accepts */
+    CHECK(c.p[fc].optional == 0 && strstr(c.p[fc].args, "-p 20") && strstr(c.p[fc].args, "-u 1002") &&
+          strstr(c.p[fc].args, "-d 0") && strstr(c.p[det].args, "-u 1002"));
     int n_as = 0;
     for (int i = 0; i < c.n; i++) if (c.p[i].role == QS_ROLE_ASSET) { n_as++; CHECK(c.p[i].prio == 55); }
     CHECK(n_as == 5);

@@ -22,6 +22,9 @@
  *       trigger), st_mode=, st_fallback=, st_ai=), QS_ST_TRIGGER (st_trig=), QS_ST_DETNOTE
  *       (esc_acc=, esc_rej_r<reason>=, fb_on=, settings_ok=, settings_rej=, pulse_dropped=,
  *       drop_euid=, drop_err= (of the last drop), spike_veto=, glitch_veto=, st_lost=, st_opened=).
+ *       Also (forecaster, Task 8b): QS_ST_FORECAST (fc= count; of the first, or of its update that
+ *       escalated: fc_kind= 0 none / 1 gbm / 2 fallback, fc_reason=, fc_level=, fc_esc=, fc_ver=,
+ *       fc_est=, fc_lat_ms= (sent - trigger sample), fc_win_ms= (window end - trigger sample)).
  *       Also (assets, Task 5): QS_ST_ASSET per asset. SIGUSR1 prints a block "mark n=K", one
  *       "asset id=<id> ..." line per asset seen since the previous mark, "end n=K", and starts a new
  *       block; the last block is printed at exit. Per asset: n= (statuses), state= kind= level=
@@ -439,6 +442,10 @@ static int cmd_listen(int argc, char **argv)
     uint32_t ticks = 0, rstart = 0, rend = 0, rabort = 0, health = 0, other = 0, held = 0;
     uint32_t hb = 0, decp = 0, trigp = 0, st_dec = 0, st_trig = 0, esc_acc = 0, fb_on = 0, set_ok = 0, set_rej = 0;
     uint32_t p_drop = 0, s_veto = 0, g_veto = 0, st_lost = 0, st_open = 0;
+    uint32_t fc = 0;                      /* QS_ST_FORECAST: count, then the first one's fields */
+    int fc_kind = -1, fc_reason = -1, fc_level = -1, fc_esc = -1, fc_ver = -1;
+    long long fc_lat_ms = -1, fc_win_ms = -1;
+    double fc_est = -1;
     int drop_euid = -1, drop_err = -1;
     uint32_t esc_rej[8] = { 0 };
     int dec_max = -1, dec_last = -1, st_max = -1, st_mode = -1, st_fb = -1, st_ai = -1;
@@ -446,7 +453,7 @@ static int cmd_listen(int argc, char **argv)
     uint64_t hb_last = 0, hb_gap = 0;
     uint64_t end = qs_now_ns() + (uint64_t)(secs * 1e9);
     union { struct _pulse pulse; uint16_t type; qs_status_t st; qs_replay_status_t rs;
-            qs_decision_status_t ds; qs_det_note_t dn; char buf[512]; } m;
+            qs_decision_status_t ds; qs_det_note_t dn; qs_forecast_status_t fs; char buf[512]; } m;
     struct sigaction usr;
     memset(&usr, 0, sizeof usr);
     usr.sa_handler = on_usr1;             /* no SA_RESTART: MsgReceive returns EINTR */
@@ -501,6 +508,16 @@ static int cmd_listen(int argc, char **argv)
             else if (m.dn.kind == QS_DN_SPIKE_VETO) s_veto++;
             else if (m.dn.kind == QS_DN_STATION) { if (m.dn.a) st_open++; else st_lost++; }
         }
+        else if (m.type == QS_ST_FORECAST) {
+            if (!fc++ || (fc_esc == 0 && m.fs.escalated)) {   /* the first, or its escalation update */
+                fc_kind = m.fs.kind; fc_reason = m.fs.reason; fc_level = m.fs.level; fc_esc = m.fs.escalated;
+                fc_ver = m.fs.model_version; fc_est = (double)m.fs.est_mmi;
+                if (m.fs.t_trigger_ns) {
+                    fc_lat_ms = (long long)((int64_t)(m.fs.t_ns - m.fs.t_trigger_ns) / 1000000);
+                    fc_win_ms = (long long)((int64_t)(m.fs.t_data_ns - m.fs.t_trigger_ns) / 1000000);
+                }
+            }
+        }
         else if (m.type > _IO_MAX) other++;
         else { MsgError(rcvid, ENOSYS); continue; }
         if (hang) held++;                 /* never reply: the sender stays blocked */
@@ -510,10 +527,12 @@ static int cmd_listen(int argc, char **argv)
            " hb=%u hb_max_gap_ms=%.1f dec_pulses=%u dec_max=%d dec_last=%d trig_pulses=%u"
            " st_dec=%u st_max_level=%d st_lat_ms=%lld st_mode=%d st_fallback=%d st_ai=%d st_trig=%u"
            " esc_acc=%u esc_rej_r1=%u esc_rej_r2=%u esc_rej_r3=%u esc_rej_r4=%u esc_rej_r5=%u fb_on=%u"
-           " settings_ok=%u settings_rej=%u pulse_dropped=%u drop_euid=%d drop_err=%d spike_veto=%u glitch_veto=%u st_lost=%u st_opened=%u\n",
+           " settings_ok=%u settings_rej=%u pulse_dropped=%u drop_euid=%d drop_err=%d spike_veto=%u glitch_veto=%u st_lost=%u st_opened=%u"
+           " fc=%u fc_kind=%d fc_reason=%d fc_level=%d fc_esc=%d fc_ver=%d fc_est=%.2f fc_lat_ms=%lld fc_win_ms=%lld\n",
            ticks, rstart, rend, rabort, health, other, held, hb, (double)hb_gap / 1e6, decp, dec_max, dec_last,
            trigp, st_dec, st_max, st_lat_ms, st_mode, st_fb, st_ai, st_trig, esc_acc, esc_rej[1], esc_rej[2],
-           esc_rej[3], esc_rej[4], esc_rej[5], fb_on, set_ok, set_rej, p_drop, drop_euid, drop_err, s_veto, g_veto, st_lost, st_open);
+           esc_rej[3], esc_rej[4], esc_rej[5], fb_on, set_ok, set_rej, p_drop, drop_euid, drop_err, s_veto, g_veto, st_lost, st_open,
+           fc, fc_kind, fc_reason, fc_level, fc_esc, fc_ver, fc_est, fc_lat_ms, fc_win_ms);
     if (assets_seen) pa_print_block();
     return 0;
 }
