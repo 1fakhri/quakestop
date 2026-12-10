@@ -119,6 +119,14 @@ static int g_sup_coid = -1;               /* qs/supervisor: QS_PC_ALIVE every 50
                                            * at 25 that a 63 spinner could starve) */
 #define ALIVE_NS 500000000ull
 #define SUP_RETRY_NS 2000000000ull         /* name_open of qs/supervisor at most this often (N4-2) */
+/* S2 L6: name_open can block for as long as the supervisor (or the name resolver) hangs, so the 65 loop never
+ * calls it: this helper does, at SUP_OPEN_PRIO (64, above a non-root 63 spinner, below the loop), and the loop
+ * only sets a request flag and picks the result up (a few atomic operations, far under 50 ms). */
+#define SUP_OPEN_PRIO 64
+#define SUP_RES_NONE (-2)
+static atomic_int g_sup_req;               /* 1: the loop wants a name_open */
+static atomic_int g_sup_res = SUP_RES_NONE;/* the helper's answer: a coid (>= 0), or -1 (error in g_sup_err) */
+static atomic_int g_sup_err;
 static int g_prio = QS_PRIO_ASSET;     /* 65: the privileged band (docs/priorities.md) */
 static qs_uids_t g_uids;                  /* sender uids: -u service (RESET), -d detector (DECISION/HB) */
 static long g_run_uid = QS_UID_ASSET_FIRST, g_run_gid = -1;   /* -U / -G: the uid/gid it drops to */
@@ -147,6 +155,23 @@ static void log_text(const char *fmt, ...)
     vsnprintf(g_logq[h & (LOGQ - 1)], LOG_LINE, fmt, ap);
     va_end(ap);
     atomic_store_explicit(&g_lhead, h + 1, memory_order_release);
+}
+
+static void *sup_open_thread(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        if (atomic_load_explicit(&g_sup_req, memory_order_acquire) && atomic_load(&g_sup_res) == SUP_RES_NONE) {
+            int c = name_open(QS_CH_SUPERVISOR, 0);
+            if (c == -1) atomic_store(&g_sup_err, errno);
+            atomic_store(&g_sup_req, 0);
+            atomic_store_explicit(&g_sup_res, c, memory_order_release);
+            continue;
+        }
+        struct timespec ts = { 0, 5000000L };
+        nanosleep(&ts, NULL);
+    }
+    return NULL;
 }
 
 static void *log_thread(void *arg)
@@ -527,6 +552,7 @@ int main(int argc, char **argv)
     pthread_sigmask(SIG_BLOCK, &blk, NULL);
     log_init(id);
     if (start_thread(log_thread, NULL, LOG_PRIO) != 0) { perror("asset_ctl: log thread"); return 1; }
+    if (start_thread(sup_open_thread, NULL, SUP_OPEN_PRIO) != 0) { perror("asset_ctl: supervisor-open thread"); return 1; }
     pthread_sigmask(SIG_UNBLOCK, &blk, NULL);
 
     char name[64];
@@ -588,10 +614,9 @@ int main(int argc, char **argv)
              resumed ? "" : resume_why, resumed ? "" : ")", qs_asset_state_str(&g_a));
     report(wall);
     uint64_t next_status = mono + STATUS_NS, next_stats = mono + STATS_NS, next_alive = mono;
-    g_sup_coid = name_open(QS_CH_SUPERVISOR, 0);   /* the main thread, at -p (65) */
+    atomic_store(&g_sup_req, 1);                   /* S2 L6: opened by the helper thread, never by this loop */
     uint64_t sup_retry = mono + SUP_RETRY_NS;
     int sup_logged = 0;
-    if (g_sup_coid == -1) { log_text("asset: no qs/supervisor (%s): QS_PC_ALIVE retried every 2 s", strerror(errno)); sup_logged = 1; }
     int recv_fail = 0;
 
     union { struct _pulse pulse; uint16_t type; char buf[256]; } msg;
@@ -631,6 +656,19 @@ int main(int argc, char **argv)
             next_status = mono + STATUS_NS;
             send_status(wall);
         }
+        {   /* the helper's answer (S2 L6) */
+            int res = atomic_load_explicit(&g_sup_res, memory_order_acquire);
+            if (res != SUP_RES_NONE) {
+                atomic_store(&g_sup_res, SUP_RES_NONE);
+                if (res >= 0) {
+                    g_sup_coid = res;
+                    if (sup_logged) { log_text("asset: qs/supervisor reopened: QS_PC_ALIVE resumed"); sup_logged = 0; }
+                } else {
+                    sup_retry = mono + SUP_RETRY_NS;
+                    if (!sup_logged) { log_text("asset: no qs/supervisor (%s): QS_PC_ALIVE retried every 2 s", strerror(atomic_load(&g_sup_err))); sup_logged = 1; }
+                }
+            }
+        }
         if (mono >= next_alive) {              /* the supervisor's stall watch: straight to it, not via statusd */
             next_alive = mono + ALIVE_NS;
             unsigned bits = (unsigned)(g_a.level & QS_ALIVE_LEVEL_MASK) | (g_a.hb_level >= 1 ? QS_ALIVE_EVENT : 0) |
@@ -638,11 +676,8 @@ int main(int argc, char **argv)
             /* run 4, N4-2: EAGAIN (no pulse memory) keeps the connection for the next period; a dead or
              * replaced supervisor (EBADF / ESRCH ...) closes it, and name_open is retried every 2 s, from
              * this thread. Logged once per outage. */
-            if (g_sup_coid < 0 && mono >= sup_retry) {
-                sup_retry = mono + SUP_RETRY_NS;
-                g_sup_coid = name_open(QS_CH_SUPERVISOR, 0);
-                if (g_sup_coid >= 0 && sup_logged) { log_text("asset: qs/supervisor reopened: QS_PC_ALIVE resumed"); sup_logged = 0; }
-            }
+            if (g_sup_coid < 0 && mono >= sup_retry && !atomic_load(&g_sup_req) && atomic_load(&g_sup_res) == SUP_RES_NONE)
+                atomic_store_explicit(&g_sup_req, 1, memory_order_release);
             if (g_sup_coid >= 0 && MsgSendPulse(g_sup_coid, QS_PRIO_SUPERVISOR, QS_PC_ALIVE, (int)bits) == -1 && errno != EAGAIN) {
                 if (!sup_logged) { log_text("asset: QS_PC_ALIVE: %s: qs/supervisor closed, reopened every 2 s", strerror(errno)); sup_logged = 1; }
                 name_close(g_sup_coid);

@@ -32,7 +32,7 @@ typedef struct {
     uint32_t pkts_dropped;    /* packets dropped by QS_INJ_GAP */
     uint32_t pkts_rejected;   /* packets rejected: n == 0, n > QS_PKT_MAX or a non-finite sample */
     uint32_t reader_lost;     /* packets overwritten before a slow reader read them (all readers) */
-    uint32_t readers;         /* open reader descriptors */
+    uint32_t readers;         /* open descriptors, read or no-access (a no-access open counts since N4-1) */
 } qs_health_info_t;
 
 #ifdef __QNX__

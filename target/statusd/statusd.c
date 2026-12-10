@@ -1081,7 +1081,7 @@ int main(int argc, char **argv)
     g_uids.writer = g_writer_uid;      /* -r -1: no writer uid (REPLAY from root only) */
 
     /* ---- the token: refuse to start without a real one (never printed) */
-    static char text[16384];
+    static char text[QS_CONF_FILE_MAX + 1];
     const char *why = NULL;
     if (read_file(envp, text, sizeof text) < 0) { fprintf(stderr, "statusd: %s: %s: QS_TOKEN required\n", envp, strerror(errno)); return 1; }
     if (qs_token_from_env(text, g_token, sizeof g_token, &why) != 0 || qs_token_ok(g_token, &why) != 0) {
@@ -1094,7 +1094,8 @@ int main(int argc, char **argv)
     /* ---- line.conf, settings.conf */
     static qs_line_t line;
     char err[160];
-    if (read_file(linep, text, sizeof text) < 0) { fprintf(stderr, "statusd: %s: %s\n", linep, strerror(errno)); return 1; }
+    /* S2 KL-1: the same checks as procs.conf (root-owned, not g/o-writable, no symlink, size cap) */
+    if (qs_trusted_read(linep, text, sizeof text, &why) < 0) { fprintf(stderr, "statusd: %s: %s\n", linep, why ? why : "unreadable"); return 1; }
     if (qs_line_parse(text, &line, err, sizeof err) != 0) { fprintf(stderr, "statusd: %s: %s\n", linep, err); return 1; }
     {   /* asset uid -> asset id from procs.conf (the supervisor's parser), consistent with line.conf, or no start */
         static char ptext[QS_CONF_FILE_MAX + 1];
