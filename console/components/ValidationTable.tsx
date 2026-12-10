@@ -34,8 +34,13 @@ export function OutcomePill({ row }: { row: Row }) {
 }
 
 const fmtKm = (km: number | undefined) => (km === undefined ? "–" : km < 100 ? `${km.toFixed(1)} km` : `${Math.round(km).toLocaleString("en-US")} km`);
-/** epicentral sites are placed at the epicentre by construction: a 0.0 km distance would read as a measurement */
-const fmtDist = (meta: Row["meta"]) => (meta?.site_mode === "epicentral" ? "< 5 km" : fmtKm(meta?.dist_km));
+/**
+ * The one distance on this screen: epicentre -> the site's station (corpus `site_station_km`), where the warning time is
+ * measured. It is the same field the warning-by-distance chart, its tooltip and its headline use (UI gate 2, N11), so a
+ * row and its dot can never disagree. Epicentre -> site (`dist_km`) is not shown: for a fixed site it differs by the
+ * site-to-station offset, and for an epicentral site it is 0 by construction.
+ */
+const fmtDist = (meta: Row["meta"]) => fmtKm(meta?.site_station_km);
 /** the column header names the scale ("M"), so the cell is the number only */
 const fmtMag = (m: number | undefined) => (m === undefined ? "–" : m.toFixed(1));
 const fmtWarn = (r: Row) => (r.result && r.result.got === "stop" && typeof r.result.warning_s === "number" ? `${r.result.warning_s.toFixed(1)} s` : "–");
@@ -81,7 +86,7 @@ export function ValidationTable({ rows, stale = false }: { rows: Row[]; stale?: 
           <caption className="sr-only">Validation results per event{cls !== "all" ? `, ${CLASS_LABEL[cls]} only` : ""}</caption>
           <thead>
             <tr className="text-left">
-              {["Event", "Class", "Network", "Magnitude (M)", "Epicentre → site (km)", "Expected", "Got", "Warning", "Decision → command"].map((h, i) => (
+              {["Event", "Class", "Network", "Magnitude (M)", "Epicentre → site station (km)", "Expected", "Got", "Warning", "Decision → command"].map((h, i) => (
                 <th key={h} scope="col" className={`label-micro h-7 border-b border-hairline px-2 font-medium ${i >= 3 && i <= 4 ? "text-right" : ""} ${i >= 7 ? "text-right" : ""} ${i === 0 ? "pl-0" : ""}`}>
                   {h}
                 </th>
@@ -137,7 +142,7 @@ export function ValidationTable({ rows, stale = false }: { rows: Row[]; stale?: 
                 <p className="text-body text-ink">{titleOf(r.meta)?.title ?? r.id}</p>
                 {titleOf(r.meta) && <p className="truncate font-mono text-micro text-ink-3">{r.id}</p>}
                 <p className="mt-0.5 text-body text-ink-2">
-                  {[r.class ? CLASS_LABEL[r.class] : undefined, r.meta?.dist_km !== undefined || r.meta?.site_mode === "epicentral" ? `${fmtDist(r.meta)} from the epicentre to the site` : undefined, `expected ${r.expected === "stop" ? "stop" : "no stop"}`]
+                  {[r.class ? CLASS_LABEL[r.class] : undefined, r.meta?.site_station_km !== undefined ? `${fmtDist(r.meta)} from the epicentre to the site station` : undefined, `expected ${r.expected === "stop" ? "stop" : "no stop"}`]
                     .filter(Boolean)
                     .join(" · ")}
                 </p>

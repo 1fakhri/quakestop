@@ -231,22 +231,22 @@ setInterval(() => {
 }, 100);
 
 // ---------------------------------------------------------------- process table
-// Names and priorities as in the shipped target/conf/procs.conf (and docs/priorities.md for the supervisor);
+// Names and priorities as in the shipped target/conf/procs.conf and docs/priorities.md (detector 70, station_rm 68, replayer 67, assets 65, supervisor 64, statusd 30, forecaster 20, qs_hog 15);
 // PIDs are made up. Like the supervisor, replayer and qs_hog are reported only once they have been spawned.
 type Proc = { name: string; pid: number; prio: number; policy: "FIFO" | "RR" | "OTHER"; state: string; restarts: number; last_restart?: string; backoff_ms?: number; storm?: true; optional?: true; missing?: true };
 const PROCESSES: Proc[] = [
-  { name: "supervisor", prio: 40 },
+  { name: "supervisor", prio: 64 },
   { name: "statusd", prio: 30 },
-  { name: "asset-T1", prio: 55 },
-  { name: "asset-T2", prio: 55 },
-  { name: "asset-E-CEN", prio: 55 },
-  { name: "asset-X-CEN", prio: 55 },
-  { name: "asset-D-CEN", prio: 55 },
+  { name: "asset-T1", prio: 65 },
+  { name: "asset-T2", prio: 65 },
+  { name: "asset-E-CEN", prio: 65 },
+  { name: "asset-X-CEN", prio: 65 },
+  { name: "asset-D-CEN", prio: 65 },
   { name: "forecaster", prio: 20 },
-  { name: "station_rm", prio: 50 },
-  { name: "detector", prio: 60 },
+  { name: "station_rm", prio: 68 },
+  { name: "detector", prio: 70 },
 ].map((p, i) => ({ ...p, policy: "FIFO" as const, pid: 4100 + i * 7, state: "running", restarts: 0 }));
-const RUN_ONCE: Record<string, number> = { replayer: 50, qs_hog: 15 };
+const RUN_ONCE: Record<string, number> = { replayer: 67, qs_hog: 15 };
 // QS_FAKE_PROC_DEMO=1: seeded process states for layout review only (a restart storm in backoff, a restart pending,
 // a dead process, an asset controller stalled (alive but silent over 1 s), an optional binary that is not installed).
 // Never what QNX reported.

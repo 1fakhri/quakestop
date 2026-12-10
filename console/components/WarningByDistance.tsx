@@ -217,8 +217,8 @@ function Chart({ points, corpus, titleId }: { points: WarnPoint[]; corpus: Corpu
           <p className="font-medium text-ink">{name(h, corpus)}</p>
           <p className="truncate font-mono text-[12px] leading-4 text-ink-3">{h.event_id}</p>
           <p className="mt-1 text-ink-2">
-            <span className="font-mono text-ink">{fmtWarn(h.warning_s, 2)}</span> warning · <span className="whitespace-nowrap font-mono text-ink">{h.dist_km.toFixed(1)} km</span> from the epicentre
-            {h.station && <> to <span className="font-mono">{h.station}</span></>}
+            <span className="font-mono text-ink">{fmtWarn(h.warning_s, 2)}</span> warning · <span className="whitespace-nowrap font-mono text-ink">{h.dist_km.toFixed(1)} km</span> from the epicentre to the site station
+            {h.station && <> <span className="font-mono">{h.station}</span></>}
           </p>
           <p className="text-ink-2">{h.site_mode === "epicentral" ? "site at the epicentre" : "fixed site"}</p>
         </div>

@@ -9,6 +9,7 @@ import { EventTimeline } from "../EventTimeline";
 import { EventReviewScreen } from "../screens/EventReviewScreen";
 import { ConsoleStore, initialState, type ConsoleState } from "@/lib/ws";
 import { rowsOf } from "@/lib/validation";
+import { warningHeadline, warningPoints } from "@/lib/warning";
 import type { Hello, SettingsInfo, StoredEvent, ValidationRunView } from "@/lib/types";
 
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn() }), usePathname: () => "/" }));
@@ -180,22 +181,46 @@ const doneRun: ValidationRunView = {
   results: [R("ls-1", "stop", "stop"), R("ln-1", "no_stop", "no_stop"), R("tel-1", "no_stop", "no_stop"), R("ls-2", "stop", "no_stop")],
 };
 const CORPUS = [
-  { id: "ls-1", class: "local_stop", mag: 7.1, networks: "CI", dist_km: 17.8, stations: [], duration_s: 150, site: "Ridgecrest" },
+  { id: "ls-1", class: "local_stop", mag: 7.1, networks: "CI", dist_km: 17.8, site_station_km: 17.7, stations: [], duration_s: 150, site: "Ridgecrest" },
   { id: "ls-2", class: "local_stop", mag: 6.4, networks: "CI", dist_km: 12.0, stations: [], duration_s: 150 },
   { id: "ln-1", class: "local_no_stop", mag: 4.5, networks: "BK,NC", dist_km: 40.2, stations: [], duration_s: 150 },
   { id: "tel-1", class: "teleseism", mag: 8.2, networks: "BK", dist_km: 8334.1, stations: [], duration_s: 150 },
 ];
 
 describe("ValidationTable", () => {
-  it("says '< 5 km' instead of a 0.0 km distance for an epicentral site", () => {
-    const corpus = CORPUS.map((c) => (c.id === "ls-2" ? { ...c, dist_km: 0, site_mode: "epicentral" as const } : c));
+  it("shows the epicentre to site-station distance, never the site distance (0.0 for an epicentral site)", () => {
+    const corpus = CORPUS.map((c) => (c.id === "ls-2" ? { ...c, dist_km: 0, site_station_km: 4.2, site_mode: "epicentral" as const } : c));
     render(<ValidationTable rows={rowsOf(doneRun, undefined, corpus)} />);
     const row = screen.getByTestId("vrow-ls-2");
-    // the header names the endpoints and the unit ("Epicentre → site (km)", N11)
-    expect(screen.getByRole("columnheader", { name: "Epicentre → site (km)" })).toBeInTheDocument();
-    expect(row).toHaveTextContent("< 5");
+    // the header names the endpoints and the unit ("Epicentre → site station (km)", N11)
+    expect(screen.getByRole("columnheader", { name: "Epicentre → site station (km)" })).toBeInTheDocument();
+    expect(row).toHaveTextContent("4.2");
     expect(row).not.toHaveTextContent("0.0");
-    expect(screen.getByTestId("vrow-ls-1")).toHaveTextContent("17.8");
+    expect(screen.getByTestId("vrow-ls-1")).toHaveTextContent("17.7");
+    expect(screen.getByTestId("vrow-ls-1")).not.toHaveTextContent("17.8");
+  });
+
+  it("hero event: the table's distance is the chart's distance, and sits on the headline's side of the split", () => {
+    const HERO = "hero-ridgecrest-38457511";
+    const hero = { id: HERO, class: "local_stop", mag: 7.1, networks: "CI", dist_km: 17.8, site_station_km: 17.7, site_station: "CI.SRT", site_mode: "fixed" as const, stations: [], duration_s: 150 };
+    // five stops beyond the hero's 17.7 km (all warned) and the hero itself as the blind zone's observed edge
+    const others = [18.9, 19.8, 22.1, 22.4, 23.2].map((km, i) => ({ id: `far-${i}`, class: "local_stop", dist_km: km + 0.3, site_station_km: km, site_station: "CI.SRT", site_mode: "fixed" as const, stations: [] }));
+    const near = [4.2, 11.5].map((km, i) => ({ id: `near-${i}`, class: "local_stop", dist_km: km + 0.3, site_station_km: km, site_station: "CI.SRT", site_mode: "fixed" as const, stations: [] }));
+    const corpus = [hero, ...others, ...near];
+    const warn: Record<string, number> = { [HERO]: -1.96, "far-0": 2.27, "far-1": 2.25, "far-2": 13.68, "far-3": 1.77, "far-4": 3.81, "near-0": -0.92, "near-1": -2.27 };
+    const runN = { ...doneRun, results: corpus.map((c) => ({ ...R(c.id, "stop", "stop"), warning_s: warn[c.id] })) };
+    const points = warningPoints(runN, corpus as never);
+    const headline = warningHeadline(points)!;
+    const chartKm = points.find((p) => p.event_id === HERO)!.dist_km;
+    render(<ValidationTable rows={rowsOf(runN, undefined, corpus as never)} />);
+    const cell = within(screen.getByTestId(`vrow-${HERO}`)).getAllByRole("cell")[4];
+    expect(cell).toHaveTextContent(chartKm.toFixed(1));
+    expect(cell).not.toHaveTextContent("17.8");
+    // the headline's edge is this event, so the table's number is the edge and the chart counts it on the "and closer" side
+    expect(headline.edgeKm).toBe(chartKm);
+    expect(headline.text).toBe(`Beyond ${chartKm.toFixed(1)} km, 5 of 5 warned (median +2.3 s)`);
+    expect(headline.inside!.n).toBe(3);
+    expect(points.filter((p) => p.dist_km > headline.edgeKm!).map((p) => p.event_id)).not.toContain(HERO);
   });
 
   it("filters rows by class", () => {

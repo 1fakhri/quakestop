@@ -61,7 +61,7 @@ describe("warning by distance", () => {
     expect(screen.getAllByTestId("warn-dot")).toHaveLength(3);
     const dot = screen.getByRole("link", { name: /M7\.1 Searles Valley, CA · 2019-07-06: 16\.1 km from the epicentre to the site station, warning \+0\.76 s, fixed site/ });
     fireEvent.focus(dot);
-    expect(screen.getByTestId("warn-tooltip")).toHaveTextContent("+0.76 s warning · 16.1 km from the epicentre to CI.SRT");
+    expect(screen.getByTestId("warn-tooltip")).toHaveTextContent("+0.76 s warning · 16.1 km from the epicentre to the site station CI.SRT");
     fireEvent.click(screen.getByRole("button", { name: "Table" }));
     expect(screen.getByRole("button", { name: "Table" })).toHaveAttribute("aria-pressed", "true");
     const rows = within(screen.getByTestId("warn-table")).getAllByRole("row");
