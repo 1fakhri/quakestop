@@ -6,7 +6,7 @@ import { useCallback } from "react";
 import { StopIcon } from "@phosphor-icons/react";
 import { useConsole, useConsoleStore } from "../ConsoleProvider";
 import { assetList, commandedCounts, corpusTitle, faultedAssets, isDevFixture, lineOf, modeOf, phaseOf } from "@/lib/derive";
-import { assetStatus } from "@/lib/status";
+import { assetStatus, SAFE_STATES } from "@/lib/status";
 import { budgetValues } from "@/lib/budget";
 import { fmtClock } from "@/lib/format";
 import { useMedia } from "@/lib/useMedia";
@@ -15,6 +15,8 @@ import { Waveforms } from "../Waveforms";
 import { BudgetBar } from "../BudgetBar";
 import { DecisionBanner } from "../DecisionBanner";
 import { DecisionPanel } from "../DecisionPanel";
+import { DecisionTimeline } from "../DecisionTimeline";
+import { liveTimeline, storedTimeline } from "@/lib/timeline";
 import { CommandSummary } from "../AssetTable";
 import { EmptyTarget } from "../EmptyTarget";
 import { ReplayPicker } from "../ReplayPicker";
@@ -50,7 +52,8 @@ export function LineScreen() {
       <>Last known state · <span className="font-mono">{fmtClock(s.lastDataAt)}</span></>
     ) : replaying ? (
       <>
-        Replaying {title ? <span className="text-ink">{title.title}</span> : <span className="font-mono text-ink">{live!.corpus_id}</span>} · recorded, real timing
+        Replaying {title ? <span className="text-ink">{title.title}</span> : <span className="font-mono text-ink">{live!.corpus_id}</span>}
+        {title?.place && title.site && <> · site: {title.site}</>} · recorded, real timing
         {title && <> · <span className="font-mono">{live!.corpus_id}</span></>}
       </>
     ) : phase === "live" ? (
@@ -109,6 +112,9 @@ export function LineScreen() {
     return e ? corpusTitle(e.corpus_id, s.corpus)?.title ?? e.corpus_id ?? e.id : undefined;
   })();
   const bodyCls = stale ? "stale-hatch" : "";
+  // W1: the live event's timeline; between events, the last closed one's (history)
+  const liveTl = liveTimeline(live, (id) => SAFE_STATES.has(s.assets[id]?.state ?? ""));
+  const histTl = !live ? storedTimeline(lastClosed) : null;
 
   return (
     <div className="flex flex-col gap-4">
@@ -129,6 +135,7 @@ export function LineScreen() {
         aborted={s.replayAborted && phase === "live" ? { corpus_id: s.replayAborted.corpus_id, name: corpusTitle(s.replayAborted.corpus_id, s.corpus)?.short } : undefined}
         eventName={title?.short}
       />
+      <DecisionTimeline timeline={liveTl ?? histTl} history={!liveTl && !!histTl} stale={stale} />
       <div className="grid grid-cols-1 gap-4 md:grid-cols-[2fr_1fr]">
         <div className="contents md:flex md:min-w-0 md:flex-col md:gap-4">
           <Panel

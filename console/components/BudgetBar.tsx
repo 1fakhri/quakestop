@@ -72,11 +72,10 @@ export function insetScale(worstUs: number): number {
   return Math.ceil(worstUs / 10000) * 10000;
 }
 
-const STEP_MS = 180;
-
 export function BudgetBar({ budget, size = "md", animate = false, stale = false, inset = true }: BudgetBarProps) {
-  // fill: 0 = empty, 4 = all segments shown. Keyed on the physics only: the bar fills once at the decision
-  // (provisional), and later command / final updates change values in place without replaying the fill.
+  // fill: 0 = empty, 4 = all segments shown. Keyed on the physics only: the bar fills once, when the decision's
+  // budget arrives (W1: when its data lands, all at once, never on a staged per-segment delay); later command / final
+  // updates change values in place without replaying the fill.
   const key = budget ? `${budget.wave_s}|${budget.link_ms}|${budget.vote_s}` : "";
   const provisional = budget?.final === false;
   const anim = animate && !stale;
@@ -152,7 +151,6 @@ export function BudgetBar({ budget, size = "md", animate = false, stale = false,
               flexBasis: 0,
               minWidth: s.key === "command" ? 3 : 2,
               transform: `scaleX(${filled > i ? 1 : 0})`,
-              transitionDelay: anim ? `${i * STEP_MS}ms` : undefined,
             }}
           />
         ))}
@@ -237,7 +235,8 @@ function ZoomInset({ budget, total, lg = false }: { budget: BudgetValues; total:
                 <div key={t} className="absolute w-px bg-control-border" style={{ left: pct(t), top: 41, height: 7 }} />
               ))}
               {per.map((us, i) => (
-                <div key={i} data-testid="inset-sample" className="absolute h-2 w-2 -translate-x-1/2 rounded-full bg-ink-2" style={{ left: pct(us), top: 40 }} />
+                // each sample fades in when its asset's command lands (W1: the inset settles as the data arrives)
+                <div key={i} data-testid="inset-sample" className="qs-dot-in absolute h-2 w-2 -translate-x-1/2 rounded-full bg-ink-2" style={{ left: pct(us), top: 40 }} />
               ))}
               {median !== undefined && median !== worst && <div className="absolute w-0 -translate-x-1/2 border-l border-dashed border-ink-2" style={{ left: pct(median), top: 32, height: 20 }} />}
               <div className="absolute w-0.5 -translate-x-1/2 bg-ink" style={{ left: pct(worst), top: 16, height: 36 }} />
