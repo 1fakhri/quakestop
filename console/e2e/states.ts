@@ -82,7 +82,7 @@ try {
       await shot(p, `state-error-timing-${w}`);
       await p.goto(`${BASE}/line`);
       await connected(p);
-      await p.getByText("Monitoring", { exact: false }).first().waitFor({ timeout: 20000 });
+      await p.getByTestId("banner-summary").first().waitFor({ timeout: 20000 });
       await p.getByRole("button", { name: /Replay event/ }).click();
       await p.getByText(/Couldn.t load the recordings/).waitFor({ timeout: 10000 });
       await sleep(300);
@@ -104,9 +104,9 @@ try {
       await connected(p);
       await p.getByRole("button", { name: "Select event" }).waitFor({ timeout: 15000 });
       await p.getByRole("button", { name: "Select event" }).click();
-      const opts = p.getByRole("option");
+      const opts = p.getByRole("list", { name: /closed events/i }).getByRole("button");
       await opts.first().waitFor();
-      if (w === "1440" && (await opts.count()) > 1) await opts.nth(1).locator("button").hover();
+      if (w === "1440" && (await opts.count()) > 1) await opts.nth(1).hover();
       await sleep(300);
       await shot(p, `state-selected-event-${w}`);
       await p.keyboard.press("Escape");

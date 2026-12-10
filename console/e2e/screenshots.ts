@@ -75,7 +75,7 @@ try {
   await sleep(1500);
   for (const [, p] of both) await p.goto(`${BASE}/line`);
   for (const [, p] of both) await connected(p);
-  for (const [, p] of both) await p.getByText("Monitoring", { exact: false }).first().waitFor({ timeout: 20000 });
+  for (const [, p] of both) await p.getByTestId("banner-summary").first().waitFor({ timeout: 20000 });
   await sleep(1500);
   for (const [w, p] of both) await shot(p, `line-idle-${w}`, w === "390");
 
@@ -100,7 +100,7 @@ try {
   for (const [, p] of both) await connected(p);
   await sleep(1000);
   stopFake();
-  await desk.getByText(/Target disconnected/).waitFor({ timeout: 20000 });
+  await desk.getByText(/Not monitoring: target lost/).first().waitFor({ timeout: 20000 });
   await sleep(1200);
   for (const [w, p] of both) await shot(p, `line-disconnected-${w}`, w === "390");
 

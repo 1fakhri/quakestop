@@ -80,20 +80,21 @@ try {
     await p.getByLabel(/Short-term window/).fill("5");
     await p.getByLabel(/^Trigger ratio/).fill("1.8");
     await p.getByLabel(/De-trigger ratio/).fill("2");
-    await p.getByRole("button", { name: /Save and validate/ }).click();
+    // invalid values: the button is aria-disabled but still takes the press (it focuses the first error)
+    await p.getByRole("button", { name: /Save and apply/ }).click({ force: true });
     await sleep(400);
     await shot(p, `settings-errors-${w}`, w === "390");
     await p.getByRole("button", { name: /Discard/ }).click();
   }
   await desk.getByLabel(/^Trigger ratio/).fill("5.5");
-  await desk.getByRole("button", { name: /Save and validate/ }).click();
+  await desk.getByRole("button", { name: /Save and apply/ }).click();
   await desk.getByTestId("settings-applied").waitFor({ timeout: 10000 });
   await sleep(300);
   await shot(desk, "settings-applied-1440");
   await pages["390"].reload();
   await connected(pages["390"]);
   await pages["390"].getByLabel(/^Trigger ratio/).fill("5");
-  await pages["390"].getByRole("button", { name: /Save and validate/ }).click();
+  await pages["390"].getByRole("button", { name: /Save and apply/ }).click();
   await pages["390"].getByTestId("settings-applied").waitFor({ timeout: 10000 });
   await pages["390"].getByTestId("settings-applied").scrollIntoViewIfNeeded();
   await sleep(300);
@@ -109,7 +110,7 @@ try {
     await p.getByLabel(/^Trigger ratio/).waitFor();
     await sleep(800);
     await p.getByLabel(/^Trigger ratio/).fill("6");
-    await p.getByRole("button", { name: /Save and validate/ }).click();
+    await p.getByRole("button", { name: /Save and apply/ }).click();
     await p.getByText(/The detector rejected revision/).waitFor({ timeout: 10000 });
     await p.getByText(/The detector rejected revision/).scrollIntoViewIfNeeded();
     await sleep(300);
@@ -135,7 +136,7 @@ try {
   await shot(desk, "events-empty-1440");
   await desk.goto(`${BASE}/line`);
   await connected(desk);
-  await desk.getByText("Monitoring", { exact: false }).first().waitFor({ timeout: 20000 });
+  await desk.getByTestId("banner-summary").first().waitFor({ timeout: 20000 });
   await desk.getByRole("button", { name: /Replay event/ }).click();
   await desk.getByRole("button", { name: /hero-ridgecrest-38457511/ }).click();
   await desk.getByTestId("decision-banner").waitFor({ timeout: 30000 });

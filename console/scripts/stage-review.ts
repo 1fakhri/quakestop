@@ -12,7 +12,8 @@
 // `<nn>-<screen>-<state>-<1440|390>.png` in rail order and writes MANIFEST.md and A11Y.md next to them.
 // Filenames contain `mock` for every state reached by intercepting the page's bridge traffic or by a fake-target knob.
 // Every server it starts (console, bridge, fake target) is stopped before it exits.
-// Usage: tsx scripts/stage-review.ts [--skip-build] [--only base,states,t11,t12,extra] [--keep-raw]
+// Usage: tsx scripts/stage-review.ts [--skip-build] [--only base,states,t11,t12,extra] [--keep-raw] [--out review-1-fixed]
+// --out: a folder name under pitch/screenshots/ (default review-1)
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createConnection } from "node:net";
@@ -22,10 +23,13 @@ import { fileURLToPath } from "node:url";
 import type { AuditResult, SweepFailure } from "../e2e/a11y.ts";
 
 const consoleDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const OUT = resolve(consoleDir, "..", "..", "pitch", "screenshots", "review-1");
+const args = process.argv.slice(2);
+const outArg = args.find((a) => a.startsWith("--out"));
+const outName = outArg ? (outArg.includes("=") ? outArg.split("=")[1] : args[args.indexOf(outArg) + 1]) : "review-1";
+if (!/^[A-Za-z0-9_-]{1,64}$/.test(outName ?? "")) throw new Error(`--out must be a folder name under pitch/screenshots/ (got ${outName})`);
+const OUT = resolve(consoleDir, "..", "..", "pitch", "screenshots", outName);
 const DIST = ".next-review";
 const STATUSD = "127.0.0.1:5545";
-const args = process.argv.slice(2);
 const skipBuild = args.includes("--skip-build");
 const keepRaw = args.includes("--keep-raw");
 const onlyArg = args.find((a) => a.startsWith("--only"));
@@ -328,7 +332,7 @@ function a11yReport(cs: Captured[]): string {
   const L: string[] = [
     "# UI gate 1: accessibility pass",
     "",
-    "Run in every captured state by `console/e2e/a11y.ts`. Nothing has been fixed; the gate decides what to fix.",
+    `Run in every captured state by \`console/e2e/a11y.ts\`. ${outName === "review-1" ? "Nothing has been fixed; the gate decides what to fix." : "Re-captured after the UI gate 1 fix pass."}`,
     "",
     "- **axe-core** runs with all rules. A violation counts as WCAG when its rule carries a `wcagNa`/`wcagNaa` tag; the rest are axe best-practice rules.",
     "- **Contrast sweep:** every visible element with its own text, every empty field's placeholder, every control drawn as a shape (its fill or border against what lies around it), and every focus indicator. Focus indicators are measured with `:focus-visible` forced through the DevTools protocol, so no element is actually focused.",

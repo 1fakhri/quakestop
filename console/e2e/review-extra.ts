@@ -95,12 +95,12 @@ try {
   for (const w of W) {
     await pages[w].goto(`${BASE}/line`);
     await connected(pages[w]);
-    await pages[w].getByText("Monitoring", { exact: false }).first().waitFor({ timeout: 20000 });
+    await pages[w].getByTestId("banner-summary").first().waitFor({ timeout: 20000 });
   }
   await desk.getByRole("button", { name: /Replay event/ }).click();
   await desk.getByRole("button", { name: /hero-ridgecrest-38457511/ }).click();
-  await desk.getByTestId("strip").getByText("Detecting").waitFor({ timeout: 30000 });
-  await Promise.all(W.map((w) => pages[w].getByTestId("strip").getByText("Detecting").waitFor({ timeout: 5000 })));
+  await desk.locator('[data-testid="system-pill"][data-status="detecting"]').waitFor({ timeout: 30000 });
+  await Promise.all(W.map((w) => pages[w].locator('[data-testid="system-pill"][data-status="detecting"]').waitFor({ timeout: 5000 })));
   for (const w of W) await shot(pages[w], `line-trigger-${w}`, { noAudit: "held 1.9 s by the fixture (first trigger to decision); the same components are audited in the decision and braking states" });
   await desk.getByTestId("decision-banner").waitFor({ timeout: 30000 });
   await sleep(5000);
@@ -166,7 +166,7 @@ try {
     await p.getByLabel(/^Trigger ratio/).waitFor();
     await sleep(800);
     await p.getByLabel(/^Trigger ratio/).fill("6");
-    await p.getByRole("button", { name: /Save and validate/ }).click();
+    await p.getByRole("button", { name: /Save and apply/ }).click();
   }
   await sleep(600);
   for (const w of W) await shot(pages[w], `mock-settings-pending-${w}`);
