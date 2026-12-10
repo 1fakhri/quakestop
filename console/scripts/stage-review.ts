@@ -103,6 +103,7 @@ const ENTRIES: Entry[] = [
   { screen: "line", state: "picker-recovered-mock", src: "states:state-error-picker-recovered", how: RECOVER },
   { screen: "line", state: "rail-hover", src: { "1440": "states:state-hover-rail-1440" }, how: REAL, single: "390: no hover on touch" },
   { screen: "line", state: "disconnected", src: "base:line-disconnected", how: `${REAL} (fake target stopped)` },
+  { screen: "line", state: "controller-fault-mock", src: "t12:mock-line-controller-fault", how: "dev knob QS_FAKE_PROC_DEMO=1 (asset controllers dead, restarting and stalled: B3, their glyphs on the twin turn serious)" },
   // Timing
   { screen: "timing", state: "first-run", src: "extra:firstrun-timing", how: NO_TARGET },
   { screen: "timing", state: "loading-mock", src: "states:state-loading-timing", how: HELD },
@@ -312,7 +313,7 @@ const md: string[] = [
   "",
   `Staged by \`console/scripts/stage-review.ts\` on ${new Date().toISOString().slice(0, 16).replace("T", " ")} UTC. The flows ran against the **dev fake target**, not QNX, because the QNX target can't be reached yet. Every shot taken after the target's hello shows the "Dev fixture · not from QNX" chip. First-run and loading shots come before any hello, so the console doesn't yet know the source and shows no chip.`,
   "",
-  "- Each file is a **viewport** capture: 1440×900 at 1x, or 390×844 at 2x (phone, touch). Where the page scrolls, there is one extra full-page capture with the same name plus `-full`. In 390 full-page shots the fixed tab bar is painted mid-page; that comes from full-page capture, not from the layout.",
+  "- Each file is a **viewport** capture: 1440×900 at 1x, or 390×844 at 2x (phone, touch). Where the page scrolls, there is one extra full-page capture with the same name plus `-full`. In 390 full-page shots the fixed tab bar is painted mid-page; that comes from full-page capture, not from the layout. The fixed status strip and tab bar land mid-page in every `-full` capture, so never use one as a submission screenshot.",
   "- A filename containing `mock` was reached by **intercepting** the page's bridge traffic or by a **dev knob** on the fake target. A filename containing `seeded` shows records written into the bridge store from the host detector run; the page carries a visible SEEDED chip. All other files come from the real path: fake target → bridge → console.",
   "- Numbers follow the order Session, Line, Timing, Events, Event review, Validation, Settings, Processes & drills. The 1440 and 390 shots of one state share a number.",
   "",

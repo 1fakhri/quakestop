@@ -88,8 +88,9 @@ try {
   await sleep(1800);
   for (const [w, p] of both) await shot(p, `line-decision-${w}`, w === "390");
   await desk.locator('[data-testid="decision-banner"][data-status="safe"]').waitFor({ timeout: 40000 });
-  await desk.getByText("Last event", { exact: false }).first().waitFor({ state: "attached", timeout: 40000 });
-  await sleep(5000); // budget + event close
+  // the replay ends: the line holds its safe state (UI gate 2, N6: one "holding safe state" banner, not a live alarm)
+  await desk.getByTestId("banner-holding").waitFor({ timeout: 60000 });
+  await sleep(1500); // the final budget lands
   for (const [w, p] of both) await shot(p, `line-safe-${w}`, w === "390");
 
   for (const [, p] of both) await p.goto(`${BASE}/timing`);

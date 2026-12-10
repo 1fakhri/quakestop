@@ -137,7 +137,7 @@ try {
   await p.getByTestId("settings-confirm").waitFor();
   await sleep(200);
   await shot(p, "11-settings-confirm-1440");
-  await p.getByTestId("settings-confirm").getByRole("button", { name: "Back" }).click();
+  await p.getByTestId("settings-confirm").getByRole("button", { name: "Cancel" }).click();
   await p.getByLabel(/^Trigger ratio/).fill("50");
   await p.getByLabel(/Stop the line at MMI/).fill("12");
   await p.getByRole("button", { name: /Save and apply/ }).click({ force: true });

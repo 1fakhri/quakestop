@@ -74,15 +74,27 @@ function seedHostRun(store: Store, path: string): string {
   return id;
 }
 
-/** A visible "seeded" label: fixed bottom-right for viewport shots; at the top of the page for full-page shots. */
-async function seededChip(p: Page, text: string, full = false) {
-  await p.evaluate(([t, f]) => {
-    const d = document.createElement("div");
+/**
+ * A visible "seeded" label, inline in the page header's pill row ([data-seeded-slot], inside the main landmark), so it
+ * covers nothing (UI gate 2, N14 / §3 region). The short text is on the chip; the full note is its tooltip.
+ */
+async function seededChip(p: Page, text: string, _full = false) {
+  await p.evaluate((t) => {
+    // the slot in view (a scrolled viewport shot), else the page header's
+    const slots = [...document.querySelectorAll("[data-seeded-slot]")];
+    const inView = slots.find((el) => {
+      const r = el.getBoundingClientRect();
+      return r.bottom > 48 && r.top < window.innerHeight - 8;
+    });
+    const slot = inView ?? slots[0];
+    if (!slot) throw new Error("no [data-seeded-slot] on this page");
+    const d = document.createElement("span");
     d.id = "qs-seeded-chip";
-    d.textContent = t as string;
-    d.setAttribute("style", (f ? "position:absolute;right:12px;top:44px;" : "position:fixed;right:12px;bottom:12px;") + "z-index:9999;max-width:min(520px,calc(100vw - 24px));padding:6px 10px;border-radius:6px;border:1px solid #f18a59;background:#1c1f23;color:#ededee;font:13px/18px system-ui,sans-serif");
-    document.body.appendChild(d);
-  }, [text, full] as const);
+    d.textContent = t.split(":")[0] + " · host run, not QNX";
+    d.title = t;
+    d.setAttribute("style", "display:inline-flex;align-items:center;height:24px;padding:0 10px;border-radius:999px;border:1px solid #f18a59;color:#ededee;font:500 13px/18px var(--font-geist-sans),system-ui,sans-serif;white-space:nowrap");
+    slot.appendChild(d);
+  }, text);
 }
 
 // ---------------------------------------------------------------- servers
@@ -149,7 +161,7 @@ try {
   await Promise.all(W.map((w) => pages[w].getByTestId("decision-banner").waitFor({ timeout: 60000 })));
   await sleep(250);
   for (const w of W) await shot(pages[w], `line-decision-${w}`);
-  await Promise.all(W.map((w) => pages[w].locator('[data-testid="tl-safe"]:not([data-pending])').waitFor({ timeout: 60000 })));
+  await Promise.all(W.map((w) => pages[w].locator('[data-testid="tl-safe"]:not([data-pending]):not([data-partial])').waitFor({ timeout: 60000 })));
   await sleep(600);
   for (const w of W) await shot(pages[w], `line-all-safe-${w}`, w === "390");
   // after the replay ends: reload, the strip shows the last event as history
@@ -165,13 +177,13 @@ try {
     const p = pages[w];
     await p.goto(`${BASE}/events`);
     await connected(p);
-    await p.getByText(/18km W of Searles Valley/).filter({ visible: true }).first().waitFor({ timeout: 20000 });
+    await p.getByText(/M7\.1 Searles Valley, CA/).filter({ visible: true }).first().waitFor({ timeout: 20000 });
     await sleep(500);
     await shot(p, `events-places-${w}`);
   }
 
   // ---- Event review: the Ridgecrest dev replay (real path), then the seeded Cianjur record
-  await desk.getByText(/18km W of Searles Valley/).filter({ visible: true }).first().click();
+  await desk.getByText(/M7\.1 Searles Valley, CA/).filter({ visible: true }).first().click();
   await desk.getByTestId("event-level").waitFor({ timeout: 20000 });
   await sleep(1200);
   await shot(desk, "event-review-ridgecrest-1440", true);
@@ -226,7 +238,7 @@ try {
       await seededChip(p, "SEEDED: this run was written into the bridge store from the detector's host test run (make HOST=1 test, 75 events). Not a QNX run.");
       await shot(p, `seeded-validation-warning-chart-${w}`);
     }
-    await desk.locator('[data-testid="warn-dot"] circle[role="button"]').nth(15).hover();
+    await desk.locator('[data-testid="warn-hit"]').nth(15).hover();
     await sleep(300);
     await shot(desk, "seeded-validation-warning-tooltip-1440");
     await desk.getByRole("button", { name: "Table" }).click();

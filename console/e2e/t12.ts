@@ -180,6 +180,17 @@ try {
     await open(p);
     await shot(p, `mock-process-states-${w}`, w === "390");
   }
+  // ---- B3 (same dev knob): the Line twin while asset controllers are down or stalled: their glyphs turn serious
+  for (const w of W) {
+    const p = pages[w];
+    await p.goto(`${BASE}/line`);
+    await connected(p);
+    await p.getByTestId("decision-timeline").waitFor();
+    await sleep(800);
+    await p.locator('[aria-label="Line twin"]').evaluate((el, block) => el.scrollIntoView({ block: block as ScrollLogicalPosition }), w === "390" ? "start" : "center");
+    await sleep(300);
+    await shot(p, `mock-line-controller-fault-${w}`);
+  }
 
   // ---- mock: E_BUSY refused inline (an intercepted reply; the console's own state had not seen the run yet)
   {
