@@ -24,13 +24,19 @@
  *   station's next trigger (the forecaster is behind the detector). A bound window is never
  *   restarted. When the window is full (t = 3 s): the 15 features -> qs_gbm_predict -> log10 PGA ->
  *   qs_mmi_from_pga -> qs_level(policy) = forecast level; status QS_ST_FORECAST (kind GBM).
- *   Fallback (kind FALLBACK): if the window saw QS_H_GAP / FLAT / STALE / SKEW (or a sequence gap),
- *   a feature or the output is not finite, or the table failed its check: the detector's tau_c-Pd
- *   on-site intensity of the same window, qs_det_onsite_mmi(Pd) (detector_core, same constants).
- *   No estimate (kind NONE): the station's filters were not warm at its trigger, the station is
- *   unknown, or the window got < 1 s of samples before the timeout.
+ *   Excluded window (ruling, fix round 1): if the window saw any flag of QS_H_EXCLUDE_MASK (GAP,
+ *   FLAT, STALE, SKEW; a sequence gap of our own reader counts as GAP), the forecaster makes NO
+ *   estimate: kind NONE with reason gap / flatline / stale, so no escalation. The detector excludes
+ *   such a station from its own decision; escalating on data the deterministic path rejected would
+ *   be a false-stop source with no validation evidence behind it.
+ *   Fallback (kind FALLBACK), clean windows only: the table failed its check (no_model), the model
+ *   output is not finite (invalid), or the timeout below; the detector's tau_c-Pd on-site
+ *   intensity of the same window, qs_det_onsite_mmi(Pd) (detector_core, same constants). A
+ *   non-finite fallback estimate is reported NONE / invalid.
+ *   No estimate (kind NONE): an excluded window (above), the station's filters were not warm at its
+ *   trigger, the station is unknown, non-finite features, or < 1 s of samples before the timeout.
  *   Timeout: 3 s of window samples not in within QS_FC_TIMEOUT_NS (monotonic) of the TRIGGER pulse:
- *   the partial window's tau_c-Pd estimate if it has >= 1 s of samples, else NONE.
+ *   the partial window's tau_c-Pd estimate if it has >= 1 s of clean samples, else NONE.
  *   QS_PC_DECISION(seq, level) records the detector's level for the open event (other seq: ignored,
  *   counted). Escalation: forecast level 2 AND decided level exactly 1 -> one QS_PC_ESCALATE(seq, 2),
  *   whether the forecast or the decision came last; a fallback estimate escalates under the same
@@ -51,7 +57,7 @@
 #define QS_FC_TIMEOUT_NS  4000000000ull   /* 3 s of window samples must arrive within 4 s of TRIGGER */
 #define QS_FC_BIND_NS     1500000000ull   /* a window opened this recently (station data time) is the trigger's */
 #define QS_FC_KEEP_NS     120000000000ull /* an event is forgotten 120 s after its TRIGGER */
-#define QS_FC_MIN_PARTIAL 100             /* a timed-out window needs >= 1 s of samples for a fallback estimate */
+#define QS_FC_MIN_PARTIAL 100             /* a timed-out window needs >= 1 s of clean samples for a fallback estimate */
 
 typedef struct {
     qs_stalta_t sl;
@@ -113,4 +119,9 @@ void qs_fc_pulse(qs_fc_t *f, int code, int32_t value, uint64_t now_wall, uint64_
 void qs_fc_tick(qs_fc_t *f, uint64_t now_wall, uint64_t now_mono);
 /* Oldest output first; 1 if one was returned. */
 int  qs_fc_pop(qs_fc_t *f, qs_fc_out_t *o);
+/* Glue without a fixed station list (no argv list, no stations=): may it rescan /dev/qs/station/ and
+ * re-initialise on a changed list now? Yes when a device is missing, or when no event is open (a
+ * scan taken while station_rm was still creating its devices must not stay partial until a device
+ * disappears). Never with a fixed list, never while an event is open (its station index would move). */
+int  qs_fc_rescan_due(const qs_fc_t *f, int fixed_list, int any_missing);
 #endif

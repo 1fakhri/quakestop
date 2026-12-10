@@ -11,10 +11,12 @@
  * waits for a forecast.
  *
  * Stations (= the detector's index order, which QS_PC_TRIGGER's station index refers to): the command
- * line, else settings.conf `stations=`, else /dev/qs/station/ sorted by name (the detector's and
- * statusd's rule). Without an explicit list the directory is rescanned every second while a device is
- * missing (station_rm restarts with another event's stations for every replay); a changed list
- * re-initialises the core.
+ * line (procs.conf passes the supervisor's {stations}, the detector's exact list), else settings.conf
+ * `stations=`, else /dev/qs/station/ sorted by name (the detector's and statusd's rule). Without an
+ * explicit list the directory is rescanned every second while a device is missing or no event is
+ * open (qs_fc_rescan_due: a scan taken while station_rm was still creating its devices is corrected
+ * within a second, and an open event's station index never moves); a changed list re-initialises
+ * the core.
  *
  * Threads (all SCHED_FIFO -p, default 20, below every decision-path process and statusd; one
  * PTHREAD_PRIO_INHERIT mutex guards the core):
@@ -93,8 +95,11 @@ static void on_signal(int s) { (void)s; g_stop = 1; }
 
 /* ------------------------------------------------------------------ outputs */
 #define OUT_MAX QS_FC_OUTQ
+/* g_names / g_nst / g_fc are written by the station thread under g_mu only (refresh_stations); every
+ * other thread reads them under g_mu: a log entry carries its own copy of the station name. */
+typedef struct { qs_fc_out_t o; char st[QS_DET_NAME_MAX]; } logent_t;
 /* Call with g_mu held: sends what the core produced; copies it for the log (printed unlocked). */
-static int dispatch(qs_fc_out_t *log)
+static int dispatch(logent_t *log)
 {
     int n = 0;
     qs_fc_out_t o;
@@ -108,15 +113,20 @@ static int dispatch(qs_fc_out_t *log)
         } else if (o.kind == QS_FC_OUT_STATUS) {
             qs_link_post(g_statusd, &o.st, sizeof o.st);
         }
-        if (n < OUT_MAX) log[n++] = o;
+        if (n < OUT_MAX) {
+            log[n].o = o;
+            int src = o.kind == QS_FC_OUT_STATUS ? o.st.source : -1;
+            snprintf(log[n].st, sizeof log[n].st, "%s", src >= 0 && src < g_nst ? g_names[src] : "?");
+            n++;
+        }
     }
     return n;
 }
 
-static void log_out(const qs_fc_out_t *log, int n)
+static void log_out(const logent_t *log, int n)
 {
     for (int i = 0; i < n; i++) {
-        const qs_fc_out_t *o = &log[i];
+        const qs_fc_out_t *o = &log[i].o;
         if (o->kind == QS_FC_OUT_ESCALATE) {
             printf("forecaster: escalate ev=%u level=%u\n", QS_PV_SEQ(o->value), QS_PV_LO(o->value));
             continue;
@@ -127,7 +137,7 @@ static void log_out(const qs_fc_out_t *log, int n)
         else snprintf(model, sizeof model, "%s", s->kind == QS_FC_FALLBACK ? QS_FC_MODEL_FALLBACK : QS_FC_MODEL_NONE);
         printf("forecaster: forecast ev=%u station=%s model=\"%s\" reason=%s est_mmi=%.2f level=%u log10_pga=%.3f"
                " pd_cm=%.4f tau_c_s=%.2f window_ms=%lld sent_after_trigger_ms=%lld eval_us=%.1f decided=%u escalated=%u\n",
-               s->event_seq, s->source < g_nst ? g_names[s->source] : "?", model, qs_fc_reason_name(s->reason),
+               s->event_seq, log[i].st, model, qs_fc_reason_name(s->reason),
                (double)s->est_mmi, s->level, (double)s->log10_pga, (double)s->pd_cm, (double)s->tau_c_s,
                s->t_trigger_ns ? (long long)((int64_t)(s->t_data_ns - s->t_trigger_ns) / 1000000) : -1LL,
                s->t_trigger_ns ? (long long)((int64_t)(s->t_ns - s->t_trigger_ns) / 1000000) : -1LL,
@@ -211,10 +221,10 @@ static void refresh_stations(const qs_det_settings_t *s)
         for (int i = 0; same && i < n; i++) if (strcmp(now[i], g_names[i])) same = 0;
         if (!same) {
             for (int i = 0; i < g_nst; i++) close_station(i, EBADF);
-            memcpy(g_names, now, sizeof g_names);
-            g_nst = n;
             for (int i = 0; i < QS_FC_MAX_ST; i++) g_fd[i] = -1;
             pthread_mutex_lock(&g_mu);
+            memcpy(g_names, now, sizeof g_names);
+            g_nst = n;
             int ok = g_fc.model_ok;
             qs_fc_init(&g_fc, s, g_nst, ok);
             g_fc.clock_ns = qs_now_ns;
@@ -229,7 +239,7 @@ static void refresh_stations(const qs_det_settings_t *s)
 
 static void read_station(int i)
 {
-    qs_fc_out_t log[OUT_MAX];
+    logent_t log[OUT_MAX];
     for (int k = 0; k < MAX_READS; k++) {
         qs_pkt_t pkt;
         ssize_t r = read(g_fd[i], &pkt, sizeof pkt);
@@ -276,7 +286,7 @@ static void *control_thread(void *arg)
                            msg.pulse.value.sival_int, g_det_uid);
                 continue;
             }
-            qs_fc_out_t log[OUT_MAX];
+            logent_t log[OUT_MAX];
             pthread_mutex_lock(&g_mu);
             qs_fc_pulse(&g_fc, code, msg.pulse.value.sival_int, qs_wall_ns(), qs_now_ns());
             int n = dispatch(log);
@@ -444,7 +454,7 @@ int main(int argc, char **argv)
         uint64_t now = qs_now_ns();
         if (now >= next_tick) {
             next_tick = now + TICK_NS;
-            qs_fc_out_t log[OUT_MAX];
+            logent_t log[OUT_MAX];
             pthread_mutex_lock(&g_mu);
             qs_fc_tick(&g_fc, qs_wall_ns(), now);
             int k = dispatch(log);
@@ -467,7 +477,10 @@ int main(int argc, char **argv)
             next_scan = now + RESCAN_NS;
             int missing = !g_nst;
             for (int i = 0; i < g_nst; i++) missing |= g_fd[i] < 0;
-            if (missing) refresh_stations(&conf.s);
+            pthread_mutex_lock(&g_mu);
+            int due = qs_fc_rescan_due(&g_fc, g_fixed_list, missing);
+            pthread_mutex_unlock(&g_mu);
+            if (due || missing) refresh_stations(&conf.s);   /* fixed list: reopen only */
         }
     }
     pthread_mutex_lock(&g_mu);

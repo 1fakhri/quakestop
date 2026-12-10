@@ -107,13 +107,23 @@ static void finish_none(qs_fc_t *f, uint64_t now_wall, int reason)
     push_status(f, now_wall);
 }
 
+/* the detector's health exclusion (QS_H_EXCLUDE_MASK) as a reason; 0 = clean */
+static int excluded_reason(uint16_t fl)
+{
+    if (fl & QS_H_GAP) return QS_FCR_GAP;
+    if (fl & QS_H_FLAT) return QS_FCR_FLAT;
+    if (fl & (QS_H_STALE | QS_H_SKEW)) return QS_FCR_STALE;
+    return 0;
+}
+
 static int all_finite(const float *x, int n)
 {
     for (int k = 0; k < n; k++) if (!isfinite(x[k])) return 0;
     return 1;
 }
 
-/* The bound window is full (reason OK) or timed out (QS_FCR_TIMEOUT): GBM or tau_c-Pd fallback. */
+/* The bound window is full (reason OK) or timed out (QS_FCR_TIMEOUT): GBM, tau_c-Pd fallback (clean
+ * windows only), or no estimate for a window the detector's health rules exclude. */
 static void finish(qs_fc_t *f, uint64_t now_wall, int reason)
 {
     qs_fc_event_t *ev = &f->ev;
@@ -125,12 +135,11 @@ static void finish(qs_fc_t *f, uint64_t now_wall, int reason)
     r->pd_cm = on->pd_m * 100.0f;
     r->tau_c_s = on->sum_v2 > 1e-30 ? (float)(6.283185307179586 * sqrt(on->sum_u2 / on->sum_v2)) : 0.0f;
     r->log10_pga = NAN;
+    int ex = excluded_reason(s->win_flags);
+    if (ex) { finish_none(f, now_wall, ex); return; }              /* never estimate on excluded data */
     if (reason == QS_FCR_OK) {
-        if (s->win_flags & QS_H_GAP) reason = QS_FCR_GAP;
-        else if (s->win_flags & QS_H_FLAT) reason = QS_FCR_FLAT;
-        else if (s->win_flags & (QS_H_STALE | QS_H_SKEW)) reason = QS_FCR_STALE;
-        else if (!f->model_ok) reason = QS_FCR_NO_MODEL;
-        else if (!all_finite(s->ft.f, QS_FEAT_N)) reason = QS_FCR_INVALID;
+        if (!f->model_ok) reason = QS_FCR_NO_MODEL;
+        else if (!all_finite(s->ft.f, QS_FEAT_N)) { finish_none(f, now_wall, QS_FCR_INVALID); return; }
     }
     if (reason == QS_FCR_OK) {
         uint64_t t0 = f->clock_ns ? f->clock_ns() : 0;
@@ -148,8 +157,10 @@ static void finish(qs_fc_t *f, uint64_t now_wall, int reason)
     }
     if (reason != QS_FCR_OK) {
         /* the detector's on-site layer on the same window: WK2005 + California offset + Worden */
+        float est = qs_det_onsite_mmi(r->pd_cm);
+        if (!isfinite(est)) { finish_none(f, now_wall, QS_FCR_INVALID); return; }
         r->kind = QS_FC_FALLBACK;
-        r->est_mmi = qs_det_onsite_mmi(r->pd_cm);
+        r->est_mmi = est;
         f->fallbacks++;
     }
     r->reason = (uint8_t)reason;
@@ -257,6 +268,12 @@ void qs_fc_pulse(qs_fc_t *f, int code, int32_t value, uint64_t now_wall, uint64_
         if (lo > ev->decided) ev->decided = lo;
         if (maybe_escalate(f)) push_status(f, now_wall);   /* the forecast came first: say we escalated */
     }
+}
+
+int qs_fc_rescan_due(const qs_fc_t *f, int fixed_list, int any_missing)
+{
+    if (fixed_list) return 0;
+    return any_missing || !f->ev.open;
 }
 
 void qs_fc_tick(qs_fc_t *f, uint64_t now_wall, uint64_t now_mono)

@@ -22,9 +22,11 @@
  *       trigger), st_mode=, st_fallback=, st_ai=), QS_ST_TRIGGER (st_trig=), QS_ST_DETNOTE
  *       (esc_acc=, esc_rej_r<reason>=, fb_on=, settings_ok=, settings_rej=, pulse_dropped=,
  *       drop_euid=, drop_err= (of the last drop), spike_veto=, glitch_veto=, st_lost=, st_opened=).
- *       Also (forecaster, Task 8b): QS_ST_FORECAST (fc= count; of the first, or of its update that
- *       escalated: fc_kind= 0 none / 1 gbm / 2 fallback, fc_reason=, fc_level=, fc_esc=, fc_ver=,
- *       fc_est=, fc_lat_ms= (sent - trigger sample), fc_win_ms= (window end - trigger sample)).
+ *       Also (forecaster, Task 8b): QS_ST_FORECAST (fc= count; then the LATEST event's forecast, from
+ *       its first status: fc_seq= (event), fc_src= (trigger station index, the detector's order),
+ *       fc_kind= 0 none / 1 gbm / 2 fallback, fc_reason=, fc_level=, fc_esc= (1 once any status of
+ *       that event escalated), fc_ver=, fc_est=, fc_lat_ms= (sent - trigger sample), fc_win_ms=
+ *       (window end - trigger sample)).
  *       Also (assets, Task 5): QS_ST_ASSET per asset. SIGUSR1 prints a block "mark n=K", one
  *       "asset id=<id> ..." line per asset seen since the previous mark, "end n=K", and starts a new
  *       block; the last block is printed at exit. Per asset: n= (statuses), state= kind= level=
@@ -442,8 +444,9 @@ static int cmd_listen(int argc, char **argv)
     uint32_t ticks = 0, rstart = 0, rend = 0, rabort = 0, health = 0, other = 0, held = 0;
     uint32_t hb = 0, decp = 0, trigp = 0, st_dec = 0, st_trig = 0, esc_acc = 0, fb_on = 0, set_ok = 0, set_rej = 0;
     uint32_t p_drop = 0, s_veto = 0, g_veto = 0, st_lost = 0, st_open = 0;
-    uint32_t fc = 0;                      /* QS_ST_FORECAST: count, then the first one's fields */
-    int fc_kind = -1, fc_reason = -1, fc_level = -1, fc_esc = -1, fc_ver = -1;
+    uint32_t fc = 0;                      /* QS_ST_FORECAST: count, then the LATEST event's forecast */
+    int fc_kind = -1, fc_reason = -1, fc_level = -1, fc_esc = -1, fc_ver = -1, fc_src = -1;
+    long long fc_seq = -1;
     long long fc_lat_ms = -1, fc_win_ms = -1;
     double fc_est = -1;
     int drop_euid = -1, drop_err = -1;
@@ -509,14 +512,17 @@ static int cmd_listen(int argc, char **argv)
             else if (m.dn.kind == QS_DN_STATION) { if (m.dn.a) st_open++; else st_lost++; }
         }
         else if (m.type == QS_ST_FORECAST) {
-            if (!fc++ || (fc_esc == 0 && m.fs.escalated)) {   /* the first, or its escalation update */
+            fc++;
+            if ((long long)m.fs.event_seq != fc_seq) {      /* a new event: its first forecast status */
+                fc_seq = m.fs.event_seq; fc_src = m.fs.source;
                 fc_kind = m.fs.kind; fc_reason = m.fs.reason; fc_level = m.fs.level; fc_esc = m.fs.escalated;
                 fc_ver = m.fs.model_version; fc_est = (double)m.fs.est_mmi;
+                fc_lat_ms = fc_win_ms = -1;
                 if (m.fs.t_trigger_ns) {
                     fc_lat_ms = (long long)((int64_t)(m.fs.t_ns - m.fs.t_trigger_ns) / 1000000);
                     fc_win_ms = (long long)((int64_t)(m.fs.t_data_ns - m.fs.t_trigger_ns) / 1000000);
                 }
-            }
+            } else if (m.fs.escalated) fc_esc = 1;          /* the same event's escalation update */
         }
         else if (m.type > _IO_MAX) other++;
         else { MsgError(rcvid, ENOSYS); continue; }
@@ -528,11 +534,12 @@ static int cmd_listen(int argc, char **argv)
            " st_dec=%u st_max_level=%d st_lat_ms=%lld st_mode=%d st_fallback=%d st_ai=%d st_trig=%u"
            " esc_acc=%u esc_rej_r1=%u esc_rej_r2=%u esc_rej_r3=%u esc_rej_r4=%u esc_rej_r5=%u fb_on=%u"
            " settings_ok=%u settings_rej=%u pulse_dropped=%u drop_euid=%d drop_err=%d spike_veto=%u glitch_veto=%u st_lost=%u st_opened=%u"
-           " fc=%u fc_kind=%d fc_reason=%d fc_level=%d fc_esc=%d fc_ver=%d fc_est=%.2f fc_lat_ms=%lld fc_win_ms=%lld\n",
+           " fc=%u fc_seq=%lld fc_src=%d fc_kind=%d fc_reason=%d fc_level=%d fc_esc=%d fc_ver=%d fc_est=%.2f fc_lat_ms=%lld"
+           " fc_win_ms=%lld\n",
            ticks, rstart, rend, rabort, health, other, held, hb, (double)hb_gap / 1e6, decp, dec_max, dec_last,
            trigp, st_dec, st_max, st_lat_ms, st_mode, st_fb, st_ai, st_trig, esc_acc, esc_rej[1], esc_rej[2],
            esc_rej[3], esc_rej[4], esc_rej[5], fb_on, set_ok, set_rej, p_drop, drop_euid, drop_err, s_veto, g_veto, st_lost, st_open,
-           fc, fc_kind, fc_reason, fc_level, fc_esc, fc_ver, fc_est, fc_lat_ms, fc_win_ms);
+           fc, fc_seq, fc_src, fc_kind, fc_reason, fc_level, fc_esc, fc_ver, fc_est, fc_lat_ms, fc_win_ms);
     if (assets_seen) pa_print_block();
     return 0;
 }

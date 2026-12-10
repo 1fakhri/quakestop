@@ -336,8 +336,11 @@ typedef struct {
  * from the detector's QS_DN_ESC_ACCEPTED note / escalated_by_ai decision for the same event. */
 #define QS_FC_NONE        0   /* no estimate (statusd model "none") */
 #define QS_FC_GBM         1   /* the GBM on the window's 15 features ("gbm-c v<model_version>") */
-#define QS_FC_FALLBACK    2   /* tau_c-Pd on-site intensity of the same window ("tau_c-pd fallback") */
-/* Why the forecast is not the GBM's (QS_FCR_OK for a GBM forecast) */
+#define QS_FC_FALLBACK    2   /* tau_c-Pd on-site intensity of the same CLEAN window ("tau_c-pd fallback"):
+                                 * reasons NO_MODEL, INVALID (non-finite model output), TIMEOUT (>= 1 s) */
+/* Why the forecast is not the GBM's (QS_FCR_OK for a GBM forecast). GAP / FLAT / STALE: the window
+ * had samples the detector's health rules exclude (QS_H_EXCLUDE_MASK): always QS_FC_NONE, no estimate,
+ * never an escalation. */
 #define QS_FCR_OK         0
 #define QS_FCR_GAP        1   /* a sequence gap (QS_H_GAP) inside the window */
 #define QS_FCR_FLAT       2   /* QS_H_FLAT inside the window */

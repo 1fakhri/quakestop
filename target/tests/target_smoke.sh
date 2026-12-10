@@ -16,6 +16,7 @@
 #   QS_SERVICE_GID   section 4 statusd service gid (default 1002)
 #   QS_STATUSD_PORT  section 4 TCP port            (default 5544; needs nc on the target)
 #   QS_FC_EVENT      section 6 forecaster fixture  (default hero-ridgecrest-38457511; not Napa)
+#   QS_FC_STATION    section 6 decided event's trigger station (default CI.SRT)
 # Section 5 starts its own supervisor (a crash-loop table, then $QS/procs.conf) and runs the drills
 # over qsctl (about 8 minutes). Section 6 runs the real forecaster (as the service uid) against the
 # real detector, with root listeners standing in for qs/statusd and qs/asset/probe.
@@ -923,18 +924,25 @@ section5() {
 # Section 6: the forecaster (Task 8b). The stop fixture (Ridgecrest; Napa is not used: its
 # forecast is no-stop by design) with station_rm, the real detector (-u service uid, so it accepts
 # the forecaster's QS_PC_ESCALATE), the real forecaster (started as root, drops to the service
-# uid) and root listeners for qs/statusd and qs/asset/probe. Run with the QuakeStop processes stopped.
-#   N normal run: the forecaster starts (FIFO 20, service uid, table check ok, wcet 600); a
-#     QS_ST_FORECAST from the GBM ("gbm-c v1") reaches qs/statusd within 3.2 s of the trigger
-#     sample, its window ends exactly 3 s after it; the detector still decides level 2 by vote
-#     (Ridgecrest needs no escalation: none sent, none accepted); a TRIGGER pulse from a non-detector
-#     uid is refused (EPERM on name_open, or dropped and logged).
-#   K kill run: the same replay, the forecaster SIGKILLed as soon as it logs its first TRIGGER
-#     pulse (mid-event, before its 3 s window ends): the detector keeps running, and its
-#     level-2 decision is identical to N's (level, mode, station, est_mmi, onset_to_decision_ms).
+# uid; given the same station list as the detector, as the supervisor's {stations} does) and root
+# listeners for qs/statusd and qs/asset/probe. Run with the QuakeStop processes stopped.
+# Ridgecrest has TWO detector events: ev1 is a pre-origin trigger at CI.LRL (t0+23.7 s, never
+# decided, level 0), ev2 the decided one at CI.SRT (t0+33.24 s, level 2). Every check is on the
+# DECIDED event (its seq from N's detector log), never on the first trigger.
+#   N normal run: the forecaster starts (FIFO 20, service uid, table check ok, wcet 600); the
+#     decided event's QS_ST_FORECAST (fc_seq = the decision's ev) comes from the GBM ("gbm-c v1")
+#     at the expected station (QS_FC_STATION, default CI.SRT), reaches qs/statusd within 3.2 s of
+#     the trigger sample, and its window ends exactly 3 s after it; the detector decides that
+#     event level 2 by vote (Ridgecrest needs no escalation: none sent, none accepted); a TRIGGER
+#     pulse from a non-detector uid is refused (EPERM on name_open, or dropped and logged).
+#   K kill run: the same replay; the forecaster is SIGKILLed as soon as it logs the decided
+#     event's TRIGGER pulse (`pulse trigger ev=<that seq>`, polled every second, so before its 3 s
+#     window ends): no forecast for that event reaches statusd, the detector keeps running, and
+#     its level-2 decision is identical to N's (event, level, mode, station, est_mmi,
+#     onset_to_decision_ms), and the asset gets the stop.
 # --------------------------------------------------------------------------------------------
-fc_case() { # fc_case <label> <kill: 0|1>: leaves $TMP/<label>.{det,fc,stat,asset,replay}
-    label=$1; kill_fc=$2
+fc_case() { # fc_case <label> <kill seq: 0 = no kill>: leaves $TMP/<label>.{det,fc,stat,asset,replay}
+    label=$1; kill_seq=$2
     "$BIN/station_rm" -u "$WUID" $STS >"$TMP/$label.rm" 2>&1 & rm_pid=$!; bg $rm_pid
     for id in $STS; do wait_dev "/dev/qs/station/$id" || { bad "$label: station_rm did not attach $id"; return 1; }; done
     "$BIN/qs_probe" listen qs/statusd 80 >"$TMP/$label.stat" 2>&1 & st_pid=$!; bg $st_pid
@@ -945,12 +953,14 @@ fc_case() { # fc_case <label> <kill: 0|1>: leaves $TMP/<label>.{det,fc,stat,asse
     kill -0 $det_pid 2>/dev/null || { bad "$label: detector died at start"; sed 's/^/       /' "$TMP/$label.det"; return 1; }
     kill -0 $fc_pid 2>/dev/null || { bad "$label: forecaster died at start"; sed 's/^/       /' "$TMP/$label.fc"; return 1; }
     "$BIN/replayer" -e "$EV6" -c "$CORPUS" --duration 60 --uid "$WUID" >"$TMP/$label.replay" 2>&1 & rp_pid=$!; bg $rp_pid
-    if [ "$kill_fc" = 1 ]; then
+    KILLED=0
+    if [ "$kill_seq" != 0 ]; then
         n=0
-        while ! grep -q "forecaster: pulse trigger" "$TMP/$label.fc" && [ $n -lt 50 ]; do sleep 1; n=$((n + 1)); done
-        if grep -q "forecaster: pulse trigger" "$TMP/$label.fc"; then
-            kill -KILL $fc_pid 2>/dev/null; echo "       forecaster SIGKILLed after its first TRIGGER pulse"
-        else bad "$label: the forecaster never logged a TRIGGER pulse"; fi
+        while ! grep -q "forecaster: pulse trigger ev=$kill_seq " "$TMP/$label.fc" && [ $n -lt 55 ]; do sleep 1; n=$((n + 1)); done
+        if grep -q "forecaster: pulse trigger ev=$kill_seq " "$TMP/$label.fc"; then
+            kill -KILL $fc_pid 2>/dev/null && KILLED=1
+            echo "       forecaster SIGKILLed after the TRIGGER pulse of ev $kill_seq (the decided event)"
+        else bad "$label: the forecaster never logged the TRIGGER pulse of ev $kill_seq"; fi
     else
         sleep 5
         "$BIN/qs_probe" pulse qs/forecaster 4 1 "$WUID" >"$TMP/$label.uidpulse" 2>&1
@@ -962,20 +972,30 @@ fc_case() { # fc_case <label> <kill: 0|1>: leaves $TMP/<label>.{det,fc,stat,asse
     kill -TERM $det_pid 2>/dev/null; wait $det_pid
     wait $st_pid; wait $as_pid
     kill $rm_pid 2>/dev/null; wait $rm_pid 2>/dev/null
-    grep -E 'forecaster: (start|forecast|escalate|exit|pulse .* dropped)' "$TMP/$label.fc" | sed 's/^/       /'
-    grep -E 'detector: decision' "$TMP/$label.det" | sed 's/^/       /'
+    grep -E 'forecaster: (start|stations|forecast|escalate|exit|pulse .* dropped)' "$TMP/$label.fc" | sed 's/^/       /'
+    grep -E 'detector: (trigger .*first=1|decision)' "$TMP/$label.det" | sed 's/^/       /'
+    echo "       statusd: $(cat "$TMP/$label.stat")"
     return 0
 }
 
+dec_seq() { # dec_seq <det log>: the event of the first level-2 decision
+    sed -n 's/.*detector: decision ev=\([0-9]*\) level=2 .*/\1/p' "$1" | head -1
+}
 dec_key() { # dec_key <det log>: the first level-2 decision, without its wall-time-dependent fields
     grep 'detector: decision .*level=2 ' "$1" | head -1 | sed 's/ pd_cm=.*onset_to_decision_ms=/ onset_to_decision_ms=/; s/ decision_to_cmd_us=.*//'
+}
+st_name() { # st_name <index>: the index-th (0-based) station of $STS, the detector's order
+    i=0
+    for x in $STS; do [ "$i" = "$1" ] && { echo "$x"; return; }; i=$((i + 1)); done
+    echo "?"
 }
 
 section6() {
     WUID=${QS_WRITER_UID:-1001}
     SUID6=${QS_SERVICE_UID:-1002}; SGID6=${QS_SERVICE_GID:-1002}
     EV6=${QS_FC_EVENT:-hero-ridgecrest-38457511}
-    echo "== section 6: forecaster ($EV6) =="
+    FCST=${QS_FC_STATION:-CI.SRT}
+    echo "== section 6: forecaster ($EV6, decided event at $FCST) =="
     [ -d "$CORPUS/$EV6" ] || { bad "corpus event $CORPUS/$EV6 missing (deploy-target.sh $EV6)"; return; }
     for b in forecaster detector station_rm replayer qs_probe; do [ -x "$BIN/$b" ] || { bad "$BIN/$b missing"; return; }; done
     STS=$(event_stations "$CORPUS/$EV6") || { bad "cannot read $CORPUS/$EV6"; return; }
@@ -983,38 +1003,43 @@ section6() {
     write_conf "$CONF"; chmod 644 "$CONF"; chmod 755 "$TMP"     # the forecaster reads it as the service uid
 
     echo "  -- N: normal run"
-    if fc_case N 0; then
-        F=$TMP/N.fc; S=$TMP/N.stat
-        grep -q "forecaster: start .*model_ok=1 .*wcet_comparisons=600 .*prio=20 sched=FIFO uid=$SUID6 " "$F" \
-            && ok "N: forecaster up: tree table ok, 200 trees x depth 3 = 600 comparisons, FIFO 20, uid $SUID6" \
-            || bad "N: forecaster start line: $(grep 'forecaster: start' "$F")"
-        lat=$(f2 fc_lat_ms $S); win=$(f2 fc_win_ms $S)
-        if [ "$(f2 fc $S)" -ge 1 ] 2>/dev/null && [ "$(f2 fc_kind $S)" = 1 ] && [ "$(f2 fc_ver $S)" = 1 ] \
-           && [ -n "$lat" ] && [ "$lat" -ge 0 ] && [ "$lat" -le 3200 ]; then
-            ok "N: GBM forecast (gbm-c v1, est_mmi $(f2 fc_est $S), level $(f2 fc_level $S)) at qs/statusd $lat ms after the trigger sample (<= 3200)"
-        else bad "N: forecast status: fc=$(f2 fc $S) kind=$(f2 fc_kind $S) reason=$(f2 fc_reason $S) ver=$(f2 fc_ver $S) lat_ms=$lat (want gbm, <= 3200)"; fi
-        [ "$win" = 3000 ] && ok "N: window = the 3 s after the trigger sample ($win ms)" || bad "N: window $win ms (want 3000)"
-        grep -q 'forecaster: forecast .*model="gbm-c v1"' "$F" && ok "N: forecaster logged the gbm-c v1 forecast" || bad "N: no gbm-c v1 forecast line"
-        [ "$(f2 st_max_level $S)" = 2 ] && [ "$(f2 st_mode $S)" = 0 ] && [ "$(f2 esc_acc $S)" = 0 ] \
-            && ok "N: detector decided level 2 by vote, no escalation needed or accepted" \
-            || bad "N: detector level=$(f2 st_max_level $S) mode=$(f2 st_mode $S) esc_acc=$(f2 esc_acc $S)"
-        if grep -q "FAIL name_open" "$TMP/N.uidpulse" || grep -q "sender is not the detector" "$F"; then
-            ok "N: TRIGGER from uid $WUID refused ($(head -1 "$TMP/N.uidpulse"))"
-        else bad "N: TRIGGER from uid $WUID not refused: $(cat "$TMP/N.uidpulse")"; fi
-        [ "$DET_ALIVE" = 1 ] && ok "N: detector alive after the replay" || bad "N: detector died"
-    fi
+    fc_case N 0 || return
+    F=$TMP/N.fc; S=$TMP/N.stat
+    DSEQ=$(dec_seq "$TMP/N.det")
+    if [ -z "$DSEQ" ]; then bad "N: the detector made no level-2 decision"; return; fi
+    ok "N: the detector decided ev $DSEQ at level 2 ($(grep -c 'detector: trigger .*first=1' "$TMP/N.det") events opened)"
+    grep -q "forecaster: start .*model_ok=1 .*wcet_comparisons=600 .*prio=20 sched=FIFO uid=$SUID6 " "$F" \
+        && ok "N: forecaster up: tree table ok, 200 trees x depth 3 = 600 comparisons, FIFO 20, uid $SUID6" \
+        || bad "N: forecaster start line: $(grep 'forecaster: start' "$F")"
+    lat=$(f2 fc_lat_ms $S); win=$(f2 fc_win_ms $S); fseq=$(f2 fc_seq $S); fst=$(st_name "$(f2 fc_src $S)")
+    if [ "$fseq" = "$DSEQ" ] && [ "$fst" = "$FCST" ] && [ "$(f2 fc_kind $S)" = 1 ] && [ "$(f2 fc_ver $S)" = 1 ] \
+       && [ -n "$lat" ] && [ "$lat" -ge 0 ] && [ "$lat" -le 3200 ]; then
+        ok "N: decided event's forecast (ev $fseq at $fst, gbm-c v1, est_mmi $(f2 fc_est $S), level $(f2 fc_level $S)) at qs/statusd $lat ms after the trigger sample (<= 3200)"
+    else bad "N: decided event's forecast: fc_seq=$fseq (want $DSEQ) station=$fst (want $FCST) kind=$(f2 fc_kind $S) reason=$(f2 fc_reason $S) ver=$(f2 fc_ver $S) lat_ms=$lat (want gbm, <= 3200)"; fi
+    [ "$win" = 3000 ] && ok "N: window = the 3 s after the trigger sample ($win ms)" || bad "N: window $win ms (want 3000)"
+    grep -q "forecaster: forecast ev=$DSEQ station=$FCST model=\"gbm-c v1\" " "$F" \
+        && ok "N: forecaster logged ev $DSEQ at $FCST from gbm-c v1" || bad "N: no 'forecast ev=$DSEQ station=$FCST model=\"gbm-c v1\"' line"
+    [ "$(f2 st_max_level $S)" = 2 ] && [ "$(f2 st_mode $S)" = 0 ] && [ "$(f2 esc_acc $S)" = 0 ] && [ "$(f2 fc_esc $S)" = 0 ] \
+        && ok "N: level 2 by vote, no escalation needed, sent or accepted" \
+        || bad "N: detector level=$(f2 st_max_level $S) mode=$(f2 st_mode $S) esc_acc=$(f2 esc_acc $S) fc_esc=$(f2 fc_esc $S)"
+    if grep -q "FAIL name_open" "$TMP/N.uidpulse" || grep -q "sender is not the detector" "$F"; then
+        ok "N: TRIGGER from uid $WUID refused ($(head -1 "$TMP/N.uidpulse"))"
+    else bad "N: TRIGGER from uid $WUID not refused: $(cat "$TMP/N.uidpulse")"; fi
+    [ "$DET_ALIVE" = 1 ] && ok "N: detector alive after the replay" || bad "N: detector died"
 
-    echo "  -- K: forecaster SIGKILLed mid-event"
-    if fc_case K 1; then
-        KN=$(dec_key "$TMP/N.det"); KK=$(dec_key "$TMP/K.det")
-        if [ -n "$KN" ] && [ "$KN" = "$KK" ]; then ok "K: decision unchanged with the forecaster killed: ${KK#*detector: }"
-        else bad "K: decision changed: N '$KN' vs K '$KK'"; fi
-        [ "$(f2 fc $TMP/K.stat)" = 0 ] && ok "K: no forecast after the kill (killed before its window ended)" \
-            || echo "  note K: $(f2 fc $TMP/K.stat) forecast(s) reached statusd before the kill (the 1 s poll was late)"
-        [ "$DET_ALIVE" = 1 ] && [ "$(f2 st_max_level $TMP/K.stat)" = 2 ] && [ "$(f2 dec_max $TMP/K.asset)" = 2 ] \
-            && ok "K: detector alive, level 2 decided, the asset got the stop" \
-            || bad "K: detector alive=$DET_ALIVE level=$(f2 st_max_level $TMP/K.stat) asset=$(f2 dec_max $TMP/K.asset)"
-    fi
+    echo "  -- K: forecaster SIGKILLed mid-event (the decided event, ev $DSEQ)"
+    fc_case K "$DSEQ" || return
+    [ "$KILLED" = 1 ] || return
+    KN=$(dec_key "$TMP/N.det"); KK=$(dec_key "$TMP/K.det")
+    if [ -n "$KN" ] && [ "$KN" = "$KK" ]; then ok "K: decision unchanged with the forecaster killed: ${KK#*detector: }"
+    else bad "K: decision changed: N '$KN' vs K '$KK'"; fi
+    [ "$(dec_seq "$TMP/K.det")" = "$DSEQ" ] && ok "K: the same event (ev $DSEQ) decided" || bad "K: decided ev $(dec_seq "$TMP/K.det") (want $DSEQ)"
+    if [ "$(f2 fc_seq $TMP/K.stat)" != "$DSEQ" ] && ! grep -q "forecaster: forecast ev=$DSEQ " "$TMP/K.fc"; then
+        ok "K: no forecast for ev $DSEQ: killed inside its window (latest forecast: ev $(f2 fc_seq $TMP/K.stat))"
+    else bad "K: ev $DSEQ's forecast was sent before the kill (the 1 s poll was late): the kill was not mid-window"; fi
+    [ "$DET_ALIVE" = 1 ] && [ "$(f2 st_max_level $TMP/K.stat)" = 2 ] && [ "$(f2 dec_max $TMP/K.asset)" = 2 ] \
+        && ok "K: detector alive, level 2 decided, the asset got the stop" \
+        || bad "K: detector alive=$DET_ALIVE level=$(f2 st_max_level $TMP/K.stat) asset=$(f2 dec_max $TMP/K.asset)"
 }
 
 SECTIONS=${*:-1 2 3 4 5 6}

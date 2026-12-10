@@ -28,20 +28,21 @@ At most 24 entries. Fields come in any order, with `args=` last (it takes the re
 | `restart` | no | `always` (default) or `never`. A `replayer` or `hog` must be `never`, and defaults to it |
 | `optional` | no | `0` (default) or `1`. A missing binary (ENOENT) on an optional entry is reported once (`process` line `state:"dead"`, `optional`, `missing`) and is not retried |
 | `asset` | for role `asset` | the asset id (`--id`), also used for `QS_PC_RESET` and `kill_asset` |
-| `args` | no | space-separated arguments. Tokens: `{stations}` (station_rm, detector: the run's NET.STA list, sorted), `{event}` and `{limit}` (replayer: the event id, and `--duration <drill_duration_s>` on drill runs or nothing otherwise), `{asset}` (asset), `{corpus}` (any). An unknown `{token}` is an error |
+| `args` | no | space-separated arguments. Tokens: `{stations}` (station_rm, detector, forecaster: the run's NET.STA list, sorted), `{event}` and `{limit}` (replayer: the event id, and `--duration <drill_duration_s>` on drill runs or nothing otherwise), `{asset}` (asset), `{corpus}` (any). An unknown `{token}` is an error |
 
 ## What the supervisor does with it
 - **Boot**: spawns `statusd`, every `asset`, the `forecaster` and every `other` in table order. Then it spawns `station_rm` for `boot_event`'s stations (read from the `.qsr` headers in `<corpus>/<event>/`, sorted, like statusd's `/dev/qs/station/` scan). The `detector` follows once `/dev/qs/station/<id>` all exist (3 s at most), with the same list.
+- **A forecaster with `{stations}`** (the shipped table) is not a boot process: it is started right after the detector with the same list, and stopped and started with it on every run. The detector's `QS_PC_TRIGGER` names the trigger station by its index in the detector's list, so both must read the same list in the same order. With no boot run (`boot_event=none` or an unreadable event) it starts at boot with no stations and scans `/dev/qs/station/` (rescanned whenever no event is open). Without `{stations}` it is a plain boot process that scans.
 - **Restart** (`restart=always`, any death it did not ask for): the first restart comes after 0.1 s, then 0.2, 0.4, 0.8, 1.6 and 3.2 s, capped at 5 s. The streak resets once a process has been up for 10 s. 5 restarts within 30 s log `restart_storm name=<n>` and set `storm:true` on the process line until it has been up for 10 s. Restarts keep going (with backoff): a demo should heal on its own.
 - **Replay** (statusd's `replay`): the supervisor replies `OK`, `BUSY` (a replay or drill is running) or `BADARG` (bad id, no corpus directory, no `event.conf`, no `.qsr`) at once. Then, without blocking the caller, it works through these steps:
-  - It SIGTERMs the old replayer, hog, detector and station_rm.
-  - It restarts `station_rm` for exactly the event's stations, then the detector with them once the devices exist.
+  - It SIGTERMs the old replayer, hog, detector and station_rm (and a forecaster with `{stations}`).
+  - It restarts `station_rm` for exactly the event's stations, then the detector (and that forecaster) with them once the devices exist.
   - It spawns the replayer at least 1.5 s later, and only once every asset has sent a status that is not `protection_degraded` at least 400 ms after the new detector's spawn. That proves the heartbeats reach it, so no replay starts on a degraded line.
   - statusd has already sent `QS_PC_RESET` before forwarding, and the supervisor does not repeat it.
 
   These intended restarts do not count as restarts, and their process lines say `restarting`, never `dead`. Two cases fail the run, with no replay and a `run failed event=<id>: <why>` log line (for a drill, its end detail):
   - the assets are still degraded after 6 s: `assets protection_degraded after detector restart`;
-  - the old station_rm (or detector) survives SIGTERM and SIGKILL for 5 s: `old station_rm did not exit`, so the replay never runs on the wrong station set. The detector comes back on the old stations.
+  - the old station_rm (or detector, or a following forecaster) survives SIGTERM and SIGKILL for 5 s: `old station_rm did not exit`, so the replay never runs on the wrong station set. The detector comes back on the old stations.
 - **A replay without a START status** (the replayer's status link lost) gets an estimated t0 and is never recorded as a drill baseline.
 - **Stop**: SIGTERM to the replayer and the hog, the flatline injection cleared, and a running drill ended as `fail` "stopped by operator".
 - **Shutdown** (SIGTERM/SIGINT to the supervisor): stops the entries one at a time in reverse table order (SIGTERM, then SIGKILL after 2 s), then exits.

@@ -247,7 +247,7 @@ static void conf_parse_and_errors(void)
         "proc name=h role=hog path=/bin/h prio=15\n",                              /* hog defaults never; ok? no: */
         "proc name=x role=asset path=/bin/x prio=55\n",                            /* asset= missing */
         "proc name=x role=other asset=T1 path=/bin/x prio=55\n",                   /* asset= on a non-asset */
-        "proc name=x role=other path=/bin/x prio=10 args=-v {stations}\n",         /* {stations}: rm/detector only */
+        "proc name=x role=other path=/bin/x prio=10 args=-v {stations}\n",         /* {stations}: rm/detector/forecaster only */
         "proc name=x role=other path=/bin/x prio=10 args=-e {nosuch}\n",           /* unknown token */
         "proc name=x role=detector path=/bin/x prio=60\nproc name=y role=detector path=/bin/y prio=60\n",   /* 2 detectors */
         "drill_duration_s=29\n",
@@ -300,6 +300,9 @@ static void shipped_procs_conf(const char *path)
     /* the forecaster (Task 8b) is installed: not optional; drops to the service uid the detector accepts */
     CHECK(c.p[fc].optional == 0 && strstr(c.p[fc].args, "-p 20") && strstr(c.p[fc].args, "-u 1002") &&
           strstr(c.p[fc].args, "-d 0") && strstr(c.p[det].args, "-u 1002"));
+    /* the same station list (and so the same index order) as the detector: both end with {stations} */
+    size_t lf = strlen(c.p[fc].args), ld = strlen(c.p[det].args);
+    CHECK(lf >= 10 && ld >= 10 && !strcmp(c.p[fc].args + lf - 10, "{stations}") && !strcmp(c.p[det].args + ld - 10, "{stations}"));
     int n_as = 0;
     for (int i = 0; i < c.n; i++) if (c.p[i].role == QS_ROLE_ASSET) { n_as++; CHECK(c.p[i].prio == 55); }
     CHECK(n_as == 5);
@@ -655,9 +658,21 @@ static int drill_end(qs_drill_status_t *out)
     return 0;
 }
 
-static void drill_all_end_to_end(void)
+/* CONF_FULL with the shipped forecaster form: {stations}, so it follows the runs with the detector */
+static const char *conf_fc_follows(void)
 {
-    start_full(CONF_FULL);
+    static char buf[4096];
+    const char *old = "proc name=forecaster role=forecaster path=/q/bin/forecaster prio=20 optional=1\n";
+    const char *neu = "proc name=forecaster role=forecaster path=/q/bin/forecaster prio=20 args=-c /q/run/settings.conf -p 20 -u 1002 -d 0 {stations}\n";
+    const char *at = strstr(CONF_FULL, old);
+    if (!at) return CONF_FULL;
+    snprintf(buf, sizeof buf, "%.*s%s%s", (int)(at - CONF_FULL), CONF_FULL, neu, at + strlen(old));
+    return buf;
+}
+
+static void drill_all_with(const char *conf)
+{
+    start_full(conf);
     step(S(3));
     char d[64];
     g_extra_ns = MS(3);
@@ -672,10 +687,12 @@ static void drill_all_end_to_end(void)
     CHECK(F.n_reset == n_reset + 2);
     CHECK(strstr(F.sp[last_spawn("replayer")].argv, "--duration 70") != NULL);
     CHECK(spawns_of("qs_hog") == 0 && F.n_inj == 0);
-    int fc0 = pid_of("forecaster"), as0 = pid_of("asset-T2");
+    int as0 = pid_of("asset-T2");
     /* the faulted run */
     int n0 = spawns_of("replayer");
     for (int i = 0; i < 400 && spawns_of("replayer") == n0; i++) step(QS_SUP_TICK_NS);
+    int fc0 = pid_of("forecaster");        /* a following forecaster was restarted with the run's stations */
+    CHECK(alive("forecaster"));
     uint64_t t0 = W0 + NOW + QS_SUP_REPLAY_LEAD_NS;
     send_replay(QS_REPLAY_START, t0, "hero-ridgecrest-38457511");
     while (W0 + NOW < t0 + T_FIRST - QS_DRILL_FAULT_LEAD_NS - MS(100)) step(QS_SUP_TICK_NS);
@@ -727,6 +744,61 @@ static void drill_all_end_to_end(void)
     CHECK(F.ds[0].phase == QS_DRILL_START && !strncmp(F.ds[0].detail, "baseline: reused", 16));
     CHECK(drill_end(&e) && e.result == QS_DRILL_FAIL && !strcmp(e.detail, "level 2=2, dt +25.0 ms, 3/3 safe; dt > 20 ms"));
     printf("    drill cpu_hog (+25 ms): result fail detail \"%s\"\n", e.detail);
+}
+
+static void drill_all_end_to_end(void) { drill_all_with(CONF_FULL); }
+static void drill_all_end_to_end_fc_follows(void) { drill_all_with(conf_fc_follows()); }
+
+/* procs.conf gives the forecaster {stations}: it is stopped and started with the detector on every
+ * run, with the same sorted list, so the TRIGGER pulse's station index means the same station */
+static void forecaster_follows_stations(void)
+{
+    const char *conf = conf_fc_follows();
+    CHECK(conf != CONF_FULL);
+    start_full(conf);
+    /* boot: not with the boot processes, but right after the detector, with the boot event's list */
+    CHECK(F.n_spawn >= 5 && strcmp(F.sp[4].name, "forecaster") != 0);
+    step(MS(100));
+    int d = last_spawn("detector"), f = last_spawn("forecaster");
+    CHECK(d >= 0 && f > d && !strcmp(F.sp[f].argv, "/q/bin/forecaster -c /q/run/settings.conf -p 20 -u 1002 -d 0 CI.LRL CI.SRT CI.WBM"));
+    CHECK(spawns_of("forecaster") == 1);
+    step(S(3));
+    int fc0 = pid_of("forecaster"), ps0 = F.n_ps;
+    char dt[64];
+    /* a replay of another event: stopped with the detector, back after it with exactly Napa's list */
+    CHECK(qs_sup_command(&SUP, QS_SUP_REPLAY, "hero-napa-72282711", dt, sizeof dt, NOW, W0 + NOW) == QS_SUP_OK);
+    step(QS_SUP_TICK_NS);
+    CHECK(killed_with(fc0, SIGTERM));
+    step(MS(200));
+    d = last_spawn("detector"); f = last_spawn("forecaster");
+    CHECK(d >= 0 && f > d && !strcmp(F.sp[f].argv, "/q/bin/forecaster -c /q/run/settings.conf -p 20 -u 1002 -d 0 BK.BRK BK.CMC NC.CYB"));
+    CHECK(!strcmp(F.sp[d].argv + strlen(F.sp[d].argv) - strlen("BK.BRK BK.CMC NC.CYB"), "BK.BRK BK.CMC NC.CYB"));
+    const qs_process_status_t *p = last_ps("forecaster");
+    CHECK(p && p->state == QS_PROC_RUNNING && p->restarts == 0);  /* an intended restart is not a restart */
+    int n_dead = 0;
+    for (int i = ps0; i < F.n_ps; i++) if (!strcmp(F.ps[i].name, "forecaster") && F.ps[i].state == QS_PROC_DEAD) n_dead++;
+    CHECK(n_dead == 0);
+    /* a crash mid-run: restarted with the same (current) list */
+    int fc1 = pid_of("forecaster");
+    die("forecaster", 1, SIGKILL);
+    step(MS(150));
+    f = last_spawn("forecaster");
+    CHECK(alive("forecaster") && pid_of("forecaster") != fc1 && strstr(F.sp[f].argv, " BK.BRK BK.CMC NC.CYB") != NULL);
+    step(S(3));
+    die("replayer", 0, 0);
+    step(S(1));
+    CHECK(!qs_sup_busy(&SUP));
+    /* no boot event: started at boot without stations (it then scans /dev/qs/station/) */
+    static char nob[4096];
+    const char *be = strstr(conf, "boot_event=");
+    const char *nl = be ? strchr(be, '\n') : NULL;
+    CHECK(be && nl);
+    if (!be || !nl) return;
+    snprintf(nob, sizeof nob, "%.*sboot_event=none\n%s", (int)(be - conf), conf, nl + 1);
+    start_full(nob);
+    f = last_spawn("forecaster");
+    CHECK(f >= 0 && !strcmp(F.sp[f].argv, "/q/bin/forecaster -c /q/run/settings.conf -p 20 -u 1002 -d 0"));
+    CHECK(spawns_of("detector") == 0);
 }
 
 static void drill_kill_forecaster_without_forecaster(void)
@@ -1114,6 +1186,8 @@ int main(int argc, char **argv)
     TH_RUN(record_and_offsets);
     TH_RUN(drill_eval_fixtures);
     TH_RUN(drill_all_end_to_end);
+    TH_RUN(drill_all_end_to_end_fc_follows);
+    TH_RUN(forecaster_follows_stations);
     TH_RUN(drill_kill_forecaster_without_forecaster);
     TH_RUN(drill_stop_and_settings_invalidate);
     TH_RUN(replay_waits_for_assets);

@@ -129,7 +129,7 @@ static const char *args_check(const char *args, int role)
         size_t n = e ? (size_t)(e - p) : strlen(p);
         ntok++;
         if (n && p[0] == '{') {
-            if (n == 10 && !strncmp(p, "{stations}", n)) { if (role != QS_ROLE_STATION_RM && role != QS_ROLE_DETECTOR) return "{stations} is for station_rm and detector"; }
+            if (n == 10 && !strncmp(p, "{stations}", n)) { if (role != QS_ROLE_STATION_RM && role != QS_ROLE_DETECTOR && role != QS_ROLE_FORECASTER) return "{stations} is for station_rm, detector and forecaster"; }
             else if (n == 7 && !strncmp(p, "{event}", n)) { if (role != QS_ROLE_REPLAYER) return "{event} is for the replayer"; }
             else if (n == 7 && !strncmp(p, "{limit}", n)) { if (role != QS_ROLE_REPLAYER) return "{limit} is for the replayer"; }
             else if (n == 7 && !strncmp(p, "{asset}", n)) { if (role != QS_ROLE_ASSET) return "{asset} is for assets"; }
@@ -641,6 +641,15 @@ static void stop_proc(qs_sup_t *s, int i)
     slog(s, "stop name=%s pid=%d (SIGTERM)", s->cfg.p[i].name, p->pid);
 }
 
+/* The forecaster with {stations} in its args follows the runs like the detector (stopped with it,
+ * started right after it with the same list): the TRIGGER pulse's station index is the detector's
+ * order, so both must read the same list. Without {stations} it is a plain boot process. */
+static int fc_follows(const qs_sup_t *s)
+{
+    int i = role_idx(s, QS_ROLE_FORECASTER);
+    return i >= 0 && strstr(s->cfg.p[i].args, "{stations}") != NULL ? i : -1;
+}
+
 static void storm_update(qs_sup_t *s, int i)
 {
     qs_sup_ps_t *p = &s->ps[i];
@@ -772,6 +781,7 @@ static void enter(qs_sup_t *s, int phase)
     case QS_RP_START_DET:
         r->t_det_wall = s->wall;
         if ((i = role_idx(s, QS_ROLE_DETECTOR)) >= 0 && !s->ps[i].alive) spawn_proc(s, i);
+        if ((i = fc_follows(s)) >= 0 && !s->ps[i].alive) spawn_proc(s, i);
         break;
     case QS_RP_RESET:
         r->resets = 1;
@@ -925,14 +935,25 @@ static void run_step(qs_sup_t *s)
                 if (s->ps[i].alive) { any = 1; stop_proc(s, i); }
                 else stop_proc(s, i);                           /* cancels a pending backoff restart */
             }
+            int fi = fc_follows(s);
+            if (fi >= 0) {                                      /* it comes back with the run's stations too */
+                s->ps[fi].respawn = 1;
+                if (s->ps[fi].alive) any = 1;
+                stop_proc(s, fi);
+            }
             if (!any) enter(s, QS_RP_START_RM);
             else if (s->now - r->t_phase >= 2 * QS_SUP_STOP_GRACE_NS + QS_NS_PER_S) {
                 /* never replay on the wrong station set: the run fails; the line keeps a detector on
                  * the old stations */
-                int rm = role_idx(s, QS_ROLE_STATION_RM), det = role_idx(s, QS_ROLE_DETECTOR);
+                int rm = role_idx(s, QS_ROLE_STATION_RM), det = role_idx(s, QS_ROLE_DETECTOR), fcx = fc_follows(s);
                 const char *who = rm >= 0 && s->ps[rm].alive ? "old station_rm did not exit" :
-                                  det >= 0 && s->ps[det].alive ? "old detector did not exit" : "old replayer did not exit";
+                                  det >= 0 && s->ps[det].alive ? "old detector did not exit" :
+                                  fcx >= 0 && s->ps[fcx].alive ? "old forecaster did not exit" : "old replayer did not exit";
                 if (rm >= 0) s->ps[rm].respawn = 0;
+                if (fcx >= 0) {
+                    s->ps[fcx].respawn = 0;
+                    if (!s->ps[fcx].alive) spawn_proc(s, fcx);  /* back on the old list, like the detector */
+                }
                 if (det >= 0) {
                     s->ps[det].respawn = 0;
                     if (!s->ps[det].alive) spawn_proc(s, det);
@@ -1166,8 +1187,10 @@ void qs_sup_boot(qs_sup_t *s, uint64_t mono, uint64_t wall)
     set_time(s, mono, wall);
     slog(s, "boot processes=%d assets=%d boot_event=%s drill_event=%s", s->cfg.n, s->n_assets,
          s->cfg.boot_event[0] ? s->cfg.boot_event : "none", s->cfg.drill_event);
+    int fi = fc_follows(s), boot_run = 0;
     for (int i = 0; i < s->cfg.n; i++) {
         int r = s->cfg.p[i].role;
+        if (i == fi) continue;                       /* started with the detector (below, or by the first run) */
         if (r == QS_ROLE_STATUSD || r == QS_ROLE_ASSET || r == QS_ROLE_FORECASTER || r == QS_ROLE_OTHER) spawn_proc(s, i);
     }
     if (s->cfg.boot_event[0] && role_idx(s, QS_ROLE_STATION_RM) >= 0 && role_idx(s, QS_ROLE_DETECTOR) >= 0) {
@@ -1178,8 +1201,11 @@ void qs_sup_boot(qs_sup_t *s, uint64_t mono, uint64_t wall)
         else {
             run_start(s, s->cfg.boot_event, st, n, 0, 0, 0, 1);
             run_step(s);
+            boot_run = 1;
         }
     }
+    /* no boot run: start it now without stations ({stations} empty): it scans /dev/qs/station/ */
+    if (fi >= 0 && !boot_run && !s->ps[fi].alive) spawn_proc(s, fi);
 }
 
 void qs_sup_on_death(qs_sup_t *s, int pid, int signaled, int code, uint64_t mono, uint64_t wall)

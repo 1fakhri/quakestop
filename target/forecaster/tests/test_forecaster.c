@@ -144,13 +144,18 @@ static void syn_drain(qs_fc_t *f, syn_out_t *o)
     }
 }
 
-/* Feeds packets [k0, k1) of syn to station 0; ticks every packet. */
+/* Feeds packets [k0, k1) of syn to station 0; ticks every packet. Packet flag_k gets flags; packet
+ * skip_k is lost (its seq consumed). */
+static uint32_t g_flag_k = UINT32_MAX, g_skip_k = UINT32_MAX;
+static uint16_t g_flags;
 static void syn_feed(qs_fc_t *f, uint32_t k0, uint32_t k1, syn_out_t *o)
 {
     for (uint32_t k = k0; k < k1 && (k + 1) * QS_PKT_MAX <= SYN_N; k++) {
+        if (k == g_skip_k) continue;
         qs_pkt_t p;
         memset(&p, 0, sizeof p);
         p.seq = k; p.n = QS_PKT_MAX;
+        if (k == g_flag_k) p.flags = g_flags;
         p.t_origin_ns = T0 + (uint64_t)k * 100000000ull;
         p.t_arrival_ns = p.t_origin_ns;
         for (int j = 0; j < QS_PKT_MAX; j++) p.z[j] = syn[k * QS_PKT_MAX + j];
@@ -236,6 +241,82 @@ static void synthetic_escalation_rules(void)
           o.st[0].est_mmi == qs_det_onsite_mmi(o.st[0].pd_cm));
 }
 
+/* Ruling (fix round 1): a window the detector's health rules exclude (QS_H_EXCLUDE_MASK, or a
+ * sequence gap of our own reader) gets no estimate at all: kind NONE with the reason, never the
+ * tau_c-Pd fallback, so never an escalation, even with the model gone. */
+static void excluded_window_no_estimate_no_escalation(void)
+{
+    synth(3000, 3.0f);
+    static qs_fc_t f;
+    qs_det_settings_t s = defaults();
+    uint64_t now = T0 + 30200000000ull;
+    struct { uint16_t flags; int skip; int reason; const char *what; } c[] = {
+        { QS_H_GAP, 0, QS_FCR_GAP, "gap flag" },
+        { 0, 1, QS_FCR_GAP, "packet lost (own reader)" },
+        { QS_H_FLAT, 0, QS_FCR_FLAT, "flatline" },
+        { QS_H_STALE, 0, QS_FCR_STALE, "stale" },
+        { QS_H_SKEW, 0, QS_FCR_STALE, "clock skew" },
+    };
+    for (int model = 1; model >= 0; model--)
+        for (size_t i = 0; i < sizeof c / sizeof c[0]; i++) {
+            qs_fc_init(&f, &s, 1, model);
+            syn_out_t o; memset(&o, 0, sizeof o);
+            syn_feed(&f, 0, 302, &o);
+            qs_fc_pulse(&f, QS_PC_TRIGGER, QS_PV_PACK(20 + (int)i, 0), now, now);
+            qs_fc_pulse(&f, QS_PC_DECISION, QS_PV_PACK(20 + (int)i, 1), now, now);   /* level 1 decided */
+            if (c[i].skip) g_skip_k = 315; else { g_flag_k = 315; g_flags = c[i].flags; }   /* 1.5 s into the window */
+            syn_feed(&f, 302, 340, &o);
+            g_flag_k = g_skip_k = UINT32_MAX; g_flags = 0;
+            int ok = o.n_st == 1 && o.st[0].kind == QS_FC_NONE && o.st[0].reason == c[i].reason && isnan(o.st[0].est_mmi) &&
+                     o.st[0].level == 0 && o.st[0].escalated == 0 && o.n_esc == 0 && f.fallbacks == 0;
+            if (!ok) printf("    %s (model %d): n_st %d kind %d reason %d level %d n_esc %d\n", c[i].what, model, o.n_st,
+                            o.n_st ? o.st[0].kind : -1, o.n_st ? o.st[0].reason : -1, o.n_st ? o.st[0].level : -1, o.n_esc);
+            CHECK(ok);
+            /* the window was read to its end (300 samples: a lost packet pushes the end 0.1 s later) */
+            CHECK(o.n_st == 1 && o.st[0].t_trigger_ns &&
+                  o.st[0].t_data_ns - o.st[0].t_trigger_ns == (c[i].skip ? 3100000000ull : 3000000000ull));
+        }
+    /* a flag BEFORE the trigger sample's packet is not the window's: GBM as usual */
+    qs_fc_init(&f, &s, 1, 1);
+    syn_out_t o; memset(&o, 0, sizeof o);
+    g_flag_k = 250; g_flags = QS_H_STALE;
+    syn_feed(&f, 0, 302, &o);
+    g_flag_k = UINT32_MAX; g_flags = 0;
+    qs_fc_pulse(&f, QS_PC_TRIGGER, QS_PV_PACK(30, 0), now, now);
+    syn_feed(&f, 302, 340, &o);
+    CHECK(o.n_st == 1 && o.st[0].kind == QS_FC_GBM);
+    /* a timeout with an excluded packet in the partial window: no estimate either (reason of the flag) */
+    qs_fc_init(&f, &s, 1, 1);
+    memset(&o, 0, sizeof o);
+    syn_feed(&f, 0, 302, &o);
+    qs_fc_pulse(&f, QS_PC_TRIGGER, QS_PV_PACK(31, 0), now, now);
+    g_flag_k = 305; g_flags = QS_H_FLAT;
+    syn_feed(&f, 302, 318, &o);                                /* 1.6 s of window, then silence */
+    g_flag_k = UINT32_MAX; g_flags = 0;
+    for (int k = 0; k < 50 && o.n_st == 0; k++) { uint64_t t = now + (uint64_t)k * 100000000ull; qs_fc_tick(&f, t, t); syn_drain(&f, &o); }
+    CHECK(o.n_st == 1 && o.st[0].kind == QS_FC_NONE && o.st[0].reason == QS_FCR_FLAT && f.timeouts == 1 && f.fallbacks == 0);
+}
+
+/* The glue's rescan rule (scan mode only): a missing device, or no event open. */
+static void rescan_only_when_no_event(void)
+{
+    synth(3000, 3.0f);
+    static qs_fc_t f;
+    qs_det_settings_t s = defaults();
+    qs_fc_init(&f, &s, 1, 1);
+    CHECK(qs_fc_rescan_due(&f, 0, 0) == 1 && qs_fc_rescan_due(&f, 1, 0) == 0 && qs_fc_rescan_due(&f, 1, 1) == 0);
+    syn_out_t o; memset(&o, 0, sizeof o);
+    syn_feed(&f, 0, 302, &o);
+    uint64_t now = T0 + 30200000000ull;
+    qs_fc_pulse(&f, QS_PC_TRIGGER, QS_PV_PACK(40, 0), now, now);
+    CHECK(qs_fc_rescan_due(&f, 0, 0) == 0 && qs_fc_rescan_due(&f, 0, 1) == 1);   /* event open: only if a device is gone */
+    syn_feed(&f, 302, 340, &o);
+    CHECK(o.n_st == 1 && qs_fc_rescan_due(&f, 0, 0) == 0);    /* forecast done, event still open (a late DECISION) */
+    uint64_t later = now + QS_FC_KEEP_NS;
+    qs_fc_tick(&f, later, later);
+    CHECK(!f.ev.open && qs_fc_rescan_due(&f, 0, 0) == 1);
+}
+
 /* TRIGGER before the forecaster has read the trigger sample (it lags the detector): it waits for
  * the station's next trigger and gets the same window. Unknown station -> NONE. Timeout. */
 static void synthetic_late_reader_unknown_station_timeout(void)
@@ -271,6 +352,14 @@ static void synthetic_late_reader_unknown_station_timeout(void)
         if (o.n_st) CHECK(t - now >= QS_FC_TIMEOUT_NS);
     }
     CHECK(o.n_st == 1 && o.st[0].kind == QS_FC_FALLBACK && o.st[0].reason == QS_FCR_TIMEOUT && f.timeouts == 1);
+    /* < 1 s of clean window samples before the timeout: no estimate */
+    qs_fc_init(&f, &s, 1, 1);
+    memset(&o, 0, sizeof o);
+    syn_feed(&f, 0, 302, &o);
+    qs_fc_pulse(&f, QS_PC_TRIGGER, QS_PV_PACK(6, 0), now, now);
+    syn_feed(&f, 302, 307, &o);
+    for (int k = 0; k < 50 && o.n_st == 0; k++) { uint64_t t = now + (uint64_t)k * 100000000ull; qs_fc_tick(&f, t, t); syn_drain(&f, &o); }
+    CHECK(o.n_st == 1 && o.st[0].kind == QS_FC_NONE && o.st[0].reason == QS_FCR_TIMEOUT);
     /* a new event's TRIGGER supersedes an unfinished one */
     qs_fc_init(&f, &s, 1, 1);
     memset(&o, 0, sizeof o);
@@ -301,6 +390,7 @@ typedef struct {
     double esc_t;                    /* sim time of the first accepted escalation */
     double l2_t;                     /* sim time of the first level-2 decision (-1 none) */
     int esc_rc[8];
+    int n_trig; struct { uint32_t seq; int source, first; uint64_t t_ns; } trig[64];   /* the detector's QS_ST_TRIGGER */
 } fsim_t;
 
 static void slog_(fsim_t *s, uint64_t now, int what, uint32_t seq, int level)
@@ -327,6 +417,10 @@ static void pump(fsim_t *s, qs_det_t *d, qs_fc_t *f, uint64_t now)
         qs_det_msg_t m;
         while (qs_det_pop(d, &m)) {
             progress = 1;
+            if (m.type == QS_ST_TRIGGER && s->n_trig < 64) {
+                s->trig[s->n_trig].seq = m.t.event_seq; s->trig[s->n_trig].source = m.t.source;
+                s->trig[s->n_trig].first = m.t.first; s->trig[s->n_trig].t_ns = m.t.t_ns; s->n_trig++;
+            }
             if (m.type == QS_ST_TRIGGER && m.t.first) {
                 if (!s->first_trig_ns) { s->first_trig_ns = m.t.t_ns; s->first_trig_st = m.t.source; }
                 slog_(s, now, L_TRIG, m.t.event_seq, m.t.source);
@@ -483,10 +577,21 @@ static void ridgecrest_forecast_window_and_timing(void)
     CHECK(x->kind == QS_FC_GBM && x->reason == QS_FCR_OK && isfinite(x->est_mmi) && isfinite(x->log10_pga));
     CHECK(x->t_data_ns - x->t_trigger_ns == 3000000000ull);              /* exactly 3 s of samples */
     CHECK(x->t_ns >= x->t_trigger_ns && x->t_ns - x->t_trigger_ns <= 3200000000ull);   /* the smoke's 3.2 s */
-    /* the window opened at the detector's own trigger sample of that station */
+    /* the window opened at the detector's own trigger sample of that station: t_trigger_ns is the
+     * t_ns of the detector's QS_ST_TRIGGER (first) for this event and station */
     int trig_seen = 0;
     for (int j = 0; j < s.n_log; j++) if (s.log[j].what == L_TRIG && s.log[j].seq == x->event_seq) trig_seen = 1;
     CHECK(trig_seen);
+    int match = 0;
+    for (int j = 0; j < s.n_trig; j++)
+        if (s.trig[j].seq == x->event_seq && s.trig[j].first && s.trig[j].source == x->source) {
+            match = s.trig[j].t_ns == x->t_trigger_ns;
+            if (!match) printf("    detector trigger t_ns %llu vs forecast t_trigger_ns %llu\n",
+                               (unsigned long long)s.trig[j].t_ns, (unsigned long long)x->t_trigger_ns);
+        }
+    CHECK(match);
+    printf("    decided ev%u at %s: t_trigger = the detector's QS_ST_TRIGGER t_ns (t0+%.2f s)\n", x->event_seq,
+           e.id[x->source], (double)(x->t_trigger_ns - s.t0) * 1e-9);
     /* features identical to the offline extractor (what the model was trained on), trigger forced there */
     int st = x->source;
     static float z[20000];
@@ -557,22 +662,26 @@ static int clean_trigger(const ev_t *e, int *st, double *t_rel)
     return 0;
 }
 
-static void gap_in_window_falls_back(void)
+/* Real record: two packets lost in the trigger station's window, with the detector at mmi_stop=12
+ * (it decides level 1, so a forecast estimate of 2 would escalate): no estimate, no escalation. */
+static void gap_in_window_no_estimate(void)
 {
     ev_t e; REQUIRE_EVENT(RIDGECREST, &e);
     int st; double tr;
     CHECK(clean_trigger(&e, &st, &tr) == 0);
     static fsim_t s; static qs_det_t d; static qs_fc_t f;
     sim_defaults(&s);
+    s.ds.mmi_stop = 12.0f;
     s.drop_st = st; s.drop_from = tr + 1.0; s.drop_to = tr + 1.2;    /* two packets lost 1 s into the window */
     run_sim(&e, &s, &d, &f);
-    print_sim("ridgecrest, 0.2 s gap in the trigger station's window", &e, &s);
+    print_sim("ridgecrest detector mmi_stop=12, 0.2 s gap in the trigger station's window", &e, &s);
     const qs_forecast_status_t *x = NULL;
     for (int k = 0; k < s.n_st; k++) if (s.st[k].source == st && s.st[k].t_trigger_ns &&
                                          fabs((double)(s.st[k].t_trigger_ns - e.q[st].t0_ns) * 1e-9 - tr) < 0.02) x = &s.st[k];
     CHECK(x != NULL);
-    if (x) CHECK(x->kind == QS_FC_FALLBACK && x->reason == QS_FCR_GAP && isfinite(x->est_mmi) &&
-                 x->est_mmi == qs_det_onsite_mmi(x->pd_cm) && isnan(x->log10_pga));
+    if (x) CHECK(x->kind == QS_FC_NONE && x->reason == QS_FCR_GAP && isnan(x->est_mmi) && x->level == 0 &&
+                 isnan(x->log10_pga) && x->escalated == 0);
+    CHECK(s.n_esc == 0 && s.max_level < 2 && f.fallbacks == 0);
     free_event(&e);
 }
 
@@ -715,10 +824,12 @@ int main(int argc, char **argv)
     TH_RUN(trigger_before_warmup_reports_none);
     TH_RUN(synthetic_escalation_rules);
     TH_RUN(synthetic_late_reader_unknown_station_timeout);
+    TH_RUN(excluded_window_no_estimate_no_escalation);
+    TH_RUN(rescan_only_when_no_event);
     TH_RUN(ridgecrest_forecast_window_and_timing);
     TH_RUN(level1_decision_model_stop_escalates_after_decision);
     TH_RUN(model_says_level1_no_escalation);
-    TH_RUN(gap_in_window_falls_back);
+    TH_RUN(gap_in_window_no_estimate);
     TH_RUN(decision_after_forecast_escalates_on_arrival);
     TH_RUN(wrong_seq_decision_ignored);
     TH_RUN(timeout_when_station_stops);
