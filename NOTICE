@@ -1,3 +1,19 @@
 QuakeStop uses seismic waveform data from public FDSN data centres. Each record's
-network, data centre, source URL, DOI/licence and retrieval date are listed in
-corpus/out/manifest.json, produced by the corpus builder.
+network, data centre, source URL, DOI/licence and retrieval date are listed in the
+corpus builder's manifest for its set: corpus/out/<set>/manifest.json (the validation
+set's is corpus/out/manifest.json), built from corpus/sets/<set>.json by qs-corpus.
+
+Networks used (the citation each manifest record carries):
+- Caltech/USGS Southern California Seismic Network (SCSN), doi:10.7914/SN/CI; open data via SCEDC FDSN
+- Berkeley Digital Seismic Network (BDSN), UC Berkeley Seismological Laboratory, doi:10.7932/BDSN;
+  open data via NCEDC FDSN
+- USGS Northern California Seismic Network (NCSN); citation: see https://ncedc.org/ncsn/; open data
+  via NCEDC FDSN
+- GEOFON Data Centre, GFZ Potsdam, doi:10.14470/TR560404; open data via GEOFON FDSN (Cianjur hero event)
+
+Event catalogues: NCEDC, SCEDC and USGS (teleseisms), as named per event in corpus/sets/<set>.json;
+the Cianjur origin time and Mw are GEOFON's, entered by hand (epicentre approximate). Processing
+(corpus/quakestop_corpus/manifest.py, convert.py): instrument response removed, broadband velocity
+differentiated to acceleration, resampled to 100 Hz (polyphase), written as .qsr replay files in
+m/s^2. The glitch class injects one fault (a spike, a NaN gap or a flatline) into real records,
+as each event's "fault" entry in corpus/sets/validation.json says.

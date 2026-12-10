@@ -1,15 +1,67 @@
 # QuakeStop
 
-An earthquake safe-stop controller for a metro line, running on **QNX 8.0**. Real seismometer recordings go in; a deterministic decision comes out; trains brake, station elevators and escalators park, and platform doors hold, on time while the rest of the box is overloaded or failing.
+An earthquake early-warning safe-stop controller for a metro line, running as C processes on **QNX 8.0**. It replays real seismometer recordings, decides from the first seconds of P-wave shaking whether to slow or stop, and commands trains, elevators, escalators and platform doors to a safe state, while a CPU hog, a dead process or a flat-lined sensor is injected on the same box.
 
-> Work in progress for the QNX Global Hackathon 2026. Build and run instructions land with the first runnable target build.
+## Build and run
+
+Requirements: QNX SDP 8.0 (qcc) on Windows, the QNX 8.0 Quick Start Target Image (QSTI) for x86_64 run in QEMU/KVM inside a WSL2 Ubuntu 24.04 distro (`qnx-ubuntu`), Git Bash, Node.js and pnpm.
+
+One-time setup:
+1. `wsl.exe -d qnx-ubuntu -u root -- bash /mnt/c/.../app/scripts/wsl-setup.sh` installs QEMU, socat and the build tools, creates the ssh key `/root/.ssh/qs_qnx` and the ssh alias `qnx` (127.0.0.1:2222).
+2. Install that public key on the target once: over the QEMU serial console (`socat - UNIX-CONNECT:/root/qsti/qemu/serial.sock`), append it to the target's `/root/.ssh/authorized_keys`. Check with `ssh qnx uname -a` in WSL.
+3. Put `QS_TOKEN=<random hex>` in `app/.env` (see `.env.example`). The bridge and the deploy read it; nothing prints it.
+4. `cd console && pnpm install && pnpm build`; `scripts/build-target.sh qnx` (qcc, `-Werror`, output in `target/build/qnx/`).
+
+**Run (one command):** `scripts/run-quakestop.sh` (also `./run-quakestop.sh` in `app/`). It boots QEMU if it is not running, checks SSH (and says how to fix it if it fails), deploys the build and the replay events if they changed, starts the supervisor on the target, then starts the bridge and the console on 127.0.0.1 and prints the console URL (default http://127.0.0.1:4310). `scripts/run-quakestop.sh stop` stops all of it.
+
+**Validation (one command):** `scripts/build-target.sh host` builds and runs the host test suites (gcc in WSL). They replay the 75-event validation set through the same detector and forecaster cores the QNX binaries use and print the tables in "Results". The same set runs on QNX through the console's Validation screen, or from the shell: `scripts/deploy-target.sh --set validation`, then `node scripts/smoke-api.mjs --validate validation` with QuakeStop running.
+
+**Smoke test:** `scripts/smoke.sh` builds everything, deploys, runs the on-target tests (`target/tests/target_smoke.sh`: station_rm, detector, assets, statusd, supervisor and drills, forecaster; about 30 min), starts QuakeStop, then drives it through the console's API: the Ridgecrest replay must reach decision level 2 with at least one train at 0 km/h and its latency budget stored, the Napa replay must not stop, and `drill all` must pass with the same decision as the clean baseline. The last line is `SMOKE OK <commit>`. It stops at the first failure with one line naming it.
+
+## Where QNX is used
+
+Process priorities (SCHED_FIFO) and the reason for each are in `docs/priorities.md`: detector 60, asset controllers 55, station_rm and replayer 50, supervisor 40, statusd 30, telemetry links 25, forecaster 20, CPU hog 15, log threads 10.
+
+- **Resource managers:** `target/station_rm/station_rm.c` serves every seismometer as `/dev/qs/station/<NET>.<STA>` (`resmgr_attach`, `iofunc_func_init`, its own `st_read` / `st_write` / `st_notify` / `st_devctl` handlers, a `thread_pool` at FIFO 50). The detector reads packets with `select()` on these devices; `DCMD_QS_HEALTH` reports a station's health and `DCMD_QS_INJECT` (writer uid or root only) injects the drills' faults.
+- **Named channels at fixed priority:** `name_attach` on `ChannelCreate(_NTO_CHF_FIXED_PRIORITY | _NTO_CHF_DISCONNECT)` channels in `detector/detector.c`, `asset/asset_ctl.c`, `statusd/statusd.c`, `supervisor/supervisor.c` and `forecaster/forecaster.c`, so a server runs at its own priority, never its sender's.
+- **Pulses:** decisions, heartbeats, triggers, escalations, settings reloads and ticks are pulses (`MsgSendPulse`), which never block the sender. Status messages to statusd go through `common/qs_link.c`: a FIFO 25 thread with a bounded `MsgSend` (`TimerTimeout`) and a drop-oldest queue, so a slow peer cannot stall the decision path.
+- **Timers:** `timer_create(CLOCK_MONOTONIC)` with `SIGEV_PULSE_INIT` drives the detector's 50 ms heartbeat to the assets, the assets' 20 ms physics tick, statusd's tick, station_rm's health tick and the supervisor's 50 ms loop. The replayer paces each station's 100 ms packets with absolute-time (`TIMER_ABSTIME`) monotonic timer pulses into a private channel.
+- **Watchdog (fail safe):** the detector sends its heartbeat only while its station loop made progress in the last 150 ms; each asset controller trips its 200 ms watchdog and goes to its safe state when heartbeats stop (`asset/asset_ctl.c`, `asset/asset_core.c`).
+- **Sender checks:** `ConnectClientInfo` on the sender's scoid before acting on a message or pulse: the detector accepts ESCALATE and SETTINGS only from root or the service uid; the forecaster takes TRIGGER and DECISION only from the detector's uid; assets, statusd and the supervisor check every command's sender; dropped pulses are logged and counted.
+- **Privilege drops:** statusd (the only process with a network socket), the forecaster and the replayer drop root after setup: `procmgr_ability` keeps only `PROCMGR_AID_CONNECTION` for the non-root domain, then denies and locks every root ability, followed by `setgroups(0)`, `setgid`, `setuid` (`statusd/statusd.c`, `forecaster/forecaster.c`, `replayer/replayer.c`). The supervisor can also start a child under a non-root uid with `POSIX_SPAWN_SETCRED`. The supervisor, station_rm, the detector and the asset controllers still run as root; they use their `-u` uid only to decide which senders and writers to accept.
+- **Memory locking:** `mlockall(MCL_CURRENT | MCL_FUTURE)` in the detector, asset controllers, statusd, supervisor and forecaster.
+- **Shared memory:** each asset controller keeps a checksummed restart snapshot in `shm_open("/qs_asset_<id>")` (`snap_open`, `snap_write`), so a killed controller resumes in its latched safe state instead of starting fresh.
+- **Supervisor:** `supervisor/supervisor.c` starts every process with `posix_spawn` (`POSIX_SPAWN_SETSCHEDULER | SETSCHEDPARAM`, policy and priority from `procs.conf`), learns of deaths through `procmgr_event_notify_add(PROCMGR_EVENT_PROCESS_DEATH)` and restarts with backoff. The policy (run phases, restarts, drills `cpu_hog`, `kill_forecaster`, `flatline_station`, `kill_asset`, `all`) is the portable `supervisor/sup_core.c`, host-tested with fake process operations. A drill replays a clean baseline, then the same event under the fault, and among its checks requires the same decision level with the latency moved by at most 20 ms.
+- **Forecaster as a native C tree table:** a gradient-boosted tree model (xgboost, trained in Python in `model/train.py`) is exported by `model/export_c.py` to a generated C table, `target/forecaster/gbm_model.c` (200 trees of depth 3: at most 600 comparisons per estimate), evaluated by `forecaster/gbm.c` with no allocation. The C evaluator matches onnxruntime within 1e-5 on 199 rows: the validation features plus rows at split thresholds, NaN and ±inf (measured max difference 5.07e-07; `model/tests/test_export_c.py`, host test_forecaster). The forecaster can only escalate a decision from slow (1) to stop (2), never lower one.
+- **Logging:** `slog2` buffer sets for the detector, the asset controllers and the supervisor. The detector and the assets hand log lines to a FIFO 10 log thread through a ring, so a slow console never stalls the decision path.
+
+## Results
+
+All numbers come from the host test runs of `make HOST=1 test` on the validation set (75 real events: 20 local stops, 39 local no-stops, 10 teleseisms, 6 injected glitches; labels from the site station's measured peak ground acceleration). The full 75-event run on QNX has not been done yet.
+
+| Validation, dense mode (2 of 3 stations vote) | stop correct (TP) | missed (FN) | false stop (FP) | no-stop correct (TN) |
+|---|---|---|---|---|
+| Detector alone | 18 | 2 | 3 | 52 |
+| Detector + forecaster escalation | 19 | 1 | 4 | 51 |
+
+- The forecaster turned one miss into a stop (strong-ncedc-71508850) and added one false stop (scedc-38583335). On 2 events it stopped 0.30 s earlier than the detector's own level-2 decision.
+- Decision latency, from the first station trigger to the level-2 decision, over the 18 detected stops: min 2.91 s, median 2.97 s, max 7.40 s. This counts from the packet that crossed the trigger, so it understates the real latency by up to one packet (about 100 ms).
+- Warning time (strong shaking at the site minus decision time) over those 18 stops: median -0.92 s. At these short station distances the decision usually comes after strong shaking has started at the site; the stop limits how long trains keep running through it.
+- No teleseism or injected glitch caused a stop (teleseisms: 9 no action, 1 slow; glitches: 6 no action). The glitch veto threshold was chosen with the validation set in view, so this is not an independent test of it.
+- Hero events: the 2019 Ridgecrest M7.1 mainshock (hero-ridgecrest-38457511, site MMI 7.60) is stopped by vote 2.96 s after its decided event's first trigger, estimate MMI 6.26. The 2014 Napa M6.0 at the Oakland site (hero-napa-72282711, site MMI 2.84, label no stop) reaches slow only (estimate 3.88 against the stop threshold 4.0).
+- Forecasts are sent a mean 2.959 s after the trigger sample (3 s window).
+
+## Data
+
+Real recordings from public FDSN data centres: SCEDC (Southern California Seismic Network), NCEDC (Berkeley Digital Seismic Network and Northern California Seismic Network) and GEOFON (the Cianjur hero event). Sources, DOIs and licences are in `NOTICE`; each record's network, URL, licence and retrieval date are in the corpus manifest (`corpus/out/<set>/manifest.json`, built from `corpus/sets/<set>.json` by the corpus builder in `corpus/`).
 
 ## Layout
-- `target/` QNX 8.0 processes (C, `qcc`): station resource managers, replayer, detector, asset controllers, forecaster, supervisor, statusd
-- `corpus/` corpus builder: real recordings from public FDSN services (NCEDC, SCEDC, GEOFON, EarthScope)
-- `model/` the escalation-only forecaster (gradient-boosted trees → ONNX)
-- `console/` the operator console (Next.js) and its bridge to the QNX target
-- `scripts/` QEMU, build, deploy and smoke-test scripts
+- `target/` QNX 8.0 processes (C, `qcc`): station_rm, replayer, detector, asset controllers, forecaster, supervisor, statusd, tools; `target/conf/` the line, the processes and the settings
+- `corpus/` corpus builder (Python): fetches, labels and converts the recordings
+- `model/` the escalation-only forecaster: training (xgboost) and the export to the C tree table
+- `console/` the operator console (Next.js) and its bridge to the target (Node, 127.0.0.1 only)
+- `scripts/` QEMU, build, deploy, run and smoke-test scripts
+- `docs/` priorities, process table, line config and the statusd protocol
 
 ## License
-MIT (see `LICENSE`). Third-party data and models keep their own licences (see `NOTICE` and `corpus/manifest.json`).
+MIT (see `LICENSE`). Third-party data keeps its own licences (see `NOTICE`).

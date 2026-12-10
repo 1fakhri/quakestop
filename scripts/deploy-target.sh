@@ -17,22 +17,28 @@
 #   /data/quakestop/procs.conf    target/conf/procs.conf (the supervisor's table; root-owned, 0644)
 #   /data/quakestop/start.sh      target/start.sh (start|stop|restart|status of the supervisor)
 # The supervisor is stopped first (it would restart anything slain under it), then any leftover.
-# Usage: scripts/deploy-target.sh [event_id ...]   (default: $QS_DEPLOY_EVENTS)
+# Usage: scripts/deploy-target.sh [--dry-run] [--set <set_id>] [event_id ...]   (default: $QS_DEPLOY_EVENTS)
+#   --dry-run       checks the build and the events and prints what would be copied; no ssh, nothing written
+#   --set <set_id>  every event of corpus/sets/<set_id>.json (e.g. --set validation: the 75 events the
+#                   console's validation run replays)
 # Events are looked up in corpus/out/<id>/ then corpus/out/hero/<id>/.
 # Transport: scp/ssh over the QEMU forward 127.0.0.1:2222 through the WSL ssh alias `qnx`
 # (Host qnx -> 127.0.0.1:2222, User root, IdentityFile /root/.ssh/qs_qnx; see wsl-setup.sh).
 # From Git Bash on Windows the script re-runs itself inside the WSL distro as root.
 # Environment:
-#   QS_DEPLOY_EVENTS  default events  (hero-cianjur-20221121 hero-napa-72282711 hero-ridgecrest-38457511)
+#   QS_DEPLOY_EVENTS  default events  (hero-cianjur-20221121 hero-napa-72282711 hero-ridgecrest-38457511
+#                     tele-usc000nzvd: every fixture target_smoke.sh uses by default)
 #   QS_SSH_HOST       ssh alias       (default qnx)
 #   QS_SCP_OPTS       extra scp flags (e.g. -O if the target has no sftp-server)
 #   QS_WSL_DIST       WSL distro      (default qnx-ubuntu)
 #   QS_SERVICE_UID    statusd service uid (default 1002; owner of run/)
 #   QS_SERVICE_GID    statusd service gid (default 1002; group of run/, added to /etc/group as quakestop)
 set -euo pipefail
+DRY=0
+if [ "${1:-}" = --dry-run ]; then DRY=1; shift; fi
 
-case "$(uname -s)" in
-  MINGW*|MSYS*|CYGWIN*)
+case "$DRY:$(uname -s)" in
+  0:MINGW*|0:MSYS*|0:CYGWIN*)
     self="$(cd "$(dirname "$0")" && pwd -W)/$(basename "$0")"
     self="${self//\\//}"
     wself="/mnt/$(echo "${self:0:1}" | tr 'A-Z' 'a-z')${self:2}"
@@ -52,9 +58,16 @@ SUID="${QS_SERVICE_UID:-1002}"
 [[ "$SUID" =~ ^[1-9][0-9]{0,4}$ ]] || { echo "bad QS_SERVICE_UID: $SUID" >&2; exit 2; }
 SGID="${QS_SERVICE_GID:-1002}"
 [[ "$SGID" =~ ^[1-9][0-9]{0,4}$ ]] || { echo "bad QS_SERVICE_GID: $SGID" >&2; exit 2; }
-EVENTS=("$@")
+EVENTS=()
+while [ $# -gt 0 ]; do
+  if [ "$1" = --set ]; then
+    [[ "${2:-}" =~ ^[a-z0-9_-]{1,64}$ ]] && [ -f "$HERE/corpus/sets/$2.json" ] || { echo "no such set: ${2:-} (corpus/sets/<id>.json)" >&2; exit 2; }
+    while read -r id; do EVENTS+=("$id"); done < <(grep -o '"event_id": *"[a-z0-9_-]*"' "$HERE/corpus/sets/$2.json" | sed 's/.*"\([a-z0-9_-]*\)"$/\1/')
+    shift 2
+  else EVENTS+=("$1"); shift; fi
+done
 if [ ${#EVENTS[@]} -eq 0 ]; then
-  read -r -a EVENTS <<< "${QS_DEPLOY_EVENTS:-hero-cianjur-20221121 hero-napa-72282711 hero-ridgecrest-38457511}"
+  read -r -a EVENTS <<< "${QS_DEPLOY_EVENTS:-hero-cianjur-20221121 hero-napa-72282711 hero-ridgecrest-38457511 tele-usc000nzvd}"
 fi
 
 BUILD="$HERE/target/build/qnx"
@@ -74,6 +87,19 @@ for ev in "${EVENTS[@]}"; do
 done
 
 echo "deploy -> $HOST:$DEST  (${#BINS[@]} binaries, ${#EVDIRS[@]} events)"
+if [ $DRY -eq 1 ]; then
+  echo "  dry run: nothing is copied"
+  echo "  bin/:    $(for f in "${BINS[@]}"; do printf '%s ' "$(basename "$f")"; done)"
+  for d in "${EVDIRS[@]}"; do
+    n=$(find "$d" -maxdepth 1 -name '*.qsr' | wc -l)
+    [ -f "$d/event.conf" ] && ec="event.conf" || ec="NO event.conf"
+    echo "  corpus/$(basename "$d")/: $n station(s), $ec"
+  done
+  echo "  tests/:  target_smoke.sh;  $DEST/: line.conf policy.conf procs.conf start.sh settings.conf.default"
+  if [ -f "$HERE/.env" ] && grep -q '^QS_TOKEN=..' "$HERE/.env"; then echo "  qs.env:  QS_TOKEN from app/.env (value not shown)"
+  else echo "  qs.env:  app/.env has no QS_TOKEN: statusd would refuse to start" >&2; fi
+  exit 0
+fi
 mk="mkdir -p $DEST/bin $DEST/model $DEST/tests"
 for d in "${EVDIRS[@]}"; do mk="$mk $DEST/corpus/$(basename "$d")"; done
 ssh "$HOST" "$mk"
