@@ -16,15 +16,17 @@ Writes `out/places.json` as `{event_id: {place, source_url, retrieved, catalog_e
 Usage: python -m quakestop_corpus.places [--sets-dir sets] [--out out/places.json] [--refresh]
 """
 import argparse
+import http.client
 import json
 import re
+import socket
 import sys
+import threading
 import time
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlencode
-from urllib.request import Request, urlopen
+from urllib.parse import urlencode, urlsplit
 
 COMCAT = "https://earthquake.usgs.gov/fdsnws/event/1/query"
 GEOFON = "https://geofon.gfz.de/fdsnws/event/1/query"
@@ -156,21 +158,59 @@ MAX_BODY = 2 * 1024 * 1024   # S2 L5: a catalogue answer larger than this is ref
 TOTAL_DEADLINE_S = 60.0      # ... and so is one that takes longer than this in total (timeout alone is per read)
 
 
+def _connect(url, timeout):
+    """(connection, request path) for a fixed catalogue URL; the TCP/TLS connect is bounded by `timeout`."""
+    u = urlsplit(url)
+    cls = http.client.HTTPSConnection if u.scheme == "https" else http.client.HTTPConnection
+    conn = cls(u.hostname, u.port, timeout=timeout)
+    conn.connect()
+    return conn, (u.path or "/") + (f"?{u.query}" if u.query else "")
+
+
 def http_get(url, timeout=30, max_bytes=MAX_BODY, deadline_s=TOTAL_DEADLINE_S, clock=time.monotonic):
-    req = Request(url, headers={"User-Agent": USER_AGENT, "Accept": "application/json, text/plain"})
+    """GET `url`: at most `max_bytes`, and done within `deadline_s` in total, whatever the transfer encoding.
+    A timer shuts the socket down at the deadline, so no recv (status line, headers, a chunk-size line, a body
+    read) can outlive it. Redirects are refused: the catalogue URLs are fixed."""
     end = clock() + deadline_s
+    conn, path = _connect(url, timeout)
+    sock = conn.sock          # kept: http.client sets conn.sock to None once a `Connection: close` response arrives
+    fired = threading.Event()
+
+    def _expire():
+        fired.set()
+        try:
+            sock.shutdown(socket.SHUT_RDWR)   # a blocked recv returns at once
+        except (OSError, AttributeError):
+            pass
+
+    timer = threading.Timer(deadline_s, _expire)
+    timer.daemon = True
+    timer.start()
     chunks, total = [], 0
-    with urlopen(req, timeout=timeout) as r:  # noqa: S310 (fixed https catalogue hosts)
+    try:
+        conn.request("GET", path, headers={"User-Agent": USER_AGENT, "Accept": "application/json, text/plain"})
+        r = conn.getresponse()
+        if r.status != 200:
+            raise HTTPError(url, r.status, r.reason, r.msg, None)
         while True:
-            if clock() > end:
+            if fired.is_set() or clock() > end:
                 raise TimeoutError(f"response from {url} took over {deadline_s:g} s")
-            c = r.read1(min(65536, max_bytes + 1 - total))   # one underlying read: the deadline is checked per chunk, not per 64 KiB
+            c = r.read1(min(65536, max_bytes + 1 - total))
             if not c:
+                if fired.is_set():          # a shutdown looks like an end of stream
+                    raise TimeoutError(f"response from {url} took over {deadline_s:g} s")
                 break
             total += len(c)
             if total > max_bytes:
                 raise OSError(f"response from {url} is over {max_bytes} bytes")
             chunks.append(c)
+    except (OSError, http.client.HTTPException) as e:
+        if fired.is_set() and not isinstance(e, TimeoutError):
+            raise TimeoutError(f"response from {url} took over {deadline_s:g} s") from e
+        raise
+    finally:
+        timer.cancel()
+        conn.close()
     return b"".join(chunks).decode("utf-8", "replace")
 
 

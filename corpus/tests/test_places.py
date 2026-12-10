@@ -1,11 +1,13 @@
 """places.py: catalogue place names, with no network (the HTTP getter is a stub)."""
 import json
+import socket
+import threading
+import time
 from datetime import date
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 
 import pytest
 
-from quakestop_corpus import places as places_mod
 from quakestop_corpus.places import (build_places, clean_place, comcat_id, comcat_url, http_get, parse_comcat,
                                      parse_geofon, place_for)
 
@@ -121,48 +123,98 @@ def test_clean_place_refuses_c1_controls_and_bidi_format_characters():
         assert clean_place(ok) == ok
 
 
-class _Resp:
-    """A stub response: only read1 exists, as on http.client.HTTPResponse's slow path (read(n) would block for n bytes)."""
+class _Server:
+    """A local HTTP server whose handler is a function (sock) -> None, so a test controls every byte and delay."""
 
-    def __init__(self, data, drip=None):
-        self.data, self.pos, self.drip = data, 0, drip
+    def __init__(self, handler):
+        self.srv = socket.socket()
+        self.srv.bind(("127.0.0.1", 0))
+        self.srv.listen(4)
+        self.url = f"http://127.0.0.1:{self.srv.getsockname()[1]}/q?a=1"
+        self.handler = handler
+        self.t = threading.Thread(target=self._run, daemon=True)
+        self.t.start()
 
-    def read1(self, n=-1):
-        n = len(self.data) - self.pos if n is None or n < 0 else n
-        if self.drip:
-            n = min(n, self.drip)
-        c = self.data[self.pos:self.pos + n]
-        self.pos += len(c)
-        return c
+    def _run(self):
+        while True:
+            try:
+                c, _ = self.srv.accept()
+            except OSError:
+                return
+            threading.Thread(target=self._one, args=(c,), daemon=True).start()
 
-    def __enter__(self):
-        return self
+    def _one(self, c):
+        try:
+            c.settimeout(10)
+            buf = b""
+            while b"\r\n\r\n" not in buf:
+                buf += c.recv(4096)
+            self.handler(c)
+        except OSError:
+            pass
+        finally:
+            c.close()
 
-    def __exit__(self, *a):
-        return False
+    def close(self):
+        self.srv.close()
 
 
-def test_http_get_caps_the_body_and_the_total_time(monkeypatch):
-    """L5: a chunked read with a byte cap and a total monotonic deadline."""
-    monkeypatch.setattr(places_mod, "urlopen", lambda req, timeout=0: _Resp(b"x" * 1000))
-    assert http_get("https://h/x") == "x" * 1000
-    with pytest.raises(OSError):
-        http_get("https://h/x", max_bytes=999)
-    assert len(http_get("https://h/x", max_bytes=1000)) == 1000
-    monkeypatch.setattr(places_mod, "urlopen", lambda req, timeout=0: _Resp(b"y" * (places_mod.MAX_BODY + 1)))
-    with pytest.raises(OSError):
-        http_get("https://h/x")
-    # a slow drip (1 byte per read, 1 s per read on the fake clock): the total deadline stops it long before the end
-    now = [0.0]
-    reads = [0]
+def _ok(body):
+    return lambda c: c.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\nConnection: close\r\n\r\n" % len(body) + body)
 
-    class Drip(_Resp):
-        def read1(self, n=-1):
-            reads[0] += 1
-            now[0] += 1.0
-            return super().read1(n)
 
-    monkeypatch.setattr(places_mod, "urlopen", lambda req, timeout=0: Drip(b"z" * 200000, drip=1))
-    with pytest.raises(TimeoutError):
-        http_get("https://h/x", deadline_s=10, clock=lambda: now[0])
-    assert reads[0] <= 12
+def test_http_get_reads_the_body_and_caps_its_size():
+    """L5: the 2 MiB cap (here a small one); a non-200 status is an HTTPError, a redirect is refused."""
+    srv = _Server(_ok(b"x" * 1000))
+    try:
+        assert http_get(srv.url) == "x" * 1000
+        assert len(http_get(srv.url, max_bytes=1000)) == 1000
+        with pytest.raises(OSError):
+            http_get(srv.url, max_bytes=999)
+    finally:
+        srv.close()
+    srv = _Server(lambda c: c.sendall(b"HTTP/1.1 302 Found\r\nLocation: http://elsewhere/\r\nContent-Length: 0\r\n\r\n"))
+    try:
+        with pytest.raises(HTTPError):
+            http_get(srv.url)
+    finally:
+        srv.close()
+
+
+def _drip(c, data, gap=0.1):
+    for i in range(len(data)):
+        c.sendall(data[i:i + 1])
+        time.sleep(gap)
+
+
+@pytest.mark.parametrize("what", ["body", "chunk-size line", "header line"])
+def test_http_get_total_deadline_binds_a_slow_drip_in_any_framing(what):
+    """N1: one byte at a time under a short deadline must fail by the deadline: a timer shuts the socket down,
+    so a blocked readline (chunk-size line, header) cannot outlive it either."""
+    def handler(c):
+        if what == "body":
+            c.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 100000\r\nConnection: close\r\n\r\n")
+            _drip(c, b"z" * 1000)
+        elif what == "chunk-size line":
+            c.sendall(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n")
+            _drip(c, b"0000000000000000000000000000000000000000000000000000000000000000000000000000")
+        else:
+            c.sendall(b"HTTP/1.1 200 OK\r\n")
+            _drip(c, b"X-Slow: " + b"a" * 1000)
+    srv = _Server(handler)
+    t0 = time.monotonic()
+    try:
+        with pytest.raises(TimeoutError):
+            http_get(srv.url, deadline_s=0.5, timeout=30)
+    finally:
+        srv.close()
+    assert time.monotonic() - t0 < 3.0
+
+
+def test_http_get_chunked_response_reads_normally():
+    srv = _Server(lambda c: c.sendall(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+                                      b"5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n"))
+    try:
+        assert http_get(srv.url) == "hello world"
+    finally:
+        srv.close()
