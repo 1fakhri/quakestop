@@ -94,6 +94,7 @@ export function SettingsScreen({ policy }: { policy: PolicyInfo }) {
               stations={stations.length}
               blocked={blocked}
               fullRun={fullRun}
+              targetRev={s.state?.settings_rev}
               onSave={(patch) => store.command("settings", [patch])}
               onValidate={async () => {
                 const r = await store.command("validate", [SET_ID]);

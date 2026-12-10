@@ -26,12 +26,18 @@ export interface SettingsFormProps {
   onValidate: () => Promise<CmdResult>;
   /** the full validation set, for the offer after a save */
   fullRun?: { events: number; durationMs: number };
+  /** the target's settings_rev from its state line: the baseline when only hello settings (no revision) are known */
+  targetRev?: number;
+  /** how long a save waits before it offers retry / stop waiting (ms) */
+  confirmMs?: number;
 }
 
 type Phase =
   | { k: "idle" }
   | { k: "sending" }
-  | { k: "pending"; fromN: number; slow: boolean; detail?: string }
+  // fromRev: the revision active when the save was sent; patch: what it asked for. Only a later revision that
+  // carries the patch is "applied", only a later rejected_rev is "rejected"; a hello means "reconnected, check".
+  | { k: "pending"; fromN: number; fromRev?: number; patch: Record<string, number | boolean>; slow: boolean; reconnected: boolean; detail?: string }
   | { k: "applied"; rev?: number; hash: string }
   | { k: "rejected"; rev?: number; keptRev?: number; detail?: string }
   | { k: "refused"; message: string };
@@ -46,7 +52,17 @@ function refusal(r: CmdResult): string {
   return `The save failed (${r.error ?? `HTTP ${r.status}`}). Nothing was changed.`;
 }
 
-export function SettingsForm({ info, stations, blocked, onSave, onValidate, fullRun }: SettingsFormProps) {
+/** The active values carry every key of the patch (numbers compared to float precision: the target echoes f32s). */
+export function carriesPatch(values: Record<string, unknown> | null, patch: Record<string, number | boolean>): boolean {
+  if (!values) return false;
+  return Object.entries(patch).every(([k, v]) => {
+    const got = values[k];
+    if (typeof v === "boolean") return got === v || got === (v ? 1 : 0);
+    return typeof got === "number" && Math.abs(got - v) <= 1e-6 * Math.max(1, Math.abs(v));
+  });
+}
+
+export function SettingsForm({ info, stations, blocked, onSave, onValidate, fullRun, targetRev, confirmMs = CONFIRM_MS }: SettingsFormProps) {
   const active = info?.values ?? null;
   const [values, setValues] = useState<FormValues>(() => formFrom(active));
   const [touched, setTouched] = useState<Record<string, boolean>>({});
@@ -71,16 +87,17 @@ export function SettingsForm({ info, stations, blocked, onSave, onValidate, full
 
   useEffect(() => {
     if (phase.k !== "pending" || phase.slow) return;
-    const id = setTimeout(() => setPhase((p) => (p.k === "pending" ? { ...p, slow: true } : p)), CONFIRM_MS);
+    const id = setTimeout(() => setPhase((p) => (p.k === "pending" ? { ...p, slow: true } : p)), confirmMs);
     return () => clearTimeout(id);
-  }, [phase]);
+  }, [phase, confirmMs]);
 
   const set = (k: string, v: string | boolean) => {
     setValues((prev) => ({ ...prev, [k]: v }));
     if (phase.k === "applied" || phase.k === "refused" || phase.k === "rejected") setPhase({ k: "idle" });
   };
   const showErr = (k: string) => (attempted || touched[k]) && errors[k];
-  const busy = phase.k === "sending" || phase.k === "pending";
+  // waiting blocks a second save only until the slow timeout or a reconnect; then retry or stop waiting
+  const busy = phase.k === "sending" || (phase.k === "pending" && !phase.slow && !phase.reconnected);
   const canSave = dirty && !blocked && !busy;
 
   const submit = async (e: React.FormEvent) => {
@@ -92,27 +109,43 @@ export function SettingsForm({ info, stations, blocked, onSave, onValidate, full
       return;
     }
     if (!canSave) return;
-    const fromN = info?.n ?? 0; // captured before the reply: the settings line can arrive first
+    // captured before the reply: the settings line can arrive first
+    const fromN = info?.n ?? 0;
+    const fromRev = info?.rev ?? targetRev;
+    const sent = patch;
     setPhase({ k: "sending" });
-    const r = await onSave(patch);
+    const r = await onSave(sent);
     if (!r.ok) {
       setPhase({ k: "refused", message: refusal(r) });
       return;
     }
-    setPhase((p) => (p.k === "sending" ? { k: "pending", fromN, slow: false, detail: r.detail } : p));
+    setPhase((p) => (p.k === "sending" ? { k: "pending", fromN, fromRev, patch: sent, slow: false, reconnected: false, detail: r.detail } : p));
   };
 
-  // resolve a pending save on the first settings message after it was sent (it may land before the reply)
+  // resolve a pending save from the settings messages that arrive after it was sent (one may land before the reply)
+  const seenN = useRef(0);
   useEffect(() => {
-    if (phase.k !== "pending" || !info || info.n <= phase.fromN) return;
-    if (info.rejectedRev !== undefined) setPhase({ k: "rejected", rev: info.rejectedRev, keptRev: info.rev, detail: info.detail });
-    else {
+    if (phase.k !== "pending" || !info || info.n <= Math.max(phase.fromN, seenN.current)) return;
+    seenN.current = info.n;
+    const later = (rev: number | undefined) => rev !== undefined && (phase.fromRev === undefined || rev > phase.fromRev);
+    if (info.fromHello) {
+      if (!phase.reconnected) setPhase({ ...phase, reconnected: true });
+      return;
+    }
+    if (later(info.rejectedRev)) {
+      setPhase({ k: "rejected", rev: info.rejectedRev, keptRev: info.rev, detail: info.detail });
+      return;
+    }
+    if (info.rejectedRev === undefined && later(info.rev) && carriesPatch(info.values, phase.patch)) {
       setPhase({ k: "applied", rev: info.rev, hash: info.hash });
       setValues(formFrom(info.values));
       setTouched({});
       setAttempted(false);
     }
+    // anything else (a resend, another client's save, an older rejection) leaves the save pending
   }, [phase, info]);
+
+  const stopWaiting = () => setPhase({ k: "idle" });
 
   const discard = () => {
     setValues(formFrom(active));
@@ -166,7 +199,7 @@ export function SettingsForm({ info, stations, blocked, onSave, onValidate, full
 
       {/* sticky: the outcome of a save stays in view next to the button that caused it */}
       <div className="sticky bottom-14 z-[2] -mx-4 mt-6 border-t border-divider bg-panel px-4 pb-1 pt-3 md:bottom-0">
-        <Outcome phase={phase} fullRun={fullRun} runState={runState} onRun={startRun} />
+        <Outcome phase={phase} fullRun={fullRun} runState={runState} onRun={startRun} onStopWaiting={stopWaiting} />
         <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
           <p className="min-w-0 flex-1 text-body text-ink-2" aria-live="polite">
             {blocked ? (
@@ -202,17 +235,48 @@ export function SettingsForm({ info, stations, blocked, onSave, onValidate, full
   );
 }
 
-function Outcome({ phase, fullRun, runState, onRun }: { phase: Phase; fullRun?: SettingsFormProps["fullRun"]; runState: { busy: boolean; error?: string }; onRun: () => void }) {
+function Outcome({
+  phase,
+  fullRun,
+  runState,
+  onRun,
+  onStopWaiting,
+}: {
+  phase: Phase;
+  fullRun?: SettingsFormProps["fullRun"];
+  runState: { busy: boolean; error?: string };
+  onRun: () => void;
+  onStopWaiting: () => void;
+}) {
   if (phase.k === "sending" || phase.k === "pending") {
+    const pending = phase.k === "pending";
+    const reconnected = pending && phase.reconnected;
     return (
       <div role="status" className="mb-3 flex items-start gap-2 rounded-panel border border-hairline bg-raised px-4 py-3 text-body">
-        <CircleNotchIcon size={16} weight={iconWeight(16)} className="mt-px shrink-0 text-ink-2" aria-hidden />
-        <div className="min-w-0">
-          <p className="text-ink">{phase.k === "sending" ? "Sending to statusd…" : "Sent. Waiting for the detector to apply the new revision."}</p>
-          {phase.k === "pending" && phase.slow && (
-            <p className="mt-0.5 text-ink-2">No confirmation yet. statusd accepted the command; the detector confirms when it reads its settings{phase.detail ? ` (${phase.detail})` : ""}.</p>
+        {reconnected ? (
+          <WarningIcon size={16} weight={iconWeight(16)} className="mt-px shrink-0 text-serious" aria-hidden />
+        ) : (
+          <CircleNotchIcon size={16} weight={iconWeight(16)} className="mt-px shrink-0 text-ink-2" aria-hidden />
+        )}
+        <div className="min-w-0 flex-1">
+          <p className="text-ink">
+            {!pending
+              ? "Sending to statusd…"
+              : reconnected
+                ? "The target reconnected while this save was pending. Check whether it took effect: the active values are shown next to each field."
+                : "Sent. Waiting for the detector to apply the new revision."}
+          </p>
+          {pending && phase.slow && !reconnected && (
+            <p className="mt-0.5 text-ink-2">
+              No confirmation yet. statusd accepted the command; the detector confirms when it reads its settings{phase.detail ? ` (${phase.detail})` : ""}. Save again to retry, or stop waiting.
+            </p>
           )}
         </div>
+        {pending && (phase.slow || reconnected) && (
+          <Button size="sm" variant="ghost" onClick={onStopWaiting}>
+            Stop waiting
+          </Button>
+        )}
       </div>
     );
   }

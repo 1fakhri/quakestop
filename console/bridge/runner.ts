@@ -14,7 +14,8 @@ export interface RunOptions {
   store: Store;
   setId: string;
   corpusDir?: string;
-  timeoutMs?: number; // per event, default 120 s
+  /** per-event timeout override (tests); default eventTimeoutMs(the recording's length) */
+  timeoutMs?: number;
   graceMs?: number; // wait for budget/event after `replay end`, default 2000
   /** run only the set's events of these corpus classes (manifest `class`); absent = all */
   classes?: string[];
@@ -26,6 +27,17 @@ interface SetEvent {
   expected: "stop" | "no_stop";
   /** corpus manifest class (local_stop, local_no_stop, teleseism, glitch) */
   class?: string;
+  /** recording length (manifest n_samples at 100 Hz): a replay runs this long at 1x */
+  duration_s?: number;
+}
+
+/** The corpus's recording length when the manifest does not give one (150 s at 100 Hz). */
+export const DEFAULT_RECORDING_S = 150;
+
+/** Per-event replay timeout: 1.2 x the recording + 30 s (statusd replays at 1x, then closes the event). */
+export function eventTimeoutMs(durationS: number | undefined): number {
+  const d = typeof durationS === "number" && Number.isFinite(durationS) && durationS > 0 ? durationS : DEFAULT_RECORDING_S;
+  return Math.round((1.2 * d + 30) * 1000);
 }
 
 export function canonicalJson(v: unknown): string {
@@ -55,10 +67,12 @@ export function loadSet(corpusDir: string, setId: string): SetEvent[] {
   const manifest = existsSync(manPath) ? readJson(manPath) : undefined;
   const labels = new Map<string, string>();
   const classes = new Map<string, string>();
+  const durations = new Map<string, number>();
   if (manifest?.set_id === setId)
     for (const e of manifest.events ?? []) {
       labels.set(e.event_id, e.expected);
       if (typeof e.class === "string") classes.set(e.event_id, e.class);
+      if (typeof e.n_samples === "number" && e.n_samples > 0) durations.set(e.event_id, e.n_samples / 100);
     }
   const out: SetEvent[] = [];
   for (const e of set.events ?? []) {
@@ -66,7 +80,7 @@ export function loadSet(corpusDir: string, setId: string): SetEvent[] {
     const expected = e.expected ?? labels.get(id);
     if (typeof id !== "string" || !ID_RE.test(id)) throw new Error(`set ${setId}: invalid event id`);
     if (expected !== "stop" && expected !== "no_stop") throw new Error(`set ${setId}: no expected label for ${id} (build the corpus manifest)`);
-    out.push({ id, expected, class: classes.get(id) });
+    out.push({ id, expected, class: classes.get(id), duration_s: durations.get(id) });
   }
   if (out.length === 0) throw new Error(`set ${setId} has no events`);
   return out;
@@ -110,9 +124,9 @@ async function replayOne(client: StatusdClient, ev: SetEvent, timeoutMs: number,
       let warning: number | null = null;
       if (decided === "stop" && budget) {
         const b = budget as any;
-        // protocol: budget.warning_s = strong shaking at the site - the level-2 decision (null: never strong)
-        if ("warning_s" in b) warning = typeof b.warning_s === "number" && Number.isFinite(b.warning_s) ? b.warning_s : null;
-        else if ([b.wave_s, b.vote_s, b.link_ms].every((x) => typeof x === "number")) warning = b.wave_s - b.vote_s - b.link_ms / 1000 - (worstUs ?? 0) / 1e6;
+        // protocol: budget.warning_s = strong shaking at the site - the level-2 decision (null: never strong).
+        // Absent: unknown, recorded as null (never derived from the other budget terms).
+        if (typeof b.warning_s === "number" && Number.isFinite(b.warning_s)) warning = b.warning_s;
       }
       if (outcome === "timeout") detail = `no replay end within ${Math.round(timeoutMs / 1000)} s`;
       else if (outcome === "disconnected") detail = "statusd disconnected";
@@ -182,7 +196,6 @@ export async function runValidation(opts: RunOptions): Promise<ValidationRun> {
   const all = loadSet(opts.corpusDir ?? DEFAULT_CORPUS_DIR, setId);
   const events = opts.classes ? all.filter((e) => e.class !== undefined && opts.classes!.includes(e.class)) : all;
   if (events.length === 0) throw new Error(`set ${setId} has no events of class ${opts.classes?.join(", ")}`);
-  const timeoutMs = opts.timeoutMs ?? 120_000;
   const run: ValidationRun = {
     id: `run-${Date.now().toString(36)}-${randomBytes(3).toString("hex")}`,
     set_id: setId,
@@ -204,7 +217,7 @@ export async function runValidation(opts: RunOptions): Promise<ValidationRun> {
   for (const ev of events) {
     run.current = ev.id;
     publish();
-    const { result, aborted } = await replayOne(client, ev, timeoutMs, opts.graceMs ?? 2000);
+    const { result, aborted } = await replayOne(client, ev, opts.timeoutMs ?? eventTimeoutMs(ev.duration_s), opts.graceMs ?? 2000);
     run.results.push(result);
     if (aborted) {
       run.status = "error";

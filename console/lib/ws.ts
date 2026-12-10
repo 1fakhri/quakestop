@@ -263,6 +263,7 @@ export function reduce(s: ConsoleState, a: Action): ConsoleState {
       if (num(msg.settings_rev) !== undefined) info.rev = msg.settings_rev;
       if (num(msg.rejected_rev) !== undefined) info.rejectedRev = msg.rejected_rev;
       if (typeof msg.detail === "string") info.detail = msg.detail;
+      if (msg.from_hello === true) info.fromHello = true;
       return { ...s, settings: info };
     }
     case "line":

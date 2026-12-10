@@ -5,7 +5,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ShieldIcon } from "@phosphor-icons/react";
 import type { EventWaves, HelloStation, ProcessLine, StoredEvent, WaveStation } from "@/lib/types";
-import { ZERO_LABEL, finalLevel, placeLabels, ticksOf, timelineOf, tracesExtent, type LaneMark } from "@/lib/review";
+import { FORECAST_REASON, ZERO_LABEL, finalLevel, modelLabel, placeLabels, ticksOf, timelineOf, tracesExtent, type LaneMark } from "@/lib/review";
 import { LEVEL_LABEL } from "@/lib/status";
 import { fmtRel } from "@/lib/format";
 import { ns } from "@/lib/ws";
@@ -217,13 +217,27 @@ export function EventTimeline({ event, waves, wavesStatus, onRetryWaves, station
               </span>
               {escalated && <StatusPill kind="decision" label="Escalated by AI · slow → stop" />}
               {forecasts.length > 0 ? (
-                forecasts.map((f, i) => (
-                  <span key={i} className="text-body text-ink">
-                    MMI <span className="font-mono">{typeof f.est_mmi === "number" ? f.est_mmi.toFixed(1) : "–"}</span> est.
-                    {f.model && <span className="text-ink-3"> · {f.model}</span>}
-                    {!escalated && <span className="text-ink-2"> · {f.changed ? "escalated slow → stop" : "no change"}</span>}
-                  </span>
-                ))
+                forecasts.map((f, i) => {
+                  const none = f.model === "none" || f.est_mmi === null;
+                  const why = f.reason ? FORECAST_REASON[f.reason] ?? f.reason : undefined;
+                  const model = modelLabel(f.model);
+                  // what it changed: accepted (changed), requested but not accepted, or nothing
+                  const effect = f.changed ? "escalated slow → stop" : f.escalation_sent ? "escalation requested, not accepted" : "no change";
+                  return (
+                    <span key={i} className="text-body text-ink">
+                      {none ? (
+                        <>No estimate{why && <span className="text-ink-2"> ({why})</span>}</>
+                      ) : (
+                        <>
+                          MMI <span className="font-mono">{typeof f.est_mmi === "number" ? f.est_mmi.toFixed(1) : "–"}</span> est.
+                          {model && <span className="text-ink-3"> · {model}</span>}
+                          {why && <span className="text-ink-2"> ({why})</span>}
+                        </>
+                      )}
+                      {!escalated && <span className={f.escalation_sent && !f.changed ? "text-ink" : "text-ink-2"}> · {effect}</span>}
+                    </span>
+                  );
+                })
               ) : (
                 <span className="text-body text-ink-3">{escalated ? "Forecast details not in the event record." : "No forecast reported for this event."}</span>
               )}

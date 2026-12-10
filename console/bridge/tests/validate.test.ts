@@ -136,7 +136,7 @@ describe("runValidation", () => {
     ];
     await setup(
       {
-        "s-ok": { level: 2, worst_us: 800 },
+        "s-ok": { level: 2, worst_us: 800, warning_s: 3.5 },
         "s-ok2": { level: 2, worst_us: 1500 },
         "n-ok": { level: 1, worst_us: 0 }, // level 1 only: not a stop
         "n-fs": { level: 2, worst_us: 300 },
@@ -158,7 +158,9 @@ describe("runValidation", () => {
     expect(run.status).toBe("done");
     expect(run.results.map((r) => r.got)).toEqual(["stop", "stop", "no_stop", "stop", "no_stop", "timeout"]);
     expect(run.results[0]).toMatchObject({ event_id: "s-ok", expected: "stop", decide_to_cmd_us: 800 });
-    expect(run.results[0].warning_s).toBeGreaterThan(0);
+    expect(run.results[0].warning_s).toBe(3.5);
+    // no budget.warning_s: the warning is unknown (null), never derived from the other budget terms
+    expect(run.results[1].warning_s).toBeNull();
     // replays were sequential, one per event, in order
     expect(fake!.received.filter((m) => m.cmd === "replay").map((m) => m.args[0])).toEqual(evs.map((e) => e.id));
     // the timed-out replay was followed by a best-effort stop
@@ -216,10 +218,10 @@ describe("runValidation", () => {
   });
 
   it("tolerates `replay end` arriving before `budget` (keeps latency and warning)", async () => {
-    await setup({ a: { level: 2, worst_us: 700, order: "reversed" } });
+    await setup({ a: { level: 2, worst_us: 700, order: "reversed", warning_s: 2.25 } });
     const run = await runValidation({ client: client!, store: new Store(":memory:"), setId: "t", corpusDir: corpus([{ id: "a", expected: "stop" }]), timeoutMs: 2000 });
     expect(run.results[0]).toMatchObject({ got: "stop", decide_to_cmd_us: 700 });
-    expect(run.results[0].warning_s).toBeGreaterThan(0);
+    expect(run.results[0].warning_s).toBe(2.25);
     expect(run.summary.worst_decide_to_cmd_us).toBe(700);
   });
 

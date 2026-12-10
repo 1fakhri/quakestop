@@ -53,7 +53,8 @@ const MAX_WAVE_STATIONS = 8;
 function settingsMsg(l: Line | Hello, fromHello: boolean): Record<string, unknown> {
   const settings = (l as Record<string, unknown>).settings;
   const msg: Record<string, unknown> = { kind: "settings", settings: settings ?? null, settings_hash: settingsHash(settings) };
-  if (!fromHello) {
+  if (fromHello) msg.from_hello = true;
+  else {
     const { settings_rev, rejected_rev, detail } = l as Record<string, unknown>;
     if (typeof settings_rev === "number") msg.settings_rev = settings_rev;
     if (typeof rejected_rev === "number") msg.rejected_rev = rejected_rev;

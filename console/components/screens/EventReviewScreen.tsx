@@ -261,10 +261,14 @@ function Review({ ev, waves, onRetryWaves, phase, onReplay }: {
                 )}
               </>
             ) : (
-              <p className="text-body text-ink-3">No budget: without a decision there is nothing to time.</p>
+              <p className="text-body text-ink-3">
+                {ev.decision
+                  ? "Decided, but the target sent no complete budget for this event (wave travel, vote and decision → command), so its timing is not shown."
+                  : "No budget: without a decision there is nothing to time."}
+              </p>
             )}
           </Panel>
-          <Panel title="Process restarts">
+          <Panel title="Process restarts · this session">
             <Restarts processes={processes} />
           </Panel>
         </div>

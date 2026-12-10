@@ -57,15 +57,20 @@ export function filterRows(rows: Row[], cls: string): Row[] {
   return cls === "all" ? rows : rows.filter((r) => r.class === cls);
 }
 
-/** ms left in a running run: observed time per event once one is done, else the recordings' lengths. */
+/**
+ * ms left in a running run, weighted by recording length (a replay runs its recording at 1x): the queued
+ * recordings in full, plus what is left of the one in flight. Time into the one in flight = elapsed minus the
+ * recordings already played (refused events took no replay time).
+ */
 export function etaMs(run: ValidationRunView, rows: Row[], now: number): number | undefined {
   if (run.status !== "running") return undefined;
-  const left = rows.filter((r) => r.outcome === "running" || r.outcome === "queued");
+  const dur = (r: Row) => (r.meta?.duration_s ?? DEFAULT_RECORD_S) * 1000;
   const elapsed = Math.max(0, now - run.started_at);
-  const doneN = run.results.length;
-  if (doneN > 0) return Math.round((elapsed / doneN) * left.length);
-  const total = left.reduce((acc, r) => acc + (r.meta?.duration_s ?? DEFAULT_RECORD_S) * 1000, 0);
-  return Math.max(0, total - elapsed);
+  const played = rows.filter((r) => r.result && r.result.got !== "error").reduce((a, r) => a + dur(r), 0);
+  const queued = rows.filter((r) => r.outcome === "queued").reduce((a, r) => a + dur(r), 0);
+  const cur = rows.find((r) => r.outcome === "running");
+  const curLeft = cur ? Math.max(0, dur(cur) - Math.max(0, elapsed - played)) : 0;
+  return Math.round(queued + curLeft);
 }
 
 /** "3 h 08 m", "12 m", "< 1 m". */
@@ -80,7 +85,7 @@ export function fmtDuration(ms: number | undefined): string {
 /** Total replay time of a list of set events at 1x. */
 export function setDurationMs(events: SetEventView[], corpus: CorpusEvent[]): number {
   const meta = new Map(corpus.map((c) => [c.id, c]));
-  return events.reduce((acc, e) => acc + (meta.get(e.id)?.duration_s ?? DEFAULT_RECORD_S) * 1000, 0);
+  return events.reduce((acc, e) => acc + (e.duration_s ?? meta.get(e.id)?.duration_s ?? DEFAULT_RECORD_S) * 1000, 0);
 }
 
 /** Local date-time "2026-12-10 04:31". */

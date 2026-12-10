@@ -103,7 +103,9 @@ export interface StoredEvent {
   picks?: { station: string; t: string | number }[];
   vote?: { k?: number; n?: number; stations?: string[] };
   decision?: { t?: string | number; mode?: string; level?: Level; intensity?: number };
-  forecast?: { est_mmi?: number; model?: string; changed?: boolean }[];
+  /** statusd keeps the latest forecast: {model, est_mmi, level, station, changed, t}; `reason` and
+   *  `escalation_sent` are on the forecast line and shown only when an event carries them */
+  forecast?: { est_mmi?: number | null; model?: string; changed?: boolean; level?: Level; station?: string; reason?: string; escalation_sent?: boolean }[];
   commands?: EventCommand[];
   budget?: Budget & { warning_s?: number | null };
   final_level?: Level;
@@ -133,7 +135,7 @@ export type BridgeMsg =
   | { kind: "state"; state: StateLine | null; hello: Hello | null }
   | { kind: "event"; event: StoredEvent }
   | { kind: "run"; run: unknown }
-  | { kind: "settings"; settings: Record<string, unknown> | null; settings_hash: string; settings_rev?: number; rejected_rev?: number; detail?: string }
+  | { kind: "settings"; settings: Record<string, unknown> | null; settings_hash: string; settings_rev?: number; rejected_rev?: number; detail?: string; from_hello?: true }
   | { kind: "line"; line: WireLine }
   | { kind: "wave"; waves: WaveChunk[] };
 
@@ -152,6 +154,8 @@ export interface CorpusEvent {
   /** recording length; a replay runs this long at 1x */
   duration_s?: number;
   site_mmi?: number;
+  /** "epicentral": the site sits at the epicentre, so its distance is not meaningful */
+  site_mode?: "fixed" | "epicentral";
 }
 
 /** The active settings as the bridge reports them (kind "settings"). */
@@ -164,6 +168,8 @@ export interface SettingsInfo {
   /** the detector refused this revision; `values` is the unchanged old object */
   rejectedRev?: number;
   detail?: string;
+  /** from the target's hello (a (re)connect), not a `settings` line: carries no revision */
+  fromHello?: boolean;
   /** client counter: increments on every settings message (a save waits for the next one) */
   n: number;
 }
@@ -207,6 +213,8 @@ export interface SetEventView {
   id: string;
   expected: "stop" | "no_stop";
   class?: string;
+  /** recording length (s), from the manifest */
+  duration_s?: number;
 }
 
 /** GET /api/events/:id/waves */

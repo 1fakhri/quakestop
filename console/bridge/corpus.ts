@@ -83,6 +83,8 @@ export interface CorpusEntry {
   duration_s?: number;
   /** observed intensity at the site (the label's basis) */
   site_mmi?: number;
+  /** "epicentral": the protected site is placed at the epicentre (distance ~0 by construction) */
+  site_mode?: "fixed" | "epicentral";
 }
 
 const num = (x: unknown): number | undefined => (typeof x === "number" && Number.isFinite(x) ? x : undefined);
@@ -133,6 +135,7 @@ function entryOf(e: any): CorpusEntry {
     dist_km: lat !== undefined && lon !== undefined && slat !== undefined && slon !== undefined ? Math.round(haversineKm(lat, lon, slat, slon) * 10) / 10 : undefined,
     duration_s: n !== undefined && n > 0 ? n / 100 : undefined,
     site_mmi: num(e.site_mmi),
+    site_mode: e.site_mode === "fixed" || e.site_mode === "epicentral" ? e.site_mode : undefined,
   };
 }
 

@@ -99,6 +99,56 @@ describe("SettingsForm", () => {
     await waitFor(() => expect(onValidate).toHaveBeenCalledTimes(1));
   });
 
+  it("does not resolve as applied on a hello or on an unrelated settings message", async () => {
+    const onSave = vi.fn().mockResolvedValue({ ok: true, status: 200 });
+    const props = { stations: 3, onSave, onValidate: vi.fn() };
+    const { rerender } = render(<SettingsForm info={info()} {...props} />);
+    fireEvent.change(screen.getByLabelText(/^trigger ratio/i), { target: { value: "6" } });
+    fireEvent.click(screen.getByRole("button", { name: /save and validate/i }));
+    expect(await screen.findByText(/waiting for the detector/i)).toBeInTheDocument();
+    // another tab saved lta_s: a new revision that does not carry this patch
+    rerender(<SettingsForm info={info({ n: 2, rev: 4, values: { ...ACTIVE, lta_s: 12 } })} {...props} />);
+    expect(screen.queryByTestId("settings-applied")).toBeNull();
+    expect(screen.getByText(/waiting for the detector/i)).toBeInTheDocument();
+    // the same revision again (a resend): still nothing
+    rerender(<SettingsForm info={info({ n: 3, rev: 4, values: { ...ACTIVE, lta_s: 12 } })} {...props} />);
+    expect(screen.queryByTestId("settings-applied")).toBeNull();
+    // the target reconnects (hello settings, no revision): say so, and let the operator retry or discard
+    rerender(<SettingsForm info={info({ n: 4, rev: undefined, fromHello: true, values: { ...ACTIVE, lta_s: 12 } })} {...props} />);
+    expect(await screen.findByText(/target reconnected/i)).toBeInTheDocument();
+    expect(screen.queryByTestId("settings-applied")).toBeNull();
+    expect(screen.getByRole("button", { name: /save and validate/i })).toBeEnabled();
+    expect(screen.getByRole("button", { name: /discard/i })).toBeInTheDocument();
+    // the settings line after the hello shows the save did land: applied after all
+    rerender(<SettingsForm info={info({ n: 5, rev: 5, values: { ...ACTIVE, lta_s: 12, trigger_ratio: 6 } })} {...props} />);
+    expect(await screen.findByTestId("settings-applied")).toHaveTextContent(/revision 5/i);
+  });
+
+  it("ignores a rejection of an older revision", async () => {
+    const onSave = vi.fn().mockResolvedValue({ ok: true, status: 200 });
+    const props = { stations: 3, onSave, onValidate: vi.fn() };
+    const { rerender } = render(<SettingsForm info={info()} {...props} />);
+    fireEvent.change(screen.getByLabelText(/^trigger ratio/i), { target: { value: "6" } });
+    fireEvent.click(screen.getByRole("button", { name: /save and validate/i }));
+    expect(await screen.findByText(/waiting for the detector/i)).toBeInTheDocument();
+    rerender(<SettingsForm info={info({ n: 2, rejectedRev: 3 })} {...props} />);
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("lets the operator retry or stop waiting after the slow timeout", async () => {
+    const onSave = vi.fn().mockResolvedValue({ ok: true, status: 200 });
+    render(<SettingsForm info={info()} stations={3} onSave={onSave} onValidate={vi.fn()} confirmMs={30} />);
+    fireEvent.change(screen.getByLabelText(/^trigger ratio/i), { target: { value: "6" } });
+    fireEvent.click(screen.getByRole("button", { name: /save and validate/i }));
+    expect(await screen.findByText(/waiting for the detector/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /save and validate/i })).toBeDisabled();
+    expect(await screen.findByText(/no confirmation yet/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /save and validate/i })).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: /stop waiting/i }));
+    expect(screen.queryByText(/no confirmation yet/i)).toBeNull();
+    expect(screen.getByLabelText(/^trigger ratio/i)).toHaveValue("6");
+  });
+
   it("refuses to save while the target can't take it, saying why", () => {
     render(<SettingsForm info={info()} stations={3} onSave={vi.fn()} onValidate={vi.fn()} blocked="A replay is running." />);
     fireEvent.change(screen.getByLabelText(/^trigger ratio/i), { target: { value: "6" } });
@@ -123,6 +173,15 @@ const CORPUS = [
 ];
 
 describe("ValidationTable", () => {
+  it("says 'epicentral' instead of a 0.0 km distance for an epicentral site", () => {
+    const corpus = CORPUS.map((c) => (c.id === "ls-2" ? { ...c, dist_km: 0, site_mode: "epicentral" as const } : c));
+    render(<ValidationTable rows={rowsOf(doneRun, undefined, corpus)} />);
+    const row = screen.getByTestId("vrow-ls-2");
+    expect(row).toHaveTextContent(/epicentral/i);
+    expect(row).not.toHaveTextContent("0.0 km");
+    expect(screen.getByTestId("vrow-ls-1")).toHaveTextContent("17.8 km");
+  });
+
   it("filters rows by class", () => {
     render(<ValidationTable rows={rowsOf(doneRun, undefined, CORPUS)} />);
     const table = screen.getByRole("table");
@@ -189,6 +248,21 @@ describe("Validation screen", () => {
     expect(screen.queryByText(/0 timeouts/)).toBeNull();
   });
 
+  it("lists runs newest first as plain buttons, the shown one marked current, and switches runs", async () => {
+    const older: ValidationRunView = { ...doneRun, id: "run-0", started_at: doneRun.started_at - 86_400_000, finished_at: doneRun.started_at - 86_000_000, settings_hash: "beef".padEnd(64, "2") };
+    withStore(live({ corpus: CORPUS, runs: [doneRun, older] }), <ValidationScreen />, (p) => (p.startsWith("/api/sets/") ? SET : undefined));
+    fireEvent.click(await screen.findByRole("button", { name: "Select run" }));
+    const list = await screen.findByRole("list", { name: /validation runs/i });
+    expect(within(list).queryAllByRole("option")).toHaveLength(0);
+    const items = within(list).getAllByRole("button");
+    expect(items).toHaveLength(2);
+    expect(items[0]).toHaveAttribute("aria-current", "true");
+    expect(items[0]).toHaveTextContent("c0ffee111111");
+    expect(items[1]).not.toHaveAttribute("aria-current");
+    fireEvent.click(items[1]);
+    expect(await screen.findByText(/beef22222222/)).toBeInTheDocument();
+  });
+
   it("never shows dev-fixture runs as QNX runs", async () => {
     withStore(live({ corpus: CORPUS, runs: [{ ...doneRun, dev_fixture: true }] }), <ValidationScreen />, (p) => (p.startsWith("/api/sets/") ? SET : undefined));
     expect(await screen.findByText("No validation run yet")).toBeInTheDocument();
@@ -223,6 +297,25 @@ describe("EventTimeline", () => {
     expect(screen.getByTestId("timeline-ai")).toHaveTextContent(/no change/i);
     expect(screen.getByTestId("timeline-ai")).not.toHaveTextContent(/escalated by AI/i);
   });
+
+  it("names the fallback model and why, and an escalation the detector did not accept", () => {
+    const ev: StoredEvent = { ...stopEvent, escalated_by_ai: false, final_level: 1, forecast: [{ est_mmi: 4.2, model: "tau_c-pd fallback", changed: false, reason: "gap", escalation_sent: true }] };
+    render(<EventTimeline event={ev} waves={null} wavesStatus="loading" stations={hello.stations} />);
+    const ai = screen.getByTestId("timeline-ai");
+    expect(ai).toHaveTextContent(/τc–Pd fallback/);
+    expect(ai).toHaveTextContent(/data gap/i);
+    expect(ai).toHaveTextContent(/escalation requested, not accepted/i);
+    expect(ai).not.toHaveTextContent(/no change/i);
+  });
+
+  it("says when the forecaster gave no estimate, with its reason", () => {
+    const ev: StoredEvent = { ...stopEvent, escalated_by_ai: false, final_level: 1, forecast: [{ model: "none", changed: false, reason: "timeout" }] };
+    render(<EventTimeline event={ev} waves={null} wavesStatus="loading" stations={hello.stations} />);
+    const ai = screen.getByTestId("timeline-ai");
+    expect(ai).toHaveTextContent(/no estimate/i);
+    expect(ai).toHaveTextContent(/timed out/i);
+    expect(ai).not.toHaveTextContent(/MMI/);
+  });
 });
 
 describe("Event review screen", () => {
@@ -249,6 +342,15 @@ describe("Event review screen", () => {
     expect(screen.getByText(/no forecast reported/i)).toBeInTheDocument();
     expect(screen.queryByTestId("mark-decision")).toBeNull();
     expect(screen.getByRole("button", { name: /replay this event/i })).toBeEnabled();
+    expect(screen.getByText(/without a decision there is nothing to time/i)).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: /process restarts · this session/i })).toBeInTheDocument();
+  });
+
+  it("says a decided event's budget is missing, not that there was no decision", async () => {
+    const nobudget: StoredEvent = { ...stopEvent, id: "ev-nb", budget: undefined };
+    withStore(live({ events: [nobudget], corpus: [{ id: stopEvent.corpus_id!, stations: [] }] }), <EventReviewScreen id="ev-nb" />, () => undefined);
+    expect(await screen.findByText(/decided, but the target sent no complete budget/i)).toBeInTheDocument();
+    expect(screen.queryByText(/without a decision/i)).toBeNull();
   });
 
   it("disables replay with the reason while a replay runs", async () => {

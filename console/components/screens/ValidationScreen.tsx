@@ -283,14 +283,16 @@ function RunSelect({ runs, selected, onSelect }: { runs: ValidationRunView[]; se
       </Popover.Trigger>
       <Popover.Portal>
         <Popover.Content align="end" sideOffset={8} collisionPadding={12} className="z-50 max-h-[380px] w-[min(440px,calc(100vw-24px))] overflow-y-auto rounded-panel border border-hairline bg-raised py-1">
-          <ul role="listbox" aria-label="Validation runs, newest first">
+          {/* a plain list of buttons (no listbox semantics to fake): the chosen run is aria-current */}
+          <ul aria-label="Validation runs, newest first">
             {runs.map((r) => {
               const sel = r.id === selected?.id;
               const kind = r.status === "error" ? "fault" : r.summary.misses + r.summary.false_stops > 0 ? "decision" : "normal";
               return (
-                <li key={r.id} role="option" aria-selected={sel}>
+                <li key={r.id}>
                   <button
                     type="button"
+                    aria-current={sel ? "true" : undefined}
                     onClick={() => {
                       onSelect(r.id);
                       setOpen(false);

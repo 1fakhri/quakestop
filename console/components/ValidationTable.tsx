@@ -30,7 +30,9 @@ export function OutcomePill({ row }: { row: Row }) {
   );
 }
 
-const fmtDist = (km: number | undefined) => (km === undefined ? "–" : km < 100 ? `${km.toFixed(1)} km` : `${Math.round(km).toLocaleString("en-US")} km`);
+const fmtKm = (km: number | undefined) => (km === undefined ? "–" : km < 100 ? `${km.toFixed(1)} km` : `${Math.round(km).toLocaleString("en-US")} km`);
+/** epicentral sites are placed at the epicentre by construction: a 0.0 km distance would read as a measurement */
+const fmtDist = (meta: Row["meta"]) => (meta?.site_mode === "epicentral" ? "epicentral" : fmtKm(meta?.dist_km));
 const fmtMag = (m: number | undefined) => (m === undefined ? "–" : `M${m.toFixed(1)}`);
 const fmtWarn = (r: Row) => (r.result && r.result.got === "stop" && typeof r.result.warning_s === "number" ? `${r.result.warning_s.toFixed(1)} s` : "–");
 const done = (r: Row) => r.outcome !== "queued" && r.outcome !== "running";
@@ -106,7 +108,7 @@ export function ValidationTable({ rows, stale = false }: { rows: Row[]; stale?: 
                   <td className="whitespace-nowrap px-2 text-ink-2">{r.class ? CLASS_LABEL[r.class] ?? r.class : "–"}</td>
                   <td className="px-2 font-mono text-ink-2">{r.meta?.networks ?? "–"}</td>
                   <td className="px-2 text-right font-mono text-ink-2">{fmtMag(r.meta?.mag)}</td>
-                  <td className="whitespace-nowrap px-2 text-right font-mono text-ink-2">{fmtDist(r.meta?.dist_km)}</td>
+                  <td className="whitespace-nowrap px-2 text-right font-mono text-ink-2">{fmtDist(r.meta)}</td>
                   <td className="whitespace-nowrap px-2 text-ink-2">{r.expected === "stop" ? "Stop" : "No stop"}</td>
                   <td className="px-2">
                     <OutcomePill row={r} />
@@ -128,7 +130,7 @@ export function ValidationTable({ rows, stale = false }: { rows: Row[]; stale?: 
               <div className="min-w-0 flex-1">
                 <p className="truncate font-mono text-body text-ink">{r.id}</p>
                 <p className="mt-0.5 truncate text-body text-ink-3">
-                  {[r.class ? CLASS_LABEL[r.class] : undefined, r.meta?.mag !== undefined ? fmtMag(r.meta.mag) : undefined, r.meta?.dist_km !== undefined ? fmtDist(r.meta.dist_km) : undefined, `expected ${r.expected === "stop" ? "stop" : "no stop"}`]
+                  {[r.class ? CLASS_LABEL[r.class] : undefined, r.meta?.mag !== undefined ? fmtMag(r.meta.mag) : undefined, r.meta?.dist_km !== undefined || r.meta?.site_mode === "epicentral" ? fmtDist(r.meta) : undefined, `expected ${r.expected === "stop" ? "stop" : "no stop"}`]
                     .filter(Boolean)
                     .join(" · ")}
                 </p>

@@ -3,7 +3,7 @@
 // running (pnpm start) with QS_STATUSD_ADDR=127.0.0.1:5545 and no bridge running. The bridge gets a throwaway
 // store (QS_BRIDGE_DB), so the empty "No validation run yet" state is real and the dev runs never mix with others.
 // Held states (loading, the no-decision event) intercept bridge HTTP in the page only; files named `mock-` show a
-// crafted event (for layout review), never anything from QNX.
+// crafted event (for layout review), never anything from QNX, and are written to `_mock-not-for-pitch/`.
 // Usage: QS_STATUSD_ADDR=127.0.0.1:5545 tsx e2e/t11.ts [outDir]
 import { chromium, type BrowserContext, type Page } from "@playwright/test";
 import { spawn, type ChildProcess } from "node:child_process";
@@ -40,9 +40,13 @@ async function stop(name: string) {
   });
 }
 
+// crafted events (layout review only) go to their own folder so they are never picked up for the pitch
+const MOCK_DIR = "_mock-not-for-pitch";
+mkdirSync(join(out, MOCK_DIR), { recursive: true });
 async function shot(p: Page, name: string, full = false) {
-  await p.screenshot({ path: join(out, `${name}.png`), fullPage: full });
-  console.error(`  ${name}.png`);
+  const rel = name.startsWith("mock-") ? join(MOCK_DIR, `${name}.png`) : `${name}.png`;
+  await p.screenshot({ path: join(out, rel), fullPage: full });
+  console.error(`  ${rel}`);
 }
 const connected = (p: Page) => p.locator('[data-testid="strip"][data-conn="ok"]').waitFor({ timeout: 30000 });
 

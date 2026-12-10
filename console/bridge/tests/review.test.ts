@@ -2,12 +2,12 @@
 // the settings message (with the hash the next run is recorded under), and GET /api/events/:id/waves.
 import { describe, it, expect, afterEach } from "vitest";
 import { randomBytes } from "node:crypto";
-import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import WebSocket from "ws";
 import { validateCommand, VALIDATION_CLASSES } from "../validate.ts";
-import { runValidation, settingsHash } from "../runner.ts";
+import { eventTimeoutMs, loadSet, runValidation, settingsHash } from "../runner.ts";
 import { listCorpus } from "../corpus.ts";
 import { StatusdClient } from "../statusd-client.ts";
 import { Store } from "../db.ts";
@@ -123,6 +123,30 @@ const ALL: Record<string, Script> = {
   "ls-2": { level: 2, worst_us: 400, warning_s: null },
 };
 
+describe("runValidation: per-event timeout from the recording length", () => {
+  it("allows 1.2 x the recording + 30 s, so a recording longer than 120 s is not cut off", () => {
+    expect(eventTimeoutMs(150)).toBe(210_000);
+    expect(eventTimeoutMs(300)).toBe(390_000);
+    expect(eventTimeoutMs(undefined)).toBe(210_000); // unknown length: the corpus's 150 s
+    expect(eventTimeoutMs(300)).toBeGreaterThan(120_000);
+  });
+  it("reads each set event's length from the manifest (n_samples at 100 Hz)", () => {
+    const dir = corpus();
+    const m = JSON.parse(readFileSync(join(dir, "out", "manifest.json"), "utf8"));
+    m.events[3].n_samples = 30_000; // ls-2: a 300 s recording
+    writeFileSync(join(dir, "out", "manifest.json"), JSON.stringify(m));
+    const evs = loadSet(dir, "t");
+    expect(evs.find((e) => e.id === "ls-1")?.duration_s).toBe(150);
+    expect(evs.find((e) => e.id === "ls-2")?.duration_s).toBe(300);
+  });
+  it("does not time out a replay that runs past 120 s when no override is given", async () => {
+    // the fake ends ls-1 after 300 ms; scaled: a run whose per-event timeout comes from the recording
+    await setup({ "ls-1": { level: 2, worst_us: 300, warning_s: 4 } });
+    const run = await runValidation({ client: client!, store: new Store(":memory:"), setId: "t", corpusDir: corpus([EVS[0]]) });
+    expect(run.results[0]).toMatchObject({ got: "stop" });
+  });
+});
+
 describe("runValidation: subsets and run metadata", () => {
   it("replays only the chosen classes, in set order, and records them on the run", async () => {
     await setup(ALL);
@@ -194,6 +218,18 @@ describe("listCorpus: validation table fields", () => {
     expect(e).toMatchObject({ id: "ls-1", class: "local_stop", networks: "CI", duration_s: 150, site_mmi: 6.2 });
     expect(e.dist_km).toBeGreaterThan(16);
     expect(e.dist_km).toBeLessThan(19);
+  });
+  it("carries the site mode: an epicentral site is not a 0 km distance", () => {
+    const dir = corpus();
+    const m = JSON.parse(readFileSync(join(dir, "out", "manifest.json"), "utf8"));
+    m.events[0].site_mode = "epicentral";
+    m.events[1].site_mode = "fixed";
+    m.events[2].site_mode = "../x";
+    writeFileSync(join(dir, "out", "manifest.json"), JSON.stringify(m));
+    const [a, b, c] = listCorpus(dir);
+    expect(a.site_mode).toBe("epicentral");
+    expect(b.site_mode).toBe("fixed");
+    expect(c.site_mode).toBeUndefined();
   });
 });
 
@@ -272,7 +308,7 @@ describe("GET /api/sets/:id", () => {
     const base = await boot();
     const r = await fetch(`${base}/api/sets/t`);
     expect(r.status).toBe(200);
-    expect(await r.json()).toEqual({ set_id: "t", events: EVS.map((e) => ({ id: e.id, expected: e.expected, class: e.class })) });
+    expect(await r.json()).toEqual({ set_id: "t", events: EVS.map((e) => ({ id: e.id, expected: e.expected, class: e.class, duration_s: 150 })) });
     expect((await fetch(`${base}/api/sets/nope`)).status).toBe(404);
     expect((await fetch(`${base}/api/sets/..%2Fx`)).status).toBe(400);
   });

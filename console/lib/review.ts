@@ -91,6 +91,27 @@ export function tracesExtent(m: TimelineModel, stations: WaveStation[]): [number
   return Number.isFinite(lo) && hi > lo ? [lo, hi] : undefined;
 }
 
+/** Forecaster model ids (protocol `forecast.model`) as shown. */
+export function modelLabel(model: string | undefined): string | undefined {
+  if (model === undefined) return undefined;
+  if (model === "none") return "no estimate";
+  if (/^tau_c-pd/.test(model)) return "τc–Pd fallback";
+  if (/^gbm-c\b/.test(model)) return `GBM (native C)${model.replace(/^gbm-c/, "")}`;
+  return model;
+}
+/** Why the forecaster did not use the GBM (protocol `forecast.reason`). */
+export const FORECAST_REASON: Record<string, string> = {
+  gap: "data gap",
+  flatline: "flatlined station",
+  stale: "stale data",
+  warmup: "still warming up",
+  invalid: "invalid window",
+  timeout: "timed out",
+  no_station: "no station",
+  no_model: "no model loaded",
+  superseded: "superseded",
+};
+
 export const ZERO_LABEL: Record<Zero, string> = {
   trigger: "s after the first trigger",
   origin: "s after the origin",

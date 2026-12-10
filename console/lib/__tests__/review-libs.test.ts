@@ -20,6 +20,14 @@ describe("store: settings and run messages", () => {
     expect(s.settings).toMatchObject({ rev: 3, rejectedRev: 4, detail: "lta_s", n: 2 });
   });
 
+  it("marks hello-derived settings (a reconnect) so a pending save does not read them as applied", () => {
+    let s = feed(initialState, { kind: "settings", settings: { vote_k: 2 }, settings_hash: "abc", from_hello: true });
+    expect(s.settings).toMatchObject({ fromHello: true, n: 1 });
+    expect(s.settings?.rev).toBeUndefined();
+    s = feed(s, { kind: "settings", settings: { vote_k: 2 }, settings_rev: 3, settings_hash: "abc" });
+    expect(s.settings?.fromHello).toBeUndefined();
+  });
+
   it("upserts runs by id, newest first", () => {
     const run = (id: string, started_at: number, status = "running") => ({ kind: "run", run: { id, started_at, status, set_id: "v", settings_hash: "h", planned: 1, results: [], summary: {} } }) as BridgeMsg;
     let s = feed(initialState, run("a", 1), run("b", 2));
@@ -111,9 +119,13 @@ describe("validation rows", () => {
     expect(filterRows(rows, "all")).toHaveLength(4);
   });
   it("estimates the time left from the recordings still to replay", () => {
-    const rows = rowsOf(run, set, [{ id: "c", stations: [], duration_s: 150 }, { id: "d", stations: [], duration_s: 150 }]);
-    // 2 done in 400 s -> 200 s per event observed; 2 left
-    expect(etaMs({ ...run, started_at: 0 }, rows, 400_000)).toBe(400_000);
+    const rows = rowsOf(run, set, [{ id: "c", stations: [], duration_s: 150 }, { id: "d", stations: [], duration_s: 300 }]);
+    // a, b done (150 s each by default) in 400 s: 100 s into c, so 50 s of c + all 300 s of d are left
+    // (an observed average, 200 s per event, would say 400 s: wrong when the recordings differ in length)
+    expect(etaMs({ ...run, started_at: 0 }, rows, 400_000)).toBe(350_000);
+    // a refused (error) event took no replay time: it does not count as a recording played
+    const refused = { ...run, started_at: 0, results: [run.results[0], { ...run.results[1], got: "error" as const }] };
+    expect(etaMs(refused, rowsOf(refused, set, [{ id: "c", stations: [], duration_s: 150 }, { id: "d", stations: [], duration_s: 300 }]), 200_000)).toBe(400_000);
     // nothing done yet: the recording lengths (150 s each) plus nothing observed
     expect(etaMs({ ...run, results: [], started_at: 0 }, rowsOf({ ...run, results: [], current: "a" }, set, []), 10_000)).toBe(4 * 150_000 - 10_000);
   });
