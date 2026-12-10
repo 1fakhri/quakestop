@@ -579,7 +579,7 @@ case_F() {
     # run 3, L-b: the heartbeats go on for the first 2 s with no station open (the grace), then stop until a
     # station reopens. The asset therefore sees ONE gap of about (hb_withheld + 1) x 50 ms, which is the
     # stations' dead time MINUS the 2 s grace (not 2 s or more); it must pass the 200 ms watchdog (the asset
-    # degrades), and the withholding must start 2 s (+ one 50 ms period) after the last station closed.
+    # degrades), and the withholding must start 2 s (+ up to 3 heartbeat periods) after the last station closed.
     g=$(f2 hb_max_gap_ms $TMP/F.asset)
     wh=$(sed -n 's/.*detector: exit .* hb_withheld=\([0-9]*\) .*/\1/p' "$TMP/F.det")
     nso=$(sed -n 's/.*heartbeat withheld: no station open for \([0-9]*\) ms.*/\1/p' "$TMP/F.det" | head -1)
@@ -608,10 +608,11 @@ case_F() {
 #     and so is a forced one (value 1, root): force overrides only a lost detector (H2a)
 #   5 after the detector closes the decided event (its event_end, not the earlier no-consensus
 #     event's): QS_PC_RESET (root) returns every asset to normal; a QS_PC_DECISION 2 and a QS_PC_RESET
-#     from the writer uid are refused: at name_open (H1: only root, the detector and statusd may
-#     connect to qs/asset/<id>), or, since QNX 8.0's name_open sends no _IO_CONNECT, by the asset's
-#     per-pulse sender check (pulse_dropped with that euid; the missing connect refusal is a KNOWN
-#     discrepancy pending a ruling), and
+#     from the writer uid are dropped by the asset's per-pulse sender check (pulse_dropped with that
+#     euid, the asset unchanged). That check is H1's enforcement: QNX 8.0's name_open sends the
+#     server no _IO_CONNECT, so the writer uid (holding PROCMGR_AID_CONNECTION) does connect
+#     (security-review KL-10, ruling (a)); a refusal at name_open, on a system that sends one, also
+#     passes, and
 #     so is a DECISION 2 sent as the service uid on a connection opened while still root (qs_probe
 #     --connect-first): the receiver judges the uid at send time, not at connect time
 #   6 station_rm SIGKILLed while idle: the assets are still fed 1.5 s later, and protection_degraded
@@ -777,17 +778,15 @@ section3() {
     eval "t1p=\$APID_$(avar "$T1")"
     T1LOG=$TMP/s3.$T1.log
     t1safe=0; is_safe "$(grep 'asset: state' "$T1LOG" | tail -1 | sed -n 's/.* state=\([a-z_]*\) .*/\1/p')" && t1safe=1
-    # H1: qs/asset/<id> takes name_open only from root, the detector and statusd: the writer uid
-    # never connects (EPERM). On QNX 8.0 name_open sends the server no _IO_CONNECT (checked on the target:
-    # a name_attach server gets no message at all), so the check cannot run there and the uid connects;
-    # the asset's per-pulse sender check (ConnectClientInfo at every pulse) must then drop the pulse.
-    if grep -q "FAIL name_open qs/asset/$T1" "$TMP/s3.uid" && ! grep -q "asset: reset id=$T1 " "$T1LOG" && [ $t1safe = 1 ]; then
+    # H1 (ruling (a), KL-10): the asset's per-pulse sender check (ConnectClientInfo at every pulse, the
+    # uid at send time) is the enforcement. On QNX 8.0 name_open sends the server no _IO_CONNECT (checked on
+    # the target: a name_attach server gets no message at all), so the writer uid connects and its pulse
+    # must reach T1 and be dropped. A refusal at name_open (a system that sends _IO_CONNECT) also passes.
+    if grep -q "pulse sent name=qs/asset/$T1 code=8 value=0 euid=$WUID" "$TMP/s3.uid" \
+       && grep -q "asset: pulse_dropped id=$T1 code=8 value=0 euid=$WUID " "$T1LOG" && ! grep -q "asset: reset id=$T1 " "$T1LOG" && [ $t1safe = 1 ]; then
+        ok "5: QS_PC_RESET from uid $WUID dropped by $T1's per-pulse sender check (pulse_dropped euid=$WUID; H1, KL-10); $T1 still safe"
+    elif grep -q "FAIL name_open qs/asset/$T1" "$TMP/s3.uid" && ! grep -q "asset: reset id=$T1 " "$T1LOG" && [ $t1safe = 1 ]; then
         ok "5: uid $WUID cannot even connect to qs/asset/$T1 (name_open refused: $(sed -n 's/.*: //p' "$TMP/s3.uid" | head -1)); $T1 still safe"
-    elif grep -q "pulse sent name=qs/asset/$T1 code=8 value=0 euid=$WUID" "$TMP/s3.uid" \
-         && grep -q "asset: pulse_dropped id=$T1 code=8 value=0 euid=$WUID " "$T1LOG" && ! grep -q "asset: reset id=$T1 " "$T1LOG" && [ $t1safe = 1 ]; then
-        ok "5: QS_PC_RESET from uid $WUID dropped by $T1's per-pulse sender check (pulse_dropped euid=$WUID); $T1 still safe"
-        known "5: uid $WUID connected to qs/asset/$T1 (H1 wants name_open refused; QNX 8.0's name_open sends no _IO_CONNECT, so the connect check never runs)" \
-              "ruling pending, .superpowers/sdd/plan/qnx-smoke-fix-report.md"
     else bad "5: non-root reset not refused"; sed 's/^/       /' "$TMP/s3.uid"; grep -E "reset|pulse_dropped" "$T1LOG" | sed 's/^/       /'; fi
     for a in $ASSETS; do "$BIN/qs_probe" pulse "qs/asset/$a" 8 0 >/dev/null 2>&1; done
     "$BIN/qs_probe" pulse "qs/asset/$T1" 2 2 "$WUID" >>"$TMP/s3.uid" 2>&1        # DECISION 2 as non-root: dropped
@@ -800,10 +799,10 @@ section3() {
         if is_normal "$st" && [ "$(af 5 "$a" level)" = 0 ]; then ok "5: $a reset to $st (level 0)"
         else bad "5: $a state=$st level=$(af 5 "$a" level) after QS_PC_RESET"; grep -E "reset" "$TMP/s3.$a.log" "$TMP/s3.$a.2.log" 2>/dev/null | tail -3 | sed 's/^/       /'; fi
     done
-    if [ "$(grep -c "FAIL name_open qs/asset/$T1" "$TMP/s3.uid")" -ge 2 ] && is_normal "$(af 5 "$T1" state)"; then
-        ok "5: QS_PC_DECISION 2 from uid $WUID refused at name_open too ($T1 kept running)"
-    elif grep -q "asset: pulse_dropped id=$T1 code=2 value=2 euid=$WUID " "$T1LOG" && is_normal "$(af 5 "$T1" state)"; then
+    if grep -q "asset: pulse_dropped id=$T1 code=2 value=2 euid=$WUID " "$T1LOG" && is_normal "$(af 5 "$T1" state)"; then
         ok "5: QS_PC_DECISION 2 from uid $WUID dropped by $T1's per-pulse sender check ($T1 kept running)"
+    elif [ "$(grep -c "FAIL name_open qs/asset/$T1" "$TMP/s3.uid")" -ge 2 ] && is_normal "$(af 5 "$T1" state)"; then
+        ok "5: QS_PC_DECISION 2 from uid $WUID refused at name_open too ($T1 kept running)"
     else bad "5: non-root DECISION not refused"; fi
     if grep -q "connected_as=0" "$TMP/s3.cf" && grep -q "pulse_dropped id=$T1 code=2 .*euid=${QS_SERVICE_UID:-1002}" "$TMP/s3.$T1.log" \
         && is_normal "$(af 5 "$T1" state)"; then
@@ -1154,9 +1153,10 @@ section5() {
         grep -q 'qs_probe: server_proof ok' "$S5/stream" && ok "TCP client on $SDB:${QS_STATUSD_PORT:-5544} authenticated (challenge-response)" \
             || { bad "no authenticated TCP client on $SDB"; head -3 "$S5/stream" | sed 's/^/       /'; }
         if [ "$SDB" != 127.0.0.1 ]; then
-            "$BIN/qs_probe" raw 127.0.0.1 "${QS_STATUSD_PORT:-5544}" 2 </dev/null >"$S5/lo" 2>"$S5/lo.err"
-            [ ! -s "$S5/lo" ] && ok "statusd does not answer on 127.0.0.1 (bound to $SDB only, L4: $(sed 's/^qs_probe: raw: //' "$S5/lo.err" | head -1))" \
-                || { bad "statusd answered on 127.0.0.1"; head -2 "$S5/lo" | sed 's/^/       /'; }
+            "$BIN/qs_probe" raw 127.0.0.1 "${QS_STATUSD_PORT:-5544}" 2 </dev/null >"$S5/lo" 2>"$S5/lo.err"; lrc=$?
+            # not even a connection (exit 3), not just silence: a statusd holding its challenge > 2 s would also be silent
+            [ ! -s "$S5/lo" ] && [ "$lrc" = 3 ] && ok "statusd does not answer on 127.0.0.1 (bound to $SDB only, L4: $(sed 's/^qs_probe: raw: //' "$S5/lo.err" | head -1))" \
+                || { bad "statusd reachable on 127.0.0.1 (qs_probe raw exit $lrc, want 3: connect refused)"; head -2 "$S5/lo" "$S5/lo.err" | sed 's/^/       /'; }
         fi
     else echo "  note: no qs.env: the telemetry-under-hog check is skipped"; fi
 
@@ -1318,7 +1318,8 @@ section6() {
     [ "$KILLED" = 1 ] || return
     KN=$(dec_key "$TMP/N.det"); KK=$(dec_key "$TMP/K.det")
     if [ -n "$KN" ] && [ "$KN" = "$KK" ]; then ok "K: decision unchanged with the forecaster killed: ${KK#*detector: }"
-    else bad "K: decision changed: N '$KN' vs K '$KK'"; fi
+    else bad "K: decision changed: N '$KN' vs K '$KK'"
+         for kv in $KN; do case " $KK " in *" $kv "*) ;; *) echo "       differs: N $kv vs K $(echo " $KK " | sed -n "s/.* \(${kv%%=*}=[^ ]*\) .*/\1/p")" ;; esac; done; fi
     oN=$(dec_onset "$TMP/N.det"); oK=$(dec_onset "$TMP/K.det")
     if [ -n "$oN" ] && [ -n "$oK" ] && [ $((oK - oN)) -le 50 ] && [ $((oN - oK)) -le 50 ]; then
         ok "K: decision not delayed by the kill: onset_to_decision $oK ms vs $oN ms in N (within 50 ms)"
