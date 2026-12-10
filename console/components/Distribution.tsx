@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import type { D2cSample } from "@/lib/timing";
 import { fmtUs } from "@/lib/format";
 import { T } from "@/lib/tokens";
+import { insetScale } from "./BudgetBar";
 
 export interface DistributionProps {
   samples: D2cSample[];
@@ -17,11 +18,6 @@ export interface DistributionProps {
 const H = 170;
 const PAD = { l: 8, r: 8, top: 56, axis: 22 };
 
-function niceMax(v: number): number {
-  const p = 10 ** Math.floor(Math.log10(v));
-  for (const m of [1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10]) if (m * p >= v) return m * p;
-  return 10 * p;
-}
 
 /**
  * Deterministic beeswarm: samples sorted by value (ties by identity) are placed one by one at the free slot closest
@@ -71,7 +67,8 @@ function Chart({ samples, selected, median, p99, worst, W }: DistributionProps &
   if (samples.length === 0) {
     return <p className="text-body text-ink-2">No decision → command samples yet. Each closed event adds one per commanded asset.</p>;
   }
-  const max = niceMax((worst ?? 1) * 1.08);
+  // the same 0-1000 µs scale as the budget inset above it (N13), widened in the same round steps beyond it
+  const max = insetScale(Math.max(worst ?? 0, ...samples.map((x) => x.us)));
   const x = (us: number) => PAD.l + (us / max) * (W - PAD.l - PAD.r);
   const bandTop = PAD.top;
   const bandH = H - PAD.top - PAD.axis - 6;
@@ -94,7 +91,7 @@ function Chart({ samples, selected, median, p99, worst, W }: DistributionProps &
         <g key={t}>
           <line x1={x(t)} x2={x(t)} y1={bandTop - 4} y2={H - PAD.axis} stroke={T.divider} />
           <text x={x(t)} y={H - 6} fill={T.ink2} fontSize={12} fontFamily="var(--font-geist-mono)" textAnchor={t === 0 ? "start" : t === max ? "end" : "middle"}>
-            {fmtUs(t)}
+            {t === max ? `${Math.round(t)} µs` : Math.round(t)}
           </text>
         </g>
       ))}

@@ -2,6 +2,8 @@
 // Line twin: a schematic of one metro line. Stations as nodes, trains as moving chips (TrainLayer),
 // station assets (elevator, escalator, platform doors) as state glyphs. Normal assets collapse to a quiet kind icon;
 // text appears only for abnormal or acting states (ISA-101, M7). Stale data is shown neutral, never green (B1).
+// N4: each asset cell is centred on its station's x, like the node; a station without an asset of a kind renders
+// nothing in that row (its group's name says "no assets"); chips never truncate.
 import { DoorIcon, ElevatorIcon, EscalatorUpIcon, type Icon } from "@phosphor-icons/react";
 import type { AssetKind, AssetView, LineStation } from "@/lib/types";
 import { assetLabel, assetStatus, KIND_LABEL } from "@/lib/status";
@@ -87,21 +89,23 @@ function Horizontal({ stations, lengthKm, trains, byStation, stale }: ViewProps)
 
         {stations.map((s) => {
           const x = along(s.km, lengthKm, H.inset);
-          const cell = `min(144px, calc((100% - ${2 * H.inset}px) * ${minGapFrac.toFixed(5)} - 8px))`;
+          const nameCell = `min(144px, calc((100% - ${2 * H.inset}px) * ${minGapFrac.toFixed(5)} - 8px))`;
           const group = byStation.get(s.id) ?? {};
+          const none = STATION_KINDS.every((k) => !group[k]);
           return (
-            <div key={s.id} data-testid={`station-${s.id}`} role="group" aria-label={`${s.name} station`}>
-              <div className="absolute top-0 flex -translate-x-1/2 flex-col items-center text-center" style={{ left: x, width: cell }}>
+            <div key={s.id} data-testid={`station-${s.id}`} role="group" aria-label={none ? `${s.name}: no assets` : `${s.name} station`}>
+              <div className="absolute top-0 flex -translate-x-1/2 flex-col items-center text-center" style={{ left: x, width: nameCell }}>
                 <span className="w-full truncate text-body font-medium text-ink">{s.name}</span>
                 <span className="font-mono text-micro text-ink-3">{s.id}</span>
               </div>
               <div className="absolute h-3 w-3 -translate-x-1/2 rounded-full border-2 border-ink-2 bg-panel" style={{ left: x, top: H.track - 6 }} aria-hidden />
-              <div className="absolute h-[38px] w-px -translate-x-1/2 bg-divider" style={{ left: x, top: H.laneBack + 26 }} aria-hidden />
-              {STATION_KINDS.map((k, i) => (
-                <div key={k} className="absolute -translate-x-1/2" style={{ left: x, top: H.assets + i * H.row, width: cell }}>
-                  <AssetGlyph asset={group[k]} kind={k as Exclude<AssetKind, "train">} showKind={false} stale={stale} />
-                </div>
-              ))}
+              {STATION_KINDS.map((k, i) =>
+                group[k] ? (
+                  <div key={k} className="absolute flex w-max -translate-x-1/2 justify-center" style={{ left: x, top: H.assets + i * H.row }}>
+                    <AssetGlyph asset={group[k]} kind={k as Exclude<AssetKind, "train">} showKind={false} stale={stale} />
+                  </div>
+                ) : null,
+              )}
             </div>
           );
         })}
@@ -147,7 +151,7 @@ function Vertical({ stations, lengthKm, trains, byStation, stale }: ViewProps) {
         const y = `calc(${V.inset}px + ${span}px * ${(s.km / lengthKm).toFixed(5)})`;
         const group = byStation.get(s.id) ?? {};
         return (
-          <div key={s.id} data-testid={`station-${s.id}`} role="group" aria-label={`${s.name} station`}>
+          <div key={s.id} data-testid={`station-${s.id}`} role="group" aria-label={STATION_KINDS.every((k) => !group[k]) ? `${s.name}: no assets` : `${s.name} station`}>
             <div className="absolute h-3 w-3 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-ink-2 bg-panel" style={{ left: trackX, top: y }} aria-hidden />
             <div className="absolute border-t border-divider" style={{ left: trackX + 8, width: infoLeft - trackX - 12, top: y }} aria-hidden />
             <div className="absolute right-0 -translate-y-[9px]" style={{ left: infoLeft, top: y }}>
@@ -155,10 +159,8 @@ function Vertical({ stations, lengthKm, trains, byStation, stale }: ViewProps) {
                 <span className="truncate text-body font-medium text-ink">{s.name}</span>
                 <span className="font-mono text-micro text-ink-3">{s.id}</span>
               </div>
-              <div className="mt-1.5 flex flex-col gap-1">
-                {STATION_KINDS.map((k) => (
-                  <AssetGlyph key={k} asset={group[k]} kind={k as Exclude<AssetKind, "train">} stale={stale} />
-                ))}
+              <div className="mt-1.5 flex flex-col items-start gap-1">
+                {STATION_KINDS.map((k) => (group[k] ? <AssetGlyph key={k} asset={group[k]} kind={k as Exclude<AssetKind, "train">} stale={stale} /> : null))}
               </div>
             </div>
           </div>
@@ -171,25 +173,18 @@ function Vertical({ stations, lengthKm, trains, byStation, stale }: ViewProps) {
   );
 }
 
-function AssetGlyph({ asset, kind, showKind = true, stale = false }: { asset?: AssetView; kind: Exclude<AssetKind, "train">; showKind?: boolean; stale?: boolean }) {
+function AssetGlyph({ asset, kind, showKind = true, stale = false }: { asset: AssetView; kind: Exclude<AssetKind, "train">; showKind?: boolean; stale?: boolean }) {
   const KindIcon = KIND_ICON[kind];
-  if (!asset) {
-    return (
-      <div className="flex h-6 items-center gap-1.5 px-1.5 text-body text-ink-off" aria-label={`No ${KIND_LABEL[kind].toLowerCase()}`}>
-        <KindIcon size={14} weight={iconWeight(14)} aria-hidden />
-        <span>–</span>
-      </div>
-    );
-  }
   const live = assetStatus(asset.state);
   // stale: the state word only, neutral; never a green or "safe" claim on last-known data
   const status = stale ? "unknown" : live;
   const label = stale ? assetLabel(asset.state).split(" · ")[0] : assetLabel(asset.state);
-  const floor = kind === "elevator" && asset.floor !== undefined ? <span className="ml-auto shrink-0 font-mono text-ink-2">F{asset.floor}</span> : null;
+  // the elevator's floor sits inside its own cell, beside the glyph, in every state (N4)
+  const floor = kind === "elevator" && asset.floor !== undefined ? <span data-testid={`floor-${asset.id}`} className="shrink-0 font-mono text-ink-2">F{asset.floor}</span> : null;
   if (status === "normal") {
     // quiet: the kind icon only; the state stays in the accessible name and the tooltip
     return (
-      <div data-testid={`asset-${asset.id}`} data-status={status} title={`${KIND_LABEL[kind]} ${asset.id} · ${label}`} className="flex h-6 min-w-0 items-center gap-1.5 px-1.5 text-body text-ink-3">
+      <div data-testid={`asset-${asset.id}`} data-status={status} title={`${KIND_LABEL[kind]} ${asset.id} · ${label}`} className="flex h-6 items-center gap-1.5 whitespace-nowrap px-1.5 text-body text-ink-3">
         <KindIcon size={14} weight={iconWeight(14)} className="shrink-0" aria-hidden />
         <span className="sr-only">{KIND_LABEL[kind]} {asset.id}: {label}</span>
         {floor}
@@ -201,11 +196,11 @@ function AssetGlyph({ asset, kind, showKind = true, stale = false }: { asset?: A
       data-testid={`asset-${asset.id}`}
       data-status={status}
       title={`${KIND_LABEL[kind]} ${asset.id} · ${label}${stale ? " (last known)" : ""}`}
-      className={`flex h-6 min-w-0 items-center gap-1.5 rounded-control px-1.5 text-body transition-colors duration-150 ${stale ? "text-ink-2" : `${STATUS_TINT[status]} text-ink`}`}
+      className={`flex h-6 min-w-[136px] items-center gap-1.5 whitespace-nowrap rounded-control px-1.5 text-body transition-colors duration-150 ${stale ? "text-ink-2" : `${STATUS_TINT[status]} text-ink`}`}
     >
       {showKind ? <KindIcon size={14} weight={iconWeight(14)} className="shrink-0 text-ink-3" aria-label={KIND_LABEL[kind]} /> : <span className="sr-only">{KIND_LABEL[kind]}</span>}
       {stale ? (showKind ? null : <KindIcon size={14} weight={iconWeight(14)} className="shrink-0 text-ink-3" aria-hidden />) : <StatusIcon kind={status} size={14} />}
-      <span className="min-w-0 truncate">{label}</span>
+      <span>{label}</span>
       {floor}
     </div>
   );

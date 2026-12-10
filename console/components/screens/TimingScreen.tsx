@@ -3,7 +3,7 @@
 // Licence rule: our own software's timings only; never a comparison with another OS.
 import { useMemo, useState } from "react";
 import * as Popover from "@radix-ui/react-popover";
-import { CaretDownIcon, CheckIcon, DownloadSimpleIcon, WarningIcon } from "@phosphor-icons/react";
+import { CaretDownIcon, CheckIcon, DownloadSimpleIcon, WarningOctagonIcon } from "@phosphor-icons/react";
 import Link from "next/link";
 import { useConsole, useConsoleStore } from "../ConsoleProvider";
 import { corpusTitle, isDevFixture, phaseOf } from "@/lib/derive";
@@ -17,6 +17,7 @@ import { PriorityMap } from "../PriorityMap";
 import { Button, Loading, Panel, Skel } from "../ui";
 import { FirstRun } from "../EmptyTarget";
 import { iconWeight } from "../Status";
+import { usePopoverPadding } from "../Confirm";
 
 export const LICENCE_COPY = "Measured on our software in QEMU. No comparison with other operating systems.";
 /** Dev-fixture data is synthetic: never label it as measured. */
@@ -71,7 +72,7 @@ export function TimingScreen() {
   // M28: a history error belongs to the Budget panel; the priority map is live data and stays as it is
   const loadError = s.eventsError && (
     <div role="alert" className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-control border border-serious/50 bg-serious/16 px-3 py-2.5">
-      <WarningIcon size={16} weight={iconWeight(16)} className="shrink-0 text-serious" aria-hidden />
+      <WarningOctagonIcon size={16} weight={iconWeight(16)} className="shrink-0 text-serious" aria-hidden />
       <p className="min-w-0 flex-1 text-body text-ink">
         Couldn’t load timings from the bridge <span className="font-mono text-ink-2">({s.eventsError})</span>.
         {s.events.length > 0 && <span className="text-ink-2"> Showing what was loaded before.</span>}
@@ -117,7 +118,7 @@ export function TimingScreen() {
           >
             {loadError && <div className={sel ? "mb-4" : ""}>{loadError}</div>}
             {sel ? (
-              <BudgetBar budget={budgetValues(sel.budget)} size="lg" />
+              <BudgetBar budget={budgetValues(sel.budget)} size="lg" source={sel.dev_fixture ? "dev-fixture" : "qnx"} />
             ) : loadError ? null : (
               <div className="py-2">
                 <p className="text-em text-ink">No closed events yet.</p>
@@ -159,16 +160,17 @@ export function TimingScreen() {
 
 function EventSelect({ events, corpus, selected, onSelect }: { events: StoredEvent[]; corpus: CorpusEvent[]; selected?: StoredEvent; onSelect: (id: string) => void }) {
   const [open, setOpen] = useState(false);
+  const padding = usePopoverPadding();
   return (
     <Popover.Root open={open} onOpenChange={setOpen}>
       <Popover.Trigger asChild>
         <Button aria-label={`Select event: ${selected ? eventTitle(selected, corpus) : "none"}`} className="min-w-0 flex-1 shrink! justify-between sm:flex-none">
-          <span className="min-w-0 max-w-64 truncate">{selected ? eventTitle(selected, corpus) : "Select event"}</span>
+          <span className="min-w-0 max-w-96 truncate">{selected ? eventTitle(selected, corpus) : "Select event"}</span>
           <CaretDownIcon size={12} weight={iconWeight(12)} aria-hidden />
         </Button>
       </Popover.Trigger>
       <Popover.Portal>
-        <Popover.Content align="end" sideOffset={8} collisionPadding={{ top: 72, bottom: 72, left: 12, right: 12 }} aria-label="Closed events" className="z-50 max-h-[360px] w-[min(440px,calc(100vw-24px))] overflow-y-auto rounded-panel border border-control-border bg-raised py-1">
+        <Popover.Content align="end" sideOffset={8} avoidCollisions collisionPadding={padding} aria-label="Closed events" className="z-50 max-h-[360px] w-[min(440px,calc(100vw-24px))] overflow-y-auto rounded-panel border border-control-border bg-raised py-1">
           {/* a plain list of buttons: the chosen event is aria-current (no interactive element inside role=option) */}
           <ul aria-label="Closed events, newest first">
             {events.map((e) => {
@@ -183,13 +185,13 @@ function EventSelect({ events, corpus, selected, onSelect }: { events: StoredEve
                       onSelect(e.id);
                       setOpen(false);
                     }}
-                    className={`flex w-full items-center gap-3 px-4 py-2 text-left hover:bg-white/5 focus-visible:bg-white/5`}
+                    className="flex w-full items-center gap-3 border-l-2 border-transparent py-2 pl-3.5 pr-4 text-left hover:border-ink focus-visible:border-ink focus-visible:outline-offset-[-2px]"
                   >
                     <span className="grid w-3.5 shrink-0 place-items-center text-ink" aria-hidden>
                       {sel && <CheckIcon size={14} weight={iconWeight(14)} />}
                     </span>
                     <div className="min-w-0 flex-1">
-                      <p className="truncate text-body text-ink">{eventTitle(e, corpus)}</p>
+                      <p className="text-body text-ink">{eventTitle(e, corpus)}</p>
                       <p className="truncate font-mono text-[12px] leading-4 text-ink-2">{fmtWhen(e)} · {e.corpus_id ?? e.id}</p>
                     </div>
                     <span className="shrink-0 text-right text-body text-ink-2">

@@ -1,8 +1,9 @@
 "use client";
-// Timing budget: physics we don't control in greys; decision -> command (our software on QNX) in primary ink.
+// Timing budget: physics we don't control in greys; decision -> command (our software) in primary ink.
 // That slice is a hair of the bar (µs of seconds), so it carries a zoom inset on a 0-1000 µs scale (B4, ruling 8):
-// worst case, median and every asset's sample, a 28/32 mono hero figure and its share of the budget.
-// Every value comes from the budget record; nothing here is hard-coded.
+// worst case, median and every asset's sample, a mono hero figure and its share of the budget.
+// The inset's caption and title follow the record's source (N2): "our software on QNX" only for QNX-sourced
+// budgets; a dev-fixture budget says "dev fixture · synthetic". Every value comes from the budget record.
 import { useEffect, useState } from "react";
 import { fmtMs, fmtS, fmtUs, percentile } from "@/lib/format";
 import { decisionSinceOrigin } from "@/lib/budget";
@@ -29,7 +30,13 @@ export interface BudgetBarProps {
   stale?: boolean;
   /** show the µs zoom inset (default true) */
   inset?: boolean;
+  /** where the budget came from: the QNX target (statusd), or the dev fixture player (synthetic timings) */
+  source: BudgetSource;
 }
+
+export type BudgetSource = "qnx" | "dev-fixture";
+/** N2: the inset's words for its source. Never "on QNX" for numbers that are not from QNX. */
+export const SOURCE_CAPTION: Record<BudgetSource, string> = { qnx: "our software on QNX", "dev-fixture": "dev fixture · synthetic" };
 
 type Key = "wave" | "link" | "vote" | "command";
 interface Seg {
@@ -82,7 +89,7 @@ export function insetScale(worstUs: number): number {
   return Math.ceil(worstUs / 10000) * 10000;
 }
 
-export function BudgetBar({ budget, size = "md", animate = false, stale = false, inset = true }: BudgetBarProps) {
+export function BudgetBar({ budget, size = "md", animate = false, stale = false, inset = true, source }: BudgetBarProps) {
   // fill: 0 = empty, 4 = all segments shown. Keyed on the physics only: the bar fills once, when the decision's
   // budget arrives (W1: when its data lands, all at once, never on a staged per-segment delay); later command / final
   // updates change values in place without replaying the fill.
@@ -123,7 +130,13 @@ export function BudgetBar({ budget, size = "md", animate = false, stale = false,
   const mid = (i: number) => starts[i] + segs[i].seconds / total / 2;
 
   return (
-    <figure className="m-0" data-stale={stale || undefined} data-decision-s={decisionSinceOrigin(budget)} aria-label={`Timing budget, origin to command ${total.toFixed(2)} seconds`}>
+    <figure className="m-0" data-stale={stale || undefined} data-source={source} data-decision-s={decisionSinceOrigin(budget)} aria-label={`Timing budget, origin to command ${total.toFixed(2)} seconds`}>
+      {lg && inset && (
+        <p data-testid="budget-explain" className="mb-4 max-w-[90ch] text-body text-ink-2">
+          Grey is physics no software controls: the wave reaching the stations, the link, the vote window. White is ours: the
+          decision in <span className="font-mono text-ink">detector</span> to the command pulse at each asset controller, zoomed in below.
+        </p>
+      )}
       <div className="flex items-baseline justify-between gap-4">
         <span className="flex items-baseline gap-2">
           <span className="label-micro">Origin → command</span>
@@ -168,14 +181,14 @@ export function BudgetBar({ budget, size = "md", animate = false, stale = false,
 
       {lg ? (
         <>
-          {inset && <ZoomInset budget={budget} total={total} lg />}
+          {inset && <ZoomInset budget={budget} total={total} lg source={source} />}
           {/* below md: the physics labels as a list, in bar order (the command value is in the inset) */}
           <Legend segs={inset ? segs.slice(0, 3) : segs} className="mt-3 md:hidden" testIds={false} />
           {!inset && <span data-testid="budget-label-command" className="sr-only">{segs[3].label} {segs[3].value}</span>}
         </>
       ) : (
         <>
-          {inset && <ZoomInset budget={budget} total={total} />}
+          {inset && <ZoomInset budget={budget} total={total} source={source} />}
           <Legend segs={inset ? segs.slice(0, 3) : segs} className="mt-3" testIds cols3={inset} />
         </>
       )}
@@ -184,10 +197,10 @@ export function BudgetBar({ budget, size = "md", animate = false, stale = false,
 }
 
 /**
- * The zoom inset for the decision -> command slice: a wedge from the slice to a box on a µs scale.
- * Carries data-testid budget-label-command (the slice's direct label).
+ * The zoom inset for the decision -> command slice: a wedge from the slice to a full-width box on a µs scale.
+ * Carries data-testid budget-label-command (the slice's direct label). Phones: ticks at 0 / half / full only.
  */
-function ZoomInset({ budget, total, lg = false }: { budget: BudgetValues; total: number; lg?: boolean }) {
+function ZoomInset({ budget, total, lg = false, source }: { budget: BudgetValues; total: number; lg?: boolean; source: BudgetSource }) {
   const worst = budget.decide_to_cmd_us;
   const per = (budget.per_us ?? []).filter((x) => Number.isFinite(x));
   const n = per.length;
@@ -197,30 +210,20 @@ function ZoomInset({ budget, total, lg = false }: { budget: BudgetValues; total:
   const ticks = [0, max / 4, max / 2, (3 * max) / 4, max];
   const near = (us: number) => (us / max > 0.8 ? "end" : us / max < 0.12 ? "start" : "center");
   const anchor = (a: "start" | "center" | "end") => (a === "end" ? "-translate-x-full" : a === "center" ? "-translate-x-1/2" : "");
-  // the inset spans the right part of the bar (lg) or the full width (md); the wedge starts at the slice
-  const left = lg ? 38 : 0;
+  const caption = SOURCE_CAPTION[source];
+  // the median's label ends at its tick (clear of the worst-case tick to its right), unless that runs off the left edge
+  const medAnchor = median !== undefined && median / max < 0.25 ? "start" : "end";
   return (
     <div data-testid="budget-label-command" className="relative">
       <svg aria-hidden className="block h-5 w-full" viewBox="0 0 100 20" preserveAspectRatio="none">
-        <polygon points={`99.7,0 100,0 100,20 ${left},20`} fill="rgba(237,237,238,0.06)" />
-        <line x1="99.7" y1="0" x2={left} y2="20" stroke="#8e919a" strokeWidth="1" vectorEffect="non-scaling-stroke" />
+        <polygon points="99.7,0 100,0 100,20 0,20" fill="rgba(237,237,238,0.06)" />
+        <line x1="99.7" y1="0" x2="0" y2="20" stroke="#8e919a" strokeWidth="1" vectorEffect="non-scaling-stroke" />
         <line x1="100" y1="0" x2="100" y2="20" stroke="#8e919a" strokeWidth="1" vectorEffect="non-scaling-stroke" />
       </svg>
-      <div className={lg ? "flex items-end gap-6" : ""}>
-      {lg && (
-        <p className="hidden min-w-0 flex-1 text-body text-ink-2 md:block">
-          Grey is physics no software controls: the wave reaching the stations, the link, the vote window. White is ours: the
-          decision in <span className="font-mono text-ink">detector</span> to the command pulse at each asset controller, zoomed in on the right.
-        </p>
-      )}
-      <div
-        data-testid="zoom-inset"
-        className={`rounded-control border border-control-border bg-raised ${lg ? "ml-auto shrink-0 p-4" : "p-3"}`}
-        style={lg ? { width: `${100 - left}%` } : undefined}
-      >
+      <div data-testid="zoom-inset" data-source={source} className={`rounded-control border border-control-border bg-raised ${lg ? "p-4 md:p-5" : "p-3"}`}>
         <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
           <span className="text-body">
-            <span className="font-medium text-ink">Decision → command</span> <span className="text-ink-2">· our software on QNX</span>
+            <span className="font-medium text-ink">Decision → command</span> <span data-testid="inset-title-source" className="text-ink-2">· {caption}</span>
           </span>
           {worst !== null && n > 0 && <span className="text-body text-ink-2">worst of <span className="font-mono">{n}</span></span>}
         </div>
@@ -228,41 +231,46 @@ function ZoomInset({ budget, total, lg = false }: { budget: BudgetValues; total:
           <p className="mt-2 text-body text-ink-2">Pending: the first command has not landed yet.</p>
         ) : (
           <>
-            <p className="mt-1 font-mono text-hero text-ink" data-testid="inset-hero">{fmtUs(worst)}</p>
+            <p className={`mt-1 whitespace-nowrap font-mono text-ink ${lg ? "text-hero md:text-banner" : "text-hero"}`} data-testid="inset-hero">{fmtUs(worst)}</p>
             <div className="relative mt-2" style={{ height: 66 }} role="img" aria-label={`On a 0 to ${fmtUs(max)} scale: worst ${fmtUs(worst)}${median !== undefined ? `, median ${fmtUs(median)}` : ""}${n ? `, ${n} assets` : ""}`}>
               {/* worst label (row 1) and median label (row 2) */}
               <span className={`absolute top-0 whitespace-nowrap font-mono text-[12px] leading-4 text-ink ${anchor(near(worst))}`} style={{ left: pct(worst) }}>
                 worst {fmtUs(worst)}
               </span>
               {median !== undefined && median !== worst && (
-                <span className={`absolute top-4 whitespace-nowrap font-mono text-[12px] leading-4 text-ink-2 ${anchor(near(median))}`} style={{ left: pct(median) }}>
+                <span data-testid="inset-median" className={`absolute top-4 whitespace-nowrap font-mono text-[12px] leading-4 text-ink-2 ${medAnchor === "end" ? "-translate-x-full pr-1.5" : "pl-1.5"}`} style={{ left: pct(median) }}>
                   median {fmtUs(median)}
                 </span>
               )}
               {/* track */}
               <div className="absolute inset-x-0 h-px bg-control-border" style={{ top: 44 }} />
-              {ticks.map((t) => (
-                <div key={t} className="absolute w-px bg-control-border" style={{ left: pct(t), top: 41, height: 7 }} />
+              {ticks.map((t, i) => (
+                <div key={t} className={`absolute w-px bg-control-border ${i === 1 || i === 3 ? "hidden sm:block" : ""}`} style={{ left: pct(t), top: 41, height: 7 }} />
               ))}
               {per.map((us, i) => (
                 // each sample fades in when its asset's command lands (W1: the inset settles as the data arrives)
                 <div key={i} data-testid="inset-sample" className="qs-dot-in absolute h-2 w-2 -translate-x-1/2 rounded-full bg-ink-2" style={{ left: pct(us), top: 40 }} />
               ))}
-              {median !== undefined && median !== worst && <div className="absolute w-0 -translate-x-1/2 border-l border-dashed border-ink-2" style={{ left: pct(median), top: 32, height: 20 }} />}
-              <div className="absolute w-0.5 -translate-x-1/2 bg-ink" style={{ left: pct(worst), top: 16, height: 36 }} />
-              {/* axis */}
+              {/* the median's dashed tick stops 4 px above the axis labels */}
+              {median !== undefined && median !== worst && <div className="absolute w-0 -translate-x-1/2 border-l border-dashed border-ink-2" style={{ left: pct(median), top: 32, height: 14 }} />}
+              <div className="absolute w-0.5 -translate-x-1/2 bg-ink" style={{ left: pct(worst), top: 16, height: 30 }} />
+              {/* axis: quarter ticks only from sm up, so labels never collide on a phone */}
               {ticks.map((t, i) => (
-                <span key={t} className={`absolute whitespace-nowrap font-mono text-[12px] leading-4 text-ink-2 ${i === 0 ? "" : i === ticks.length - 1 ? "-translate-x-full" : "-translate-x-1/2"}`} style={{ left: pct(t), top: 50 }}>
+                <span
+                  key={t}
+                  data-testid="inset-tick"
+                  className={`absolute whitespace-nowrap font-mono text-[12px] leading-4 text-ink-2 ${i === 0 ? "" : i === ticks.length - 1 ? "-translate-x-full" : "-translate-x-1/2"} ${i === 1 || i === 3 ? "hidden sm:inline" : ""}`}
+                  style={{ left: pct(t), top: 50 }}
+                >
                   {i === ticks.length - 1 ? (t <= 1000 ? `${Math.round(t)} µs` : fmtUs(t)) : Math.round(t)}
                 </span>
               ))}
             </div>
             <p className="mt-2 text-body text-ink-2" data-testid="inset-share">
-              our software on QNX: <span className="font-mono text-ink">{fmtShare(worst / 1e6, total)}</span> of the budget
+              {source === "qnx" ? "our software on QNX" : "decision → command (dev fixture · synthetic)"}: <span className="whitespace-nowrap font-mono text-ink">{fmtShare(worst / 1e6, total)}</span> of the budget
             </p>
           </>
         )}
-      </div>
       </div>
     </div>
   );
