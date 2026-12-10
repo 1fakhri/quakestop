@@ -813,6 +813,30 @@ static void validation_escalation_table(void)
     CHECK(esc_sent == esc_ok);                    /* every escalation sent passed the fence */
 }
 
+/* Security gate 1 run 2: a settings reload while an event is open is held and applied when the event
+ * is forgotten (QS_FC_KEEP_NS after its TRIGGER), like the detector's; invalid ones are ignored. */
+static void settings_deferred_during_event(void)
+{
+    static qs_fc_t f;
+    qs_det_settings_t s = defaults();
+    qs_fc_init(&f, &s, 2, 1);
+    qs_det_settings_t a = s; a.mmi_stop = 5.0f;
+    CHECK(qs_fc_settings(&f, &a) == 0 && f.cfg.mmi_stop == 5.0f && f.pol.mmi_stop == 5.0f);   /* no event: now */
+    const uint64_t M = 1000000000ull;
+    qs_fc_pulse(&f, QS_PC_TRIGGER, QS_PV_PACK(3, 0), 1765400000000000000ull, M);        /* event 3 opens */
+    CHECK(f.ev.open);
+    qs_det_settings_t b = s; b.mmi_stop = 6.0f;
+    CHECK(qs_fc_settings(&f, &b) == 1 && f.cfg.mmi_stop == 5.0f && f.pending);           /* held */
+    qs_det_settings_t bad = s; bad.mmi_stop = 12.0f;
+    CHECK(qs_fc_settings(&f, &bad) == -1 && f.pending && f.pending_s.mmi_stop == 6.0f);  /* ignored */
+    qs_det_settings_t c = s; c.mmi_stop = 6.5f;
+    CHECK(qs_fc_settings(&f, &c) == 1 && f.pending_s.mmi_stop == 6.5f);                  /* the newest held */
+    qs_fc_tick(&f, 1765400000000000000ull, M + QS_FC_KEEP_NS - 1);
+    CHECK(f.ev.open && f.cfg.mmi_stop == 5.0f);
+    qs_fc_tick(&f, 1765400000000000000ull, M + QS_FC_KEEP_NS);
+    CHECK(!f.ev.open && !f.pending && f.cfg.mmi_stop == 6.5f && f.pol.mmi_stop == 6.5f);
+}
+
 int main(int argc, char **argv)
 {
     g_fixture = argc > 1 ? argv[1] : NULL;
@@ -834,5 +858,6 @@ int main(int argc, char **argv)
     TH_RUN(wrong_seq_decision_ignored);
     TH_RUN(timeout_when_station_stops);
     TH_RUN(validation_escalation_table);
+    TH_RUN(settings_deferred_during_event);
     TH_DONE();
 }

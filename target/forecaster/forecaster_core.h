@@ -104,12 +104,16 @@ typedef struct {
     /* counters */
     uint32_t triggers, decisions, wrong_seq, forecasts, gbm, fallbacks, nones, timeouts, escalations;
     uint32_t max_eval_ns;
+    int pending;                 /* valid settings received while an event was open (run 2): applied at its close */
+    qs_det_settings_t pending_s;
 } qs_fc_t;
 
 /* s: the detector's settings (invalid -> defaults); n_stations in [0, QS_FC_MAX_ST]. */
 void qs_fc_init(qs_fc_t *f, const qs_det_settings_t *s, int n_stations, int model_ok);
-/* New settings (validated by the caller with qs_det_settings_validate): STA/LTA retuned in place. */
-void qs_fc_settings(qs_fc_t *f, const qs_det_settings_t *s);
+/* New settings: STA/LTA retuned in place. Returns 0 applied, -1 invalid (ignored), or 1 deferred: an
+ * event is open (ev.open), so they are held, like the detector's (security gate 1 run 2), and applied
+ * when the event is forgotten (QS_FC_KEEP_NS after its TRIGGER); a newer reload replaces a held one. */
+int  qs_fc_settings(qs_fc_t *f, const qs_det_settings_t *s);
 /* Station i's stream restarted (device reopened): fresh filters; an event bound to it keeps waiting. */
 void qs_fc_station_reset(qs_fc_t *f, int i);
 void qs_fc_packet(qs_fc_t *f, int i, const qs_pkt_t *p, uint64_t now_wall, uint64_t now_mono);

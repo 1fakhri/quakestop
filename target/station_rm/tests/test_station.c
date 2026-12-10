@@ -1,4 +1,5 @@
 /* Host tests for the portable station core (ring, injection, health on ingest). */
+#include <errno.h>
 #include <string.h>
 #include "tharness.h"
 #include "qs_time.h"
@@ -209,14 +210,43 @@ static void stale_uses_monotonic_clock(void)
     CHECK(qs_station_flags_now(&s, mono + 1300 * MS) & QS_H_STALE);
 }
 
-/* L5: at most QS_RM_MAX_READERS (8) read descriptors per station; the 9th open is refused. */
-static void reader_cap(void)
+/* L5 + N1 (security gate 1 run 2): read admission by uid. Who: root, detector, forecaster, statusd,
+ * writer; the detector's 2 slots are its own; other non-root uids <= 2 each, <= 6 non-detector in all. */
+static int admit(long euid, const long *open, int n)
 {
-    CHECK(QS_RM_MAX_READERS == 8);
-    for (int r = 0; r < QS_RM_MAX_READERS; r++) CHECK(qs_station_reader_ok(r));
-    CHECK(!qs_station_reader_ok(QS_RM_MAX_READERS));
-    CHECK(!qs_station_reader_ok(QS_RM_MAX_READERS + 1));
-    CHECK(!qs_station_reader_ok(-1));
+    const qs_rm_uids_t u = { 1003, 1007, 1002, 1001 };
+    return qs_station_read_admit(euid, open, n, &u);
+}
+
+static void read_admission(void)
+{
+    long open[16];
+    int n = 0;
+    CHECK(QS_RM_MAX_READERS == 8 && QS_RM_DET_READERS == 2 && QS_RM_PER_UID == 2);
+    /* strangers never read (the devices are 0640 too); the asset and station uids have no reason to */
+    CHECK(admit(4242, open, 0) == EACCES && admit(1010, open, 0) == EACCES && admit(1004, open, 0) == EACCES);
+    CHECK(admit(0, open, 0) == 0 && admit(1003, open, 0) == 0 && admit(1007, open, 0) == 0 &&
+          admit(1002, open, 0) == 0 && admit(1001, open, 0) == 0);
+    /* each allowed non-root uid: at most 2 */
+    long u2[2] = { 1007, 1007 };
+    CHECK(admit(1007, u2, 1) == 0 && admit(1007, u2, 2) == EBUSY && admit(1002, u2, 2) == 0);
+    /* every non-root non-detector uid at its cap: 6 readers, and the detector still gets in */
+    long fill[] = { 1007, 1007, 1002, 1002, 1001, 1001 };
+    n = 6;
+    for (int k = 0; k < n; k++) open[k] = fill[k];
+    CHECK(admit(1007, open, n) == EBUSY && admit(1002, open, n) == EBUSY && admit(1001, open, n) == EBUSY);
+    CHECK(admit(0, open, n) == EBUSY);                       /* the shared pool (6) is full: root too */
+    CHECK(admit(1003, open, n) == 0);                        /* the detector's own slot */
+    open[n++] = 1003;
+    CHECK(admit(1003, open, n) == 0);                        /* its second (a reopen overlapping the old fd) */
+    open[n++] = 1003;
+    CHECK(n == QS_RM_MAX_READERS && admit(1003, open, n) == EBUSY);   /* a third: no */
+    /* root fills the shared pool: the detector is still admitted */
+    long roots[6] = { 0, 0, 0, 0, 0, 0 };
+    CHECK(admit(0, roots, 5) == 0 && admit(0, roots, 6) == EBUSY && admit(1003, roots, 6) == 0);
+    /* the detector's descriptors never count against the others */
+    long dets[2] = { 1003, 1003 };
+    CHECK(admit(1007, dets, 2) == 0);
 }
 
 int main(void)
@@ -231,6 +261,6 @@ int main(void)
     TH_RUN(inject_gap_drops_then_flags_gap);
     TH_RUN(inject_spike_is_one_shot);
     TH_RUN(stale_uses_monotonic_clock);
-    TH_RUN(reader_cap);
+    TH_RUN(read_admission);
     TH_DONE();
 }

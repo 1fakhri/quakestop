@@ -49,6 +49,9 @@
  *   qs_probe wait-flag <dev> <GAP|STALE|FLAT|SPIKE|CLIP|SKEW> <timeout_ms> [--inject MODE]
  *       optionally inject, then poll DCMD_QS_HEALTH every 10 ms; prints the elapsed time.
  *   qs_probe qsr <file.qsr>                       print the header (id, n, link_delay_ms)
+ *   qs_probe fill <dev> <n> <seconds> <uid> <gid>   as uid/gid (setgroups(0) first), open <dev> for
+ *       reading up to n times and hold the descriptors for <seconds>: prints "fill uid=U opened=K
+ *       refused=<errno name>" (N1: who may take reader slots, and how many).
  *   qs_probe tcp <ip> <port> <qs.env> <seconds> [--bad-mac | --raw-token]
  *       a statusd TCP client with the challenge-response authentication (docs/statusd-protocol.md):
  *       waits up to 10 s for the challenge (a held peer gets it late), answers with
@@ -56,8 +59,10 @@
  *       reply's server_proof; then sends stdin's lines and prints every line statusd sends, for
  *       <seconds> (0: exit right after the auth reply). --bad-mac flips one MAC character;
  *       --raw-token sends the old {"auth":"<token>"} instead. Prints "qs_probe: challenge after N ms",
+ *       "qs_probe: reply after N ms" (from sending the answer),
  *       "qs_probe: server_proof ok" (or MISMATCH). Exit 0 authenticated and proof ok, 1 otherwise. */
 #include <errno.h>
+#include <grp.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -590,6 +595,28 @@ static int cmd_pulse(int argc, char **argv)
     return 0;
 }
 
+/* ------------------------------------------------------------------ fill (reader slots) */
+static int cmd_fill(int argc, char **argv)
+{
+    if (argc < 7) return 2;
+    int n = atoi(argv[3]), secs = atoi(argv[4]);
+    uid_t uid = (uid_t)atol(argv[5]);
+    gid_t gid = (gid_t)atol(argv[6]);
+    if (setgroups(0, NULL) == -1 || setgid(gid) == -1 || setuid(uid) == -1) { printf("FAIL drop to %u/%u: %s\n", (unsigned)uid, (unsigned)gid, strerror(errno)); return 1; }
+    int fds[64], k = 0, err = 0;
+    if (n > 64) n = 64;
+    for (int i = 0; i < n; i++) {
+        int fd = open(argv[2], O_RDONLY | O_NONBLOCK);
+        if (fd < 0) { err = errno; break; }
+        fds[k++] = fd;
+    }
+    printf("fill uid=%u opened=%d refused=%s\n", (unsigned)uid, k, err == EBUSY ? "EBUSY" : err == EACCES ? "EACCES" : err == EPERM ? "EPERM" : err ? strerror(err) : "none");
+    fflush(stdout);
+    sleep((unsigned)secs);
+    for (int i = 0; i < k; i++) close(fds[i]);
+    return 0;
+}
+
 /* ------------------------------------------------------------------ tcp (statusd client) */
 static int json_field(const char *line, const char *key, char *out, size_t cap)   /* "key":"value" */
 {
@@ -646,7 +673,7 @@ static int cmd_tcp(int argc, char **argv)
         printf("FAIL connect %s:%s: %s\n", argv[2], argv[3], strerror(errno));
         return 1;
     }
-    uint64_t t0 = qs_now_ns(), stop_at = 0;
+    uint64_t t0 = qs_now_ns(), stop_at = 0, t_ans = 0;
     static char buf[1 << 16];
     size_t bn = 0;
     char chal[64] = "", boot[64] = "", cn[33] = "", line_out[512];
@@ -686,8 +713,10 @@ static int cmd_tcp(int argc, char **argv)
                 if (raw) snprintf(line_out, sizeof line_out, "{\"auth\":\"%s\"}\n", tok);
                 else snprintf(line_out, sizeof line_out, "{\"auth\":\"%s\",\"cnonce\":\"%s\"}\n", mac, cn);
                 (void)!send(fd, line_out, strlen(line_out), MSG_NOSIGNAL);
+                t_ans = qs_now_ns();
                 state = 1;
             } else if (state == 1 && strstr(buf, "\"type\":\"reply\"")) {
+                printf("qs_probe: reply after %llu ms\n", (unsigned long long)((qs_now_ns() - t_ans) / 1000000ull));
                 char proof[80] = "", want[65];
                 const char *ps[4] = { "qs-s", chal, cn, boot };
                 mac_hex(tok, ps, 4, want);
@@ -738,6 +767,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[1], "listen")) rc = cmd_listen(argc, argv);
         else if (!strcmp(argv[1], "pulse")) rc = cmd_pulse(argc, argv);
         else if (!strcmp(argv[1], "tcp")) rc = cmd_tcp(argc, argv);
+        else if (!strcmp(argv[1], "fill")) rc = cmd_fill(argc, argv);
     }
     if (rc == 2 && argc < 3) fprintf(stderr, "usage: see the header of tools/qs_probe.c\n");
     return rc;

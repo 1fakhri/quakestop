@@ -59,13 +59,25 @@ void qs_fc_init(qs_fc_t *f, const qs_det_settings_t *s, int n_stations, int mode
     for (int i = 0; i < f->n; i++) qs_fc_station_reset(f, i);
 }
 
-void qs_fc_settings(qs_fc_t *f, const qs_det_settings_t *s)
+static void settings_now(qs_fc_t *f, const qs_det_settings_t *s)
 {
-    const char *err;
-    if (!s || qs_det_settings_validate(s, &err) != 0) return;
     f->cfg = *s;
     set_policy(f);
     for (int i = 0; i < f->n; i++) qs_stalta_retune(&f->st[i].sl, f->cfg.sta_s, f->cfg.lta_s, (float)QS_RATE_HZ);
+}
+
+int qs_fc_settings(qs_fc_t *f, const qs_det_settings_t *s)
+{
+    const char *err;
+    if (!s || qs_det_settings_validate(s, &err) != 0) return -1;
+    if (f->ev.open) {                    /* never change the rules of an event in progress */
+        f->pending = 1;
+        f->pending_s = *s;
+        return 1;
+    }
+    f->pending = 0;
+    settings_now(f, s);
+    return 0;
 }
 
 /* ------------------------------------------------------------------ event results */
@@ -185,6 +197,7 @@ static void close_event(qs_fc_t *f)
     if (f->ev.st >= 0 && f->ev.st < f->n) { f->st[f->ev.st].bound = 0; f->st[f->ev.st].await = 0; }
     memset(&f->ev, 0, sizeof f->ev);
     f->ev.st = -1;
+    if (f->pending) { f->pending = 0; settings_now(f, &f->pending_s); }   /* the reload held during it */
 }
 
 /* ------------------------------------------------------------------ data */

@@ -325,35 +325,38 @@ static void auth_timeout(void)
     CHECK(o.reply_ok && !qs_sess_expired(&s, T0 + 100ull * QS_AUTH_TIMEOUT_NS) && s.st == QS_SS_OPEN);
 }
 
-/* L1: a peer that failed waits 0.5 s, 1 s, 2 s ... (cap 8 s) for its next challenge; success or
- * 60 s of quiet clears it; other peers are not held. */
-static void auth_peer_delay(void)
+/* L1 / N2 (security gate 1 run 2): a wrong answer's E_AUTH is held 1 s on that connection only (the
+ * caller holds the reply, then closes); nothing else is delayed and no state outlives the session. */
+static void auth_fail_delay(void)
 {
-    static qs_peers_t t;
-    qs_peers_init(&t);
-    const uint32_t A = 0x0202000au, B = 0x0f02000au;    /* 10.0.2.2, 10.0.2.15 (network order bytes) */
-    const uint64_t S = 1000000000ull, T0 = 100 * S;
-    CHECK(qs_peers_hold_until(&t, A, T0) == 0);
-    qs_peers_fail(&t, A, T0);
-    CHECK(qs_peers_hold_until(&t, A, T0) == T0 + QS_PEER_DELAY_MIN_NS);
-    CHECK(qs_peers_hold_until(&t, A, T0 + QS_PEER_DELAY_MIN_NS) == 0);   /* the hold is over */
-    CHECK(qs_peers_hold_until(&t, B, T0) == 0);                          /* another peer: no hold */
-    uint64_t now = T0, want = QS_PEER_DELAY_MIN_NS;
-    for (int k = 2; k <= 8; k++) {                                       /* 1, 2, 4, 8, 8, 8 s */
-        now += S;
-        qs_peers_fail(&t, A, now);
-        want = want * 2 > QS_PEER_DELAY_MAX_NS ? QS_PEER_DELAY_MAX_NS : want * 2;
-        CHECK(qs_peers_hold_until(&t, A, now) == now + want);
-    }
-    CHECK(want == QS_PEER_DELAY_MAX_NS && QS_PEER_DELAY_MAX_NS == 8 * S);
-    qs_peers_ok(&t, A);                                                  /* a success clears it */
-    CHECK(qs_peers_hold_until(&t, A, now) == 0);
-    qs_peers_fail(&t, A, now);
-    CHECK(qs_peers_hold_until(&t, A, now + QS_PEER_FORGET_NS) == 0);     /* 60 s quiet: forgotten */
-    qs_peers_fail(&t, A, now + QS_PEER_FORGET_NS);                       /* and starts again at 0.5 s */
-    CHECK(qs_peers_hold_until(&t, A, now + QS_PEER_FORGET_NS) == now + QS_PEER_FORGET_NS + QS_PEER_DELAY_MIN_NS);
-    for (uint32_t ip = 1; ip <= 2 * QS_PEERS; ip++) qs_peers_fail(&t, ip << 8, now + ip);   /* table full: reused */
-    CHECK(qs_peers_hold_until(&t, (2 * QS_PEERS) << 8, now + 2 * QS_PEERS) > 0);
+    CHECK(QS_AUTH_FAIL_DELAY_NS == 1000000000ull && QS_AUTH_FAIL_DELAY_NS < 5000000000ull);   /* < the bridge's 5 s */
+    qs_sess_t s;
+    qs_sess_out_t o;
+    char ans[256];
+    answer(ans, sizeof ans, "0123456789abcdef0123456789abcdef-tokeX", CHAL, CNONCE);   /* wrong token */
+    qs_sess_init(&s, CHAL, BOOT, 0);
+    qs_sess_line(&s, ans, strlen(ans), TOK, &o);
+    CHECK(o.err == QS_E_AUTH && o.close && o.delay_ns == QS_AUTH_FAIL_DELAY_NS);
+    /* the right answer: no delay */
+    answer(ans, sizeof ans, TOK, CHAL, CNONCE);
+    qs_sess_init(&s, CHAL, BOOT, 0);
+    qs_sess_line(&s, ans, strlen(ans), TOK, &o);
+    CHECK(o.reply_ok && o.delay_ns == 0);
+    /* commands and their errors after auth: no delay */
+    const char *bad = "{\"cmd\":\"rm\"}";
+    qs_sess_line(&s, bad, strlen(bad), TOK, &o);
+    CHECK(o.err == QS_E_CMD && o.delay_ns == 0);
+    /* an oversize pre-auth line: E_SIZE at once (not an answer to delay) */
+    char big[QS_PREAUTH_LINE_MAX + 40];
+    snprintf(big, sizeof big, "{\"auth\":\"%0*d\"}", QS_PREAUTH_LINE_MAX, 0);
+    qs_sess_init(&s, CHAL, BOOT, 0);
+    qs_sess_line(&s, big, strlen(big), TOK, &o);
+    CHECK(o.err == QS_E_SIZE && o.delay_ns == 0);
+    /* a fresh session right after a failed one is not affected (no per-address state) */
+    qs_sess_init(&s, "ffffffffffffffffffffffffffffffff", BOOT, 0);
+    answer(ans, sizeof ans, TOK, "ffffffffffffffffffffffffffffffff", CNONCE);
+    qs_sess_line(&s, ans, strlen(ans), TOK, &o);
+    CHECK(o.reply_ok && o.delay_ns == 0);
 }
 
 static void token_compare_constant_time(void)
@@ -791,7 +794,7 @@ int main(int argc, char **argv)
     TH_RUN(auth_bad_answers);
     TH_RUN(auth_replayed_challenge);
     TH_RUN(auth_timeout);
-    TH_RUN(auth_peer_delay);
+    TH_RUN(auth_fail_delay);
     TH_RUN(preauth_line_cap_and_wipe);
     TH_RUN(admission_policy);
     TH_RUN(token_compare_constant_time);

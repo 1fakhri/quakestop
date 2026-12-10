@@ -264,6 +264,10 @@ section1() {
 #   F stop fixture, station_rm killed (SIGKILL) 10 s into the replay (the replayer then fails),
 #     restarted, the event replayed again: the detector notes the stations lost, reopens them,
 #     still stops (level 2), and the asset's heartbeat never gaps >= 200 ms meanwhile.
+#   R stop fixture after other uids tried to take every reader slot of every station before the
+#     detector started (security gate 1 run 2, N1): the forecaster, statusd and writer uids get 2
+#     each, then EBUSY; a stranger (4242) gets none (EACCES; the devices are 0640 group 1002); the
+#     detector still opens every station and decides level 2.
 #   H stop fixture with qs_hog -t 4 -p 63 -U 4242 spinning on every CPU through the decision: a
 #     non-root uid at the top of the unprivileged range (security gate 1, H1). The decision is
 #     still level 2, its latency within 100 ms of case A's, the detector's heartbeats on time.
@@ -290,8 +294,8 @@ write_conf() { # write_conf <file> [key=value ...]: defaults + overrides
 }
 
 # det_case <label> <event> <replay_s> <hook>: runs one case; <hook> is called with the phase
-# (pre = detector up, before the replay; during = right after the replay started, in the
-# background) and may send pulses/injections. Leaves $TMP/<label>.{det,stat,fcst,asset,asset2,replay}.
+# (early = devices up, before the detector starts; pre = detector up, before the replay; during =
+# right after the replay started, in the background) and may send pulses/injections. Leaves $TMP/<label>.{det,stat,fcst,asset,asset2,replay}.
 det_case() {
     label=$1; ev=$2; dur=$3; hook=$4
     evdir=$CORPUS/$ev
@@ -300,6 +304,7 @@ det_case() {
     "$BIN/station_rm" -u "$WUID" $STS >"$TMP/$label.rm" 2>&1 &
     rm_pid=$!; bg $rm_pid
     for id in $STS; do wait_dev "/dev/qs/station/$id" || { bad "$label: station_rm did not attach $id"; return 1; }; done
+    $hook early                    # devices up, the detector not started yet
     lis=$((dur + 20))
     "$BIN/qs_probe" listen qs/statusd $lis >"$TMP/$label.stat" 2>&1 & st_pid=$!; bg $st_pid
     "$BIN/qs_probe" listen qs/forecaster $lis >"$TMP/$label.fcst" 2>&1 & fc_pid=$!; bg $fc_pid
@@ -461,6 +466,22 @@ section2() {
     echo "  -- F: $EV_STOP, station_rm killed 10 s into the replay, restarted, replayed again"
     case_F
 
+    # ---- R: the reader slots cannot be taken from the detector (N1)
+    write_conf "$CONF"
+    echo "  -- R: $EV_STOP after uids 1007, 1002, 1001 and 4242 tried 8 read-opens each on every station"
+    if det_case R "$EV_STOP" 60 hook_R; then
+        nst=$(echo $STS | wc -w); good=0
+        for id in $STS; do
+            for u in 1007 1002 1001; do grep -q "fill uid=$u opened=2 refused=EBUSY" "$TMP/R.fill.$id.$u" && good=$((good + 1)); done
+            grep -q "fill uid=4242 opened=0 refused=EACCES" "$TMP/R.fill.$id.4242" && good=$((good + 1))
+        done
+        [ "$good" = $((nst * 4)) ] && ok "R: on $nst stations: 1007/1002/1001 got 2 readers each then EBUSY; 4242 got none (EACCES)" \
+            || { bad "R: reader admission: $good of $((nst * 4)) as expected"; cat "$TMP"/R.fill.* | sed 's/^/       /' | head -12; }
+        [ "$(f2 st_opened $TMP/R.stat)" -ge "$nst" ] 2>/dev/null && [ "$(f2 st_max_level $TMP/R.stat)" = 2 ] \
+            && ok "R: the detector opened all $nst stations and decided level 2" \
+            || bad "R: detector opened=$(f2 st_opened $TMP/R.stat) level=$(f2 st_max_level $TMP/R.stat)"
+    fi
+
     # ---- H: a non-root FIFO 63 spinner on every CPU does not delay the decision (H1)
     write_conf "$CONF"
     echo "  -- H: $EV_STOP with qs_hog -t 4 -p 63 -U 4242 spinning through the decision"
@@ -478,6 +499,18 @@ section2() {
         [ -n "$late" ] && [ "$late" -le 2 ] && ok "H: detector heartbeats on time under the spinner (hb_late=$late)" \
             || bad "H: detector heartbeats late under the spinner (hb_late=${late:-?})"
     fi
+}
+
+hook_R() {
+    case $1 in
+        early) for id in $STS; do
+                   for ug in "1007 1002" "1002 1002" "1001 1001" "4242 4242"; do
+                       set -- $ug
+                       "$BIN/qs_probe" fill "/dev/qs/station/$id" 8 100 $1 $2 >"$TMP/R.fill.$id.$1" 2>&1 & bg $!
+                   done
+               done
+               sleep 1 ;;
+    esac
 }
 
 hook_H() {
@@ -738,7 +771,7 @@ section3() {
 #   - the first line is a challenge (32 hex + boot_id); an answer with the right HMAC gets ok and a
 #     server_proof the client verifies; a wrong MAC, the old raw {"auth":token} and a command first
 #     get E_AUTH and the connection is closed; no answer within 2 s -> closed; a pre-auth line over
-#     300 bytes -> E_SIZE; after failed answers the peer's next challenge is held (L1)
+#     300 bytes -> E_SIZE; a wrong answer's E_AUTH comes 1 s late on that connection only (L1, N2)
 #   - 4 unauthenticated squatters cannot lock a real client out (the oldest is evicted)
 #   - with 4 authenticated clients connected, a 5th gets E_BUSY and is closed
 #   - settings live in $QS/run/settings.conf (run/ owned by the service uid, 0750; deploy-target.sh
@@ -827,19 +860,22 @@ section4() {
         && ok "the old raw {\"auth\":token} line: E_AUTH (the token alone no longer authenticates)" || { bad "raw token accepted"; cat "$S4/raw"; }
     $TCP "$S4/qs.env" 2 --bad-mac >"$S4/badmac" 2>&1
     grep -q E_AUTH "$S4/badmac" && ok "a MAC one character off: E_AUTH" || { bad "bad MAC accepted"; cat "$S4/badmac"; }
-    # L1: four failed answers from 127.0.0.1: its next challenge waits 4 s (0.5 s doubling)
-    grep -q 'held: a recent failed auth' "$S4/sd.log" && ok "after a failed auth the peer's next challenge is held (per-peer delay)" \
-        || bad "no per-peer delay after failed auths"
-    $TCP "$S4/qs.env" 0 >"$S4/clear" 2>&1                # waits out the hold; a success clears the peer
-    ms=$(sed -n 's/^qs_probe: challenge after \([0-9]*\) ms$/\1/p' "$S4/clear")
-    grep -q 'qs_probe: server_proof ok' "$S4/clear" && [ "${ms:-0}" -ge 1000 ] \
-        && ok "held peer: challenge after $ms ms, then authenticated (clears the delay)" || { bad "held client: ms=${ms:-?}"; cat "$S4/clear"; }
+    # L1 / N2: a wrong answer's E_AUTH comes 1 s late, on that connection only
+    rms=$(sed -n 's/^qs_probe: reply after \([0-9]*\) ms$/\1/p' "$S4/badmac")
+    [ "${rms:-0}" -ge 900 ] && ok "a wrong answer's E_AUTH held ${rms} ms, then closed" || bad "wrong answer not delayed (${rms:-?} ms)"
+    $TCP "$S4/wrong.env" 2 >"$S4/w2" 2>&1 &             # a failing client in flight ...
+    W2=$!; bg $W2
+    $TCP "$S4/qs.env" 0 >"$S4/clear" 2>&1                # ... does not hold a good one
+    ms=$(sed -n 's/^qs_probe: challenge after \([0-9]*\) ms$/\1/p' "$S4/clear"); rms=$(sed -n 's/^qs_probe: reply after \([0-9]*\) ms$/\1/p' "$S4/clear")
+    grep -q 'qs_probe: server_proof ok' "$S4/clear" && [ "${ms:-9999}" -lt 500 ] && [ "${rms:-9999}" -lt 500 ] \
+        && ok "a good client next to a failing one: challenge after $ms ms, reply after $rms ms (no per-address hold)" \
+        || { bad "good client delayed: challenge ${ms:-?} ms reply ${rms:-?} ms"; cat "$S4/clear"; }
+    wait $W2 2>/dev/null
     { sleep 4; } | nc 127.0.0.1 "$PORT" >"$S4/slow" 2>&1    # never answers: closed at ~2 s
     grep -q 'auth timeout' "$S4/slow" && ok "no answer within 2 s: closed" || bad "auth deadline not enforced"
     LONG=$(printf '%0400d' 0)
     { echo "{\"auth\":\"$LONG\"}"; sleep 1; } | nc 127.0.0.1 "$PORT" >"$S4/long" 2>&1
     grep -q '"error":"E_SIZE"' "$S4/long" && ok "pre-auth line over 300 bytes: E_SIZE" || { bad "pre-auth line cap"; cat "$S4/long"; }
-    $TCP "$S4/qs.env" 0 >/dev/null 2>&1                  # clears the hold the E_SIZE left
 
     # ---- 4 unauthenticated squatters do not lock the bridge out
     for i in 1 2 3 4; do { sleep 3; } | nc 127.0.0.1 "$PORT" >/dev/null 2>&1 & bg $!; done

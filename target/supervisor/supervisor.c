@@ -23,7 +23,9 @@
  *    writable; each binary it names must be too (root-owned, not g/o-writable) or it is not spawned.
  *  - Channel qs/supervisor (name_attach, _NTO_CHF_FIXED_PRIORITY: messages run at the supervisor's
  *    priority, not the sender's). Senders: root or the service uid (-s, default 1002) by
- *    ConnectClientInfo; others get EPERM. Accepted: qs_sup_cmd_t (statusd's replay/drill/stop,
+ *    ConnectClientInfo; others get EPERM. The asset controllers may also connect, to send QS_PC_ALIVE
+ *    every 500 ms (accepted from an asset uid whose pid the supervisor spawned): the stall watch
+ *    (sup_core.h) runs on those pulses only, never on statuses relayed by statusd (N3). Accepted: qs_sup_cmd_t (statusd's replay/drill/stop,
  *    answered at once with qs_sup_reply_t: statusd's MsgSend is bounded at 500 ms) and the status
  *    copies statusd forwards (decision, trigger, asset, replay, detector note), answered EOK.
  *  - Children: posix_spawn with POSIX_SPAWN_SETSCHEDULER | SETSCHEDPARAM (policy and priority from
@@ -518,18 +520,33 @@ int main(int argc, char **argv)
                     for (int k = 0; k < 2; k++)
                         if (g_resend_at[k] && now >= g_resend_at[k]) { g_resend_at[k] = 0; resend_table(); }
                 }
+            } else if (msg.pulse.code == QS_PC_ALIVE) {     /* an asset's liveness (N3): its uid and our pid */
+                struct _client_info ci;
+                qs_uids_t u;
+                qs_uids_default(&u);
+                if (ConnectClientInfo(msg.pulse.scoid, &ci, 0) == 0 &&
+                    qs_ok_supervisor_pulse(QS_PC_ALIVE, (long)ci.cred.euid, &u))
+                    qs_sup_on_alive(&g_sup, (int)ci.pid, (unsigned)msg.pulse.value.sival_int, qs_now_ns(), qs_wall_ns());
             } else if (msg.pulse.code == _PULSE_CODE_DISCONNECT) ConnectDetach(msg.pulse.scoid);
             continue;
         }
         size_t len = info.msglen < (ssize_t)sizeof msg ? (size_t)info.msglen : sizeof msg;
         uid_t euid;
         pid_t spid;
+        if (msg.type == _IO_CONNECT) {                 /* root, statusd, or an asset (its ALIVE pulses only) */
+            struct _client_info ci;
+            qs_uids_t u;
+            qs_uids_default(&u);
+            u.service = g_svc_uid > 0 ? g_svc_uid : -1;
+            if (ConnectClientInfo(info.scoid, &ci, 0) == 0 && qs_ok_supervisor_peer((long)ci.cred.euid, &u)) MsgReply(rcvid, EOK, NULL, 0);
+            else MsgError(rcvid, EPERM);
+            continue;
+        }
         if (!sender_ok(info.scoid, &euid, &spid)) {
             MsgError(rcvid, EPERM);
             if (g_verbose) logf_("supervisor: refused sender pid=%d euid=%d", (int)spid, (int)euid);
             continue;
         }
-        if (msg.type == _IO_CONNECT) { MsgReply(rcvid, EOK, NULL, 0); continue; }
         if (info.srcmsglen > (ssize_t)sizeof msg) { MsgError(rcvid, EMSGSIZE); continue; }
         if (msg.type == QS_SUP_CMD) {
             if (len < sizeof(qs_sup_cmd_t)) { MsgError(rcvid, EBADMSG); continue; }

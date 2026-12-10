@@ -9,7 +9,8 @@
  *   1. The client answers with exactly {"auth":"<H("qs-c|"+challenge+"|"+boot_id)>","cnonce":"<32 hex>"}
  *      (64 and 32 lowercase hex characters) within 2 s, in at most 300 bytes. Anything else, a
  *      wrong MAC, a late answer -> E_AUTH and the connection is closed. The MAC is compared in
- *      constant time (qs_ct_equal walks QS_TOKEN_MAX bytes). On success statusd replies
+ *      constant time (qs_ct_equal walks QS_TOKEN_MAX bytes); a wrong answer's E_AUTH comes after
+ *      QS_AUTH_FAIL_DELAY_NS (1 s), then the close. On success statusd replies
  *      {..."type":"reply","ok":true,"server_proof":"<H("qs-s|"+challenge+"|"+cnonce+"|"+boot_id)>"}.
  *      A challenge is good for one answer on one connection: the session wipes it at the first
  *      line, so a replayed answer (from another connection, or a second try) never verifies.
@@ -51,6 +52,11 @@
 #define QS_MAC_HEX       64           /* HMAC-SHA-256, hex */
 #define QS_BOOT_ID_HEX   16
 #define QS_AUTH_TIMEOUT_NS 2000000000ull   /* challenge sent -> answer */
+/* A wrong answer's E_AUTH is held this long, then the connection closes (security gate 1, L1 and N2
+ * run 2): it slows a guesser on that connection only. No per-address state: through QEMU's user net
+ * every host connection comes from 10.0.2.2, the bridge's included. Well under the bridge's 5 s
+ * connect-to-hello deadline. */
+#define QS_AUTH_FAIL_DELAY_NS 1000000000ull
 #define QS_REQ_MAX      64
 
 /* Error codes (reply.error) */
@@ -143,6 +149,7 @@ typedef struct {
     const char *detail;   /* with err: a fixed detail text, or NULL */
     int reply_ok;     /* auth accepted: reply {ok:true,server_proof} (then hello etc.) */
     char proof[QS_MAC_HEX + 1];                  /* reply_ok: the server_proof */
+    uint64_t delay_ns;                           /* a wrong answer: hold the E_AUTH reply this long, then close */
     int close;        /* close the connection after the reply */
     int has_cmd;      /* a validated command to execute (its reply comes later) */
     qs_cmd_t cmd;
@@ -159,22 +166,6 @@ void qs_sess_line(qs_sess_t *s, const char *line, size_t len, const char *token,
 /* 1 (and the session closed: reply E_AUTH "auth timeout", close) if it is still waiting for the
  * answer at monotonic time now >= its deadline. */
 int  qs_sess_expired(qs_sess_t *s, uint64_t now);
-
-/* ---- per-peer delay after a failed auth (L1) ---- */
-/* After a failed authentication from an IPv4 peer, statusd holds that peer's next connections:
- * the challenge is sent only after a delay of 0.5 s, doubling per further failure, capped at 8 s.
- * A success, or QS_PEER_FORGET_NS without a failure, clears the peer. */
-#define QS_PEERS            16
-#define QS_PEER_DELAY_MIN_NS 500000000ull
-#define QS_PEER_DELAY_MAX_NS 8000000000ull
-#define QS_PEER_FORGET_NS    60000000000ull
-typedef struct { uint32_t ip; int fails; uint64_t last_ns; } qs_peer_t;
-typedef struct { qs_peer_t p[QS_PEERS]; } qs_peers_t;
-void     qs_peers_init(qs_peers_t *t);
-void     qs_peers_fail(qs_peers_t *t, uint32_t ip, uint64_t now);
-void     qs_peers_ok(qs_peers_t *t, uint32_t ip);
-/* monotonic time before which a new connection from ip gets no challenge (0 = at once) */
-uint64_t qs_peers_hold_until(const qs_peers_t *t, uint32_t ip, uint64_t now);
 
 /* ---- input line assembly with the 16 KB cap ---- */
 typedef struct {

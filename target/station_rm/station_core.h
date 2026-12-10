@@ -62,10 +62,19 @@ int      qs_station_set_inject(qs_station_t *s, uint32_t mode);   /* 0 ok, -1 un
 /* Fills everything except readers / reader_lost (the resource manager owns those). */
 void     qs_station_info(const qs_station_t *s, uint64_t now_mono_ns, qs_health_info_t *out);
 
-/* Readers per station (security gate 1, L5): the detector, the forecaster, statusd's wave reader and
- * a few test probes need far fewer. A read open beyond the cap gets EBUSY, so no local process can
- * make station_rm hold and wake an unbounded reader list on every packet. */
+/* Read-open admission (security gate 1: L5, and N1 run 2). The devices are 0640, owner the writer uid,
+ * group QS_GID_SERVICE; on top of that every read-open is checked by uid:
+ *   - allowed: root, the detector, the forecaster, statusd (the service uid, its wave reader) and the
+ *     writer uid (its flatline/gap inject is an O_RDONLY open + devctl); anyone else: EACCES;
+ *   - the detector has its own QS_RM_DET_READERS slots (a reopen may overlap the old descriptor) that
+ *     nobody else can take;
+ *   - every other uid except root at most QS_RM_PER_UID readers, and all non-detector readers together
+ *     at most QS_RM_MAX_READERS - QS_RM_DET_READERS: else EBUSY.
+ * So no local process, not even an allowed non-root one, can keep the detector from reading. */
 #define QS_RM_MAX_READERS 8
-/* 1 if a new read-open is allowed while `readers` descriptors are open for reading. */
-int      qs_station_reader_ok(int readers);
+#define QS_RM_DET_READERS 2
+#define QS_RM_PER_UID     2
+typedef struct { long detector, forecaster, service, writer; } qs_rm_uids_t;
+/* 0 (admit), EACCES or EBUSY for a read-open by euid while open_uids[0..n) hold the read descriptors. */
+int      qs_station_read_admit(long euid, const long *open_uids, int n, const qs_rm_uids_t *u);
 #endif

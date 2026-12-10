@@ -37,8 +37,8 @@
  *    answers with HMAC-SHA-256(token, "qs-c|" challenge "|" boot_id) and its cnonce within 2 s;
  *    statusd checks it in constant time and replies ok with its own proof, HMAC(token, "qs-s|"
  *    challenge "|" cnonce "|" boot_id). The token never crosses the socket; a challenge answers once.
- *    A peer (IPv4 address) that failed gets its next challenges only after 0.5 s, doubling to 8 s
- *    (qs_peers_*, L1). Each pass reads clients before accepting. With every slot taken, a new
+ *    A wrong answer's E_AUTH comes 1 s late, then the close (L1, N2: that connection only; no
+ *    per-address state, all host traffic arrives from 10.0.2.2). Each pass reads clients before accepting. With every slot taken, a new
  *    connection evicts the oldest unauthenticated client that has had a read pass and is >= 250 ms
  *    old (qs_admit); if there is none it gets a reply E_BUSY line and is closed. Nothing but the
  *    challenge, that E_BUSY line and the auth reply is sent before a successful auth.
@@ -59,7 +59,7 @@
  * PROCMGR_AID_CONNECTION (name_open of channels owned by other uids; all else denied and locked),
  * supplementary groups dropped, setgid(service gid, -g, default 1002), setuid(service uid, -u,
  * default 1002; -u 0 is refused: it never runs as root), every root ability denied and locked. After the drop it still reads /dev/qs/station/<id>
- * (0644), corpus/<id>/event.conf (world-readable, deployed by root) and writes QS_RUN_DIR
+ * (0640, group 1002), corpus/<id>/event.conf (world-readable, deployed by root) and writes QS_RUN_DIR
  * (owned by the service uid:gid); qs.env (0600 root), line.conf and the boot id were read before. The service uid must be the -u of the
  * detector (SETTINGS) and the asset controllers (RESET): they accept those pulses only from root or
  * that uid; it owns QS_RUN_DIR (/data/quakestop/run, settings.conf).
@@ -119,6 +119,41 @@ static long g_writer_uid = WRITER_UID_DEFAULT;
 static long g_svc_gid = SVC_GID_DEFAULT;        /* -g: the service gid (owner group of QS_RUN_DIR) */   /* -r: the replayer's uid (QS_ST_REPLAY sender) */
 static const char *g_conf = QS_SETTINGS_CONF_DEFAULT;
 static const char *g_corpus = "/data/quakestop/corpus";
+/* M4 residue (run 2): the asset ids in procs.conf order: uid 1010 + k may only report g_aorder[k] */
+#define AORDER_MAX 20
+static char g_aorder[AORDER_MAX][QS_ASSET_ID_MAX];
+static const char *g_aorder_p[AORDER_MAX];
+static int g_naorder;
+static uint32_t g_asset_mismatch;
+
+static int read_file(const char *path, char *buf, size_t cap);
+
+/* `proc ... role=asset ... asset=<id> ...` lines of procs.conf, in order. 0, or -1 (unreadable). */
+static int load_asset_order(const char *path, char *text, size_t cap)
+{
+    if (read_file(path, text, cap) < 0) return -1;
+    g_naorder = 0;
+    for (char *l = text; *l && g_naorder < AORDER_MAX; ) {
+        char *e = strchr(l, '\n');
+        if (e) *e = 0;
+        if (!strncmp(l, "proc ", 5) && strstr(l, " role=asset ")) {
+            const char *a = strstr(l, " asset=");
+            if (a) {
+                a += 7;
+                size_t n = strcspn(a, " \t\r");
+                if (n > 0 && n < QS_ASSET_ID_MAX) {
+                    memcpy(g_aorder[g_naorder], a, n);
+                    g_aorder[g_naorder][n] = 0;
+                    g_aorder_p[g_naorder] = g_aorder[g_naorder];
+                    g_naorder++;
+                }
+            }
+        }
+        if (!e) break;
+        l = e + 1;
+    }
+    return 0;
+}
 static char g_token[QS_TOKEN_MAX + 1];
 static volatile sig_atomic_t g_stop;
 
@@ -197,9 +232,7 @@ static int read_file(const char *path, char *buf, size_t cap)
 typedef struct {
     int      used, fd, authed, dead, close_after;
     uint32_t gen;
-    int      held;                    /* the peer failed auth recently: no challenge before hold_until (L1) */
-    uint64_t hold_until;
-    uint32_t ip;                      /* peer IPv4 (network order), for the per-peer delay */
+    uint64_t penalty_until;           /* a wrong auth answer: its E_AUTH waits until then, then close (N2) */
     uint64_t since;                   /* accept time (monotonic): eviction order */
     int      polled;                  /* had a read pass since accept (qs_admit) */
     qs_sess_t sess;
@@ -208,7 +241,6 @@ typedef struct {
     char     out[OUT_RING];
 } client_t;
 static client_t g_cl[MAX_CLIENTS];
-static qs_peers_t g_peers;            /* per-peer delay after a failed auth (net thread only) */
 static int g_urandom = -1;            /* /dev/urandom, opened at start: the challenges */
 
 static void wake(void)
@@ -497,7 +529,7 @@ static int slot_free_locked(client_t *c)
     qs_wipe(c->acc.buf, c->acc.len);
     c->acc.len = 0;
     qs_wipe(&c->sess, sizeof c->sess);
-    c->held = 0;
+    c->penalty_until = 0;
     return 1;
 }
 
@@ -526,7 +558,6 @@ static int on_client_line(void *ctx, const char *line, size_t len)
         char b[384];
         uint64_t now = qs_wall_ns();
         cref_t r = { idx, gen };
-        qs_peers_ok(&g_peers, c->ip);
         pthread_mutex_lock(&g_core);
         int n = qs_sd_reply_proof(&g_sd, now, QS_E_OK, NULL, NULL, o.proof, b, sizeof b);
         qs_wipe(o.proof, sizeof o.proof);
@@ -549,9 +580,16 @@ static int on_client_line(void *ctx, const char *line, size_t len)
         if (job_push(&j) != 0) reply_client(idx, gen, QS_E_BUSY, "command queue full", o.cmd.has_req ? o.cmd.req : NULL);
         return 0;
     }
+    if (o.close && o.delay_ns && !c->authed) {
+        /* a wrong answer (L1, N2): this connection alone waits QS_AUTH_FAIL_DELAY_NS for its E_AUTH,
+         * unread, then closes; other connections (the bridge's too) are not held */
+        c->penalty_until = qs_now_ns() + o.delay_ns;
+        logf_("statusd: client %d failed authentication (E_AUTH in %llu ms, then closed)", idx,
+              (unsigned long long)(o.delay_ns / 1000000ull));
+        return 1;
+    }
     reply_client(idx, gen, o.err, o.detail, o.cmd.has_req ? o.cmd.req : NULL);
     if (o.close) {
-        if (!c->authed) qs_peers_fail(&g_peers, c->ip, qs_now_ns());   /* the peer's next challenge waits (L1) */
         if (o.err == QS_E_AUTH) logf_("statusd: client %d failed authentication", idx);
         c->close_after = 1;
         return 1;
@@ -559,7 +597,7 @@ static int on_client_line(void *ctx, const char *line, size_t len)
     return 0;
 }
 
-static void challenge_due(int i, uint64_t mono);
+static void send_challenge(int i, uint64_t mono);
 
 static void accept_clients(void)
 {
@@ -596,12 +634,10 @@ static void accept_clients(void)
             c->head = c->len = 0;
             c->since = mono;
             c->polled = 0;
-            c->ip = sa.sin_addr.s_addr;
-            c->hold_until = qs_peers_hold_until(&g_peers, c->ip, mono);
-            c->held = 1;                           /* challenged below, or once the hold ends */
+            c->penalty_until = 0;
             memset(&c->sess, 0, sizeof c->sess);
             c->sess.st = QS_SS_AUTH;
-            c->sess.deadline = UINT64_MAX;
+            c->sess.deadline = UINT64_MAX;     /* set when the challenge goes out (send_challenge) */
             qs_lineacc_init(&c->acc);
             qs_lineacc_set_max(&c->acc, QS_PREAUTH_LINE_MAX);   /* 300 bytes until authenticated */
         }
@@ -619,17 +655,17 @@ static void accept_clients(void)
             logf_("statusd: refused client from %s (4 clients, none evictable)", ip);
             continue;
         }
-        logf_("statusd: client %d connected from %s%s", slot, ip, g_cl[slot].hold_until ? " (held: a recent failed auth)" : "");
-        challenge_due(slot, mono);
+        logf_("statusd: client %d connected from %s", slot, ip);
+        send_challenge(slot, mono);
     }
 }
 
-/* Sends the challenge once the client's hold (if any) is over: 16 bytes from /dev/urandom, as 32 hex,
- * single-use (cmd.c qs_sess_*). No randomness: the connection is closed (never a guessable one). */
-static void challenge_due(int i, uint64_t mono)
+/* The challenge, right at accept: 16 bytes from /dev/urandom, as 32 hex, single-use (cmd.c qs_sess_*).
+ * No randomness: the connection is closed (never a guessable one). */
+static void send_challenge(int i, uint64_t mono)
 {
     client_t *c = &g_cl[i];
-    if (!c->used || !c->held || mono < c->hold_until) return;
+    if (!c->used) return;
     uint8_t rnd[QS_CHALLENGE_HEX / 2];
     char hex[QS_CHALLENGE_HEX + 1], line[128];
     if (g_urandom < 0 || read(g_urandom, rnd, sizeof rnd) != (ssize_t)sizeof rnd) {
@@ -643,7 +679,6 @@ static void challenge_due(int i, uint64_t mono)
     qs_sess_init(&c->sess, hex, g_sd.boot_id, mono);
     int n = qs_sess_challenge_line(&c->sess, line, sizeof line);
     if (n > 0) ring_put(c, line, (size_t)n);
-    c->held = 0;
     pthread_mutex_unlock(&g_net);
     qs_wipe(hex, sizeof hex);
 }
@@ -681,8 +716,8 @@ static void *net_thread(void *arg)
         for (int i = 0; i < MAX_CLIENTS; i++) {
             if (!g_cl[i].used) continue;
             pf[np].fd = g_cl[i].fd;
-            /* a held client is not read until it has its challenge (nothing it sends can be an answer) */
-            pf[np].events = (short)((g_cl[i].close_after || g_cl[i].held ? 0 : POLLIN) | (g_cl[i].len ? POLLOUT : 0));
+            /* a client serving its failed-auth delay is not read */
+            pf[np].events = (short)((g_cl[i].close_after || g_cl[i].penalty_until ? 0 : POLLIN) | (g_cl[i].len ? POLLOUT : 0));
             gens[np] = g_cl[i].gen;
             map[np++] = i;
         }
@@ -734,10 +769,13 @@ static void *net_thread(void *arg)
             client_t *c = &g_cl[i];
             if (!c->used) continue;
             if (c->dead) { client_close(i, "output ring overflow (slow client dropped)"); continue; }
-            challenge_due(i, mono);
-            if (!c->used) continue;
+            if (c->penalty_until && mono >= c->penalty_until) {   /* the failed answer's delayed E_AUTH */
+                c->penalty_until = 0;
+                reply_client(i, c->gen, QS_E_AUTH, NULL, NULL);
+                c->close_after = 1;
+            }
             if (flush_client(c) < 0) { client_close(i, "send error"); continue; }
-            if (!c->authed && !c->close_after && !c->held && qs_sess_expired(&c->sess, mono)) {
+            if (!c->authed && !c->close_after && !c->penalty_until && qs_sess_expired(&c->sess, mono)) {
                 reply_client(i, c->gen, QS_E_AUTH, "auth timeout", NULL);
                 flush_client(c);
                 client_close(i, "auth timeout");
@@ -993,7 +1031,7 @@ static void replay_start(const qs_replay_status_t *rs, uint64_t now)
 static void usage(void)
 {
     fprintf(stderr, "usage: statusd [-p 30] [-u service_uid] [-g service_gid] [-r writer_uid|-1] [-P 5544] [-b 0.0.0.0] [-e qs.env] [-l line.conf]\n"
-                    "               [-c settings.conf] [-C corpus_dir] [-v]\n");
+                    "               [-c settings.conf] [-C corpus_dir] [-T procs.conf] [-v]\n");
     exit(1);
 }
 
@@ -1010,7 +1048,8 @@ int main(int argc, char **argv)
 {
     const char *envp = "/data/quakestop/qs.env", *linep = "/data/quakestop/line.conf", *bind_addr = "0.0.0.0";
     int port = 5544, opt;
-    while ((opt = getopt(argc, argv, "p:u:g:r:P:b:e:l:c:C:v")) != -1) {
+    const char *procsp = "/data/quakestop/procs.conf";
+    while ((opt = getopt(argc, argv, "p:u:g:r:P:b:e:l:c:C:T:v")) != -1) {
         switch (opt) {
         case 'p': g_prio = (int)num_arg(optarg, 1, 254); break;
         case 'u': g_svc_uid = num_arg(optarg, 1, 65535); break;
@@ -1022,6 +1061,7 @@ int main(int argc, char **argv)
         case 'l': linep = optarg; break;
         case 'c': g_conf = optarg; break;
         case 'C': g_corpus = optarg; break;
+        case 'T': procsp = optarg; break;
         case 'v': g_verbose = 1; break;
         default: usage();
         }
@@ -1047,6 +1087,19 @@ int main(int argc, char **argv)
     char err[160];
     if (read_file(linep, text, sizeof text) < 0) { fprintf(stderr, "statusd: %s: %s\n", linep, strerror(errno)); return 1; }
     if (qs_line_parse(text, &line, err, sizeof err) != 0) { fprintf(stderr, "statusd: %s: %s\n", linep, err); return 1; }
+    {   /* asset uid -> asset id: procs.conf order (the supervisor gives asset k uid 1010 + k); without
+         * procs.conf (statusd run by hand), line.conf's order, which the shipped procs.conf follows */
+        static char ptext[16384];
+        if (load_asset_order(procsp, ptext, sizeof ptext) != 0 || g_naorder == 0) {
+            g_naorder = 0;
+            for (int i = 0; i < line.n_as && i < AORDER_MAX; i++) {
+                snprintf(g_aorder[i], sizeof g_aorder[i], "%s", line.as[i].id);
+                g_aorder_p[i] = g_aorder[i];
+                g_naorder++;
+            }
+            fprintf(stderr, "statusd: %s unreadable or without assets: asset uids follow %s's order\n", procsp, linep);
+        }
+    }
     memset(&g_conf_base, 0, sizeof g_conf_base);
     qs_det_settings_default(&g_conf_base.s);
     uint32_t rev = 0;
@@ -1069,7 +1122,7 @@ int main(int argc, char **argv)
         return 1;
     }
     fcntl(g_urandom, F_SETFD, FD_CLOEXEC);
-    qs_peers_init(&g_peers);
+
     char boot[17];
     for (int i = 0; i < 8; i++) snprintf(boot + 2 * i, 3, "%02x", rnd[i]);
 
@@ -1185,6 +1238,24 @@ int main(int argc, char **argv)
         if (msg.type == QS_ST_CMD) { local_cmd(rcvid, &info, (const qs_st_cmd_t *)msg.buf, len); continue; }
         if (msg.type < QS_ST_MIN || msg.type > QS_ST_MAX) { MsgError(rcvid, ENOSYS); continue; }
         if (!status_type_ok(info.scoid, msg.type)) { MsgError(rcvid, EPERM); continue; }
+        if (msg.type == QS_ST_ASSET && len >= sizeof(qs_status_t)) {   /* M4: a uid speaks for its own asset only */
+            qs_status_t a;
+            memcpy(&a, msg.buf, sizeof a);
+            char id[QS_ASSET_ID_MAX + 1];
+            memcpy(id, a.u.asset.id, sizeof a.u.asset.id);
+            id[sizeof a.u.asset.id < sizeof id ? sizeof a.u.asset.id : sizeof id - 1] = 0;
+            uid_t eu = (uid_t)-1;
+            pid_t pp = -1;
+            if (sender_info(info.scoid, &eu, &pp) != 0 || !qs_ok_asset_id((long)eu, id, g_aorder_p, g_naorder, &g_uids)) {
+                MsgError(rcvid, EPERM);
+                if (++g_asset_mismatch <= 5 || g_asset_mismatch % 100 == 0)
+                    logf_("statusd: dropped asset status id=%s from pid %d euid %d (uid %d speaks for asset %s) count=%u", id,
+                          (int)pp, (int)eu, (int)eu,
+                          (long)eu >= g_uids.asset_lo && (long)eu - g_uids.asset_lo < g_naorder ? g_aorder_p[(long)eu - g_uids.asset_lo] : "none",
+                          (unsigned)g_asset_mismatch);
+                continue;
+            }
+        }
         MsgReply(rcvid, EOK, NULL, 0);                    /* first: the sender never waits on the network */
         if (g_suplink && (msg.type == QS_ST_DECISION || msg.type == QS_ST_TRIGGER || msg.type == QS_ST_ASSET ||
                           msg.type == QS_ST_REPLAY || msg.type == QS_ST_DETNOTE))

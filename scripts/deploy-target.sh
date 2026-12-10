@@ -103,19 +103,24 @@ procs_arg() { # procs_arg <role> <flag> <value>: does EVERY line of that role ca
   ! printf '%s\n' "$lines" | grep -Evq -- "[[:space:]]$2[[:space:]]+$3([[:space:]]|\$)"
 }
 # the detector (SETTINGS) and the assets (RESET) take those pulses only from their -u: it must be statusd's uid
-for chk in "statusd -u $SUID" "statusd -g $SGID" "detector -G $SGID" "forecaster -g $SGID" "detector -u $SUID" "asset -u $SUID"; do
+for chk in "statusd -u $SUID" "statusd -g $SGID" "detector -G $SGID" "forecaster -g $SGID" "detector -u $SUID" "asset -u $SUID" \
+           "station_rm -g $SGID"; do
   # shellcheck disable=SC2086
   set -- $chk
   procs_arg "$1" "$2" "$3" || { echo "target/conf/procs.conf: the $1 line has no '$2 $3' (QS_SERVICE_UID=$SUID, QS_SERVICE_GID=$SGID): fix one or the other" >&2; exit 1; }
 done
 set --
-# M4: every asset its own -U uid, distinct, in 1010..1029 (qs_proto.h QS_UID_ASSET_FIRST..LAST: the
-# range statusd and the other processes accept asset statuses from)
+# M4: asset k (procs.conf order, from 0) runs as -U 1010 + k: its own uid, and the uid statusd binds to
+# that asset's id (a status for another id from it is dropped)
 AUIDS=$(grep -E "^proc[[:space:]].*role=asset([[:space:]]|$)" "$PROCS" | sed -n 's/.*[[:space:]]-U[[:space:]]\{1,\}\([0-9]\{1,\}\).*/\1/p')
 NAS=$(grep -cE "^proc[[:space:]].*role=asset([[:space:]]|$)" "$PROCS" || true)
 [ "$(printf '%s\n' $AUIDS | grep -c .)" = "$NAS" ] || { echo "target/conf/procs.conf: every asset line needs its own -U uid" >&2; exit 1; }
-for u in $AUIDS; do [ "$u" -ge 1010 ] && [ "$u" -le 1029 ] || { echo "target/conf/procs.conf: asset uid $u outside 1010..1029" >&2; exit 1; }; done
-[ -z "$(printf '%s\n' $AUIDS | sort | uniq -d)" ] || { echo "target/conf/procs.conf: two assets share a uid" >&2; exit 1; }
+[ "$NAS" -le 20 ] || { echo "target/conf/procs.conf: more than 20 assets (uids 1010..1029)" >&2; exit 1; }
+k=0
+for u in $AUIDS; do
+  [ "$u" = $((1010 + k)) ] || { echo "target/conf/procs.conf: asset $((k + 1)) runs as -U $u, not $((1010 + k)) (uid - 1010 = its index)" >&2; exit 1; }
+  k=$((k + 1))
+done
 
 echo "deploy -> $HOST:$DEST  (${#BINS[@]} binaries, ${#EVDIRS[@]} events)"
 if [ $DRY -eq 1 ]; then

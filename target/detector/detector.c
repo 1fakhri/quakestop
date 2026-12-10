@@ -12,7 +12,7 @@
  * the group that may read run/settings.conf), setuid(-U, default QS_UID_DETECTOR 1003); root
  * abilities denied and locked after setuid). After the drop it starts its qs_link threads (so every
  * name_open is made as the detector uid), its log / control / heartbeat threads, and opens the
- * stations (0644); it re-reads settings.conf (0640, group 1002) on QS_PC_SETTINGS. Senders
+ * stations (0640, group 1002; read admission by uid); it re-reads settings.conf (0640, group 1002) on QS_PC_SETTINGS. Senders
  * (qs_senders.h): ESCALATE root or the forecaster uid 1007, SETTINGS root or -u (1002), TICK root
  * or the replayer's writer uid 1001. name_open of qs/detector (_IO_CONNECT) only from root, 1001,
  * 1002 or 1007 (EPERM otherwise). Pulses out go at the receiver's priority (assets 65, forecaster
@@ -387,7 +387,10 @@ static int pulse_sender_ok(const struct _pulse *p, uid_t *euid, int *err)
 
 static void pulse_dropped(const struct _pulse *p, uid_t euid, int err)
 {
-    atomic_fetch_add(&g_pulse_dropped, 1);
+    /* counted always; noted (QS_DN_PULSE_DROPPED to statusd + the log) only for the first 5 and every
+     * 100th, like asset_ctl: a pulse flood on qs/detector cannot flood statusd and the log (run 2) */
+    uint32_t k = atomic_fetch_add(&g_pulse_dropped, 1) + 1;
+    if (k > 5 && k % 100 != 0) return;
     logged_t log[1];
     qs_det_note_t n;
     memset(&n, 0, sizeof n);
@@ -769,7 +772,7 @@ int main(int argc, char **argv)
     /* ---- drop root for good: the channel, the name and both timers exist. Everything below runs as
      * the detector uid: the links connect as it (their name_open), the log and link threads are FIFO
      * 10 / 25, the control and heartbeat threads FIFO -p (70: the PRIORITY subrange kept for exactly
-     * that), and the stations are 0644. */
+     * that), and the stations are 0640, group 1002. */
     if (qs_drop_root("detector", (uid_t)g_run_uid, (gid_t)g_run_gid, g_prio, g_prio) != 0) return 1;
 
     g_statusd = qs_link_start(QS_CH_STATUSD, LINK_PRIO, LINK_TMO_MS);

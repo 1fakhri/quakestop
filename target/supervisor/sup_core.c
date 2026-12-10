@@ -605,7 +605,8 @@ static int spawn_proc(qs_sup_t *s, int i)
         p->state = QS_PROC_RUNNING;
         p->respawn = 0;
         p->backoff_ns = 0;
-        p->last_status = 0;                /* the stall watch counts from the spawn */
+        p->last_alive = 0;                 /* the stall watch counts from the spawn */
+        p->alive_bits = 0;
         p->stalled_since = 0;
         slog(s, "spawn name=%s pid=%d prio=%d policy=%s uid=%d restarts=%u", c->name, pid, c->prio,
              c->policy == QS_POL_FIFO ? "fifo" : c->policy == QS_POL_RR ? "rr" : "other", c->uid, (unsigned)p->restarts);
@@ -733,7 +734,7 @@ static void procs_tick(qs_sup_t *s)
     }
 }
 
-/* Stalled assets (M4): see qs_sup_on_status in sup_core.h. */
+/* Stalled assets (M4, N3): see qs_sup_on_alive in sup_core.h. */
 static void stall_tick(qs_sup_t *s)
 {
     if (s->shutting_down) return;
@@ -742,6 +743,8 @@ static void stall_tick(qs_sup_t *s)
         qs_sup_ps_t *p = &s->ps[i];
         if (!p->alive || p->stopping) continue;
         if (p->state == QS_PROC_STALLED) {
+            int busy = (p->alive_bits & (QS_ALIVE_LEVEL_MASK | QS_ALIVE_EVENT)) != 0;
+            if (busy) continue;              /* an event on or a level latched: marked, never killed */
             if (s->now - p->stalled_since >= QS_SUP_STALL_KILL_NS && !p->killed) {
                 p->killed = 1;              /* not `stopping`: its death is a crash, restarted with backoff */
                 s->ops->kill(s->ctx, p->pid, SIGKILL);
@@ -751,18 +754,20 @@ static void stall_tick(qs_sup_t *s)
             continue;
         }
         if (p->state != QS_PROC_RUNNING) continue;
-        uint64_t since = p->last_status > p->t_start ? p->last_status : p->t_start;
-        if (s->now - since < QS_SUP_STALL_NS) continue;
-        int relay = 0;                      /* another asset reported recently: statusd's copies flow */
-        for (int j = 0; j < s->cfg.n && !relay; j++)
-            if (j != i && s->cfg.p[j].role == QS_ROLE_ASSET && s->ps[j].last_status &&
-                s->now - s->ps[j].last_status < QS_SUP_STALL_RELAY_NS) relay = 1;
-        if (!relay) continue;
+        uint64_t since = p->last_alive > p->t_start ? p->last_alive : p->t_start;
+        uint64_t limit = p->last_alive > p->t_start ? QS_SUP_STALL_NS : QS_SUP_STALL_NS + QS_SUP_STALL_START_NS;
+        if (s->now - since < limit) continue;
         p->state = QS_PROC_STALLED;
         p->stalled_since = s->now;
-        slog(s, "stalled name=%s pid=%d silent_ms=%llu while other assets report: SIGKILL in %llu ms unless it reports",
-             s->cfg.p[i].name, p->pid, (unsigned long long)((s->now - since) / 1000000ull),
-             (unsigned long long)(QS_SUP_STALL_KILL_NS / 1000000ull));
+        int busy = (p->alive_bits & (QS_ALIVE_LEVEL_MASK | QS_ALIVE_EVENT)) != 0;
+        if (busy)
+            slog(s, "stalled name=%s pid=%d silent_ms=%llu (no QS_PC_ALIVE); its last pulse said level %u%s: marked, not killed",
+                 s->cfg.p[i].name, p->pid, (unsigned long long)((s->now - since) / 1000000ull),
+                 p->alive_bits & QS_ALIVE_LEVEL_MASK, (p->alive_bits & QS_ALIVE_EVENT) ? ", event on" : "");
+        else
+            slog(s, "stalled name=%s pid=%d silent_ms=%llu (no QS_PC_ALIVE): SIGKILL in %llu ms unless it pulses",
+                 s->cfg.p[i].name, p->pid, (unsigned long long)((s->now - since) / 1000000ull),
+                 (unsigned long long)(QS_SUP_STALL_KILL_NS / 1000000ull));
         report(s, i);
     }
 }
@@ -1410,23 +1415,25 @@ void qs_sup_on_status(qs_sup_t *s, const void *msg, size_t len, uint64_t mono, u
         }
         return;
     }
-    if (type == QS_ST_ASSET && len >= sizeof(qs_status_t)) {   /* the stall watch (M4) */
-        qs_status_t m;
-        memcpy(&m, msg, sizeof m);
-        char id[QS_ASSET_ID_MAX];
-        bcopy_str(id, sizeof id, m.u.asset.id, sizeof m.u.asset.id);
-        for (int i = 0; i < s->cfg.n; i++) {
-            if (s->cfg.p[i].role != QS_ROLE_ASSET || strcmp(s->cfg.p[i].asset, id)) continue;
-            qs_sup_ps_t *p = &s->ps[i];
-            p->last_status = mono ? mono : 1;
-            if (p->alive && p->state == QS_PROC_STALLED) {
-                p->state = QS_PROC_RUNNING;
-                slog(s, "stall cleared name=%s pid=%d (it reported again)", s->cfg.p[i].name, p->pid);
-                report(s, i);
-            }
-        }
-    }
     if (s->run.active) qs_sup_rec_status(&s->run.rec, msg, len);
+}
+
+void qs_sup_on_alive(qs_sup_t *s, int pid, unsigned bits, uint64_t mono, uint64_t wall)
+{
+    set_time(s, mono, wall);
+    if (pid <= 0) return;
+    for (int i = 0; i < s->cfg.n; i++) {
+        qs_sup_ps_t *p = &s->ps[i];
+        if (s->cfg.p[i].role != QS_ROLE_ASSET || !p->alive || p->pid != pid) continue;
+        p->last_alive = mono ? mono : 1;
+        p->alive_bits = bits;
+        if (p->state == QS_PROC_STALLED) {
+            p->state = QS_PROC_RUNNING;
+            slog(s, "stall cleared name=%s pid=%d (alive again)", s->cfg.p[i].name, p->pid);
+            report(s, i);
+        }
+        return;
+    }
 }
 
 void qs_sup_tick(qs_sup_t *s, uint64_t mono, uint64_t wall)

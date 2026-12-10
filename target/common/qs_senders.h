@@ -22,6 +22,8 @@
  *               supervisor's aborted end is root); PROCESS, DRILL, BUDGET (reserved) root only; CMD
  *               (qsctl, run as root) root only.
  *   supervisor  any message on qs/supervisor: root or the service uid (statusd's commands and copies).
+ *               QS_PC_ALIVE: an asset uid only (and the supervisor matches the pid it spawned); so
+ *               _IO_CONNECT also takes the asset uids (N3).
  *   connect     _IO_CONNECT on qs/detector: root, writer, service, forecaster; on qs/asset/<id>: root,
  *               detector, service (H1). qs/statusd: qs_ok_statusd_peer. Pulses are checked again
  *               per pulse (a raw ConnectAttach skips _IO_CONNECT).
@@ -43,7 +45,13 @@ int  qs_ok_statusd_peer(long euid, const qs_uids_t *u);       /* connect, before
 int  qs_ok_detector_peer(long euid, const qs_uids_t *u);     /* root, writer, service, forecaster */
 int  qs_ok_asset_peer(long euid, const qs_uids_t *u);        /* root, detector, service */
 int  qs_ok_status(int type, long euid, const qs_uids_t *u);   /* QS_ST_* incl. QS_ST_CMD */
-int  qs_ok_supervisor(long euid, const qs_uids_t *u);
+int  qs_ok_supervisor(long euid, const qs_uids_t *u);              /* any message (commands, status copies) */
+/* _IO_CONNECT on qs/supervisor: root, statusd, or an asset (its QS_PC_ALIVE, N3); assets may only pulse */
+int  qs_ok_supervisor_peer(long euid, const qs_uids_t *u);
+int  qs_ok_supervisor_pulse(int code, long euid, const qs_uids_t *u);   /* QS_PC_ALIVE: an asset uid only */
+/* M4 (run 2): an asset uid speaks for one asset only. order[0..n) are the asset ids in procs.conf
+ * order; uid asset_lo + k is order[k]. 1 if euid may send a status for `id` (root: any). */
+int  qs_ok_asset_id(long euid, const char *id, const char *const *order, int n, const qs_uids_t *u);
 /* 1 if a receiver may cache this euid per connection: a non-root euid is final (qs_drop_root locks
  * every root ability, so setuid(0) fails); a root one may still drop, so it is re-read every time. */
 int  qs_euid_cacheable(long euid);

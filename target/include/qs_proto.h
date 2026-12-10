@@ -34,9 +34,16 @@ typedef struct {
                               * or it is gone (watchdog tripped, event state unknown:
                               * RESET_REFUSED_DETECTOR_LOST). A safe state is never released
                               * during an event; the level-0 heartbeat after event_end re-enables it.
-                              * Force: applies anyway (logged reset_forced), but the watchdog is
-                              * kept: trains stay restricted (25 km/h, no acceleration) until
-                              * heartbeats resume. */
+                              * Force (root only: qsctl on the target): overrides only the lost-
+                              * detector block (logged reset_forced; security gate 1 H2a), and the
+                              * watchdog is kept: trains stay restricted (25 km/h, no acceleration)
+                              * until heartbeats resume. */
+#define QS_PC_ALIVE      9   /* asset_ctl -> qs/supervisor, every 500 ms: liveness for the stall watch
+                              * (security gate 1 N3). The supervisor checks the sender (an asset uid and
+                              * the pid it spawned). value = QS_ALIVE_* bits: */
+#define QS_ALIVE_LEVEL_MASK 3u     /* the latched level 0/1/2 */
+#define QS_ALIVE_EVENT      4u     /* the detector reports an event (last heartbeat or decision level >= 1) */
+#define QS_ALIVE_WD         8u     /* the watchdog is tripped */
 
 /* Pulse values that carry an event: QS_PC_TRIGGER (detector -> forecaster, lo = trigger station
  * index), QS_PC_DECISION to the forecaster (lo = level) and QS_PC_ESCALATE (forecaster -> detector,

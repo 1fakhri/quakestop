@@ -442,7 +442,7 @@ void qs_sess_line(qs_sess_t *s, const char *line, size_t len, const char *token,
         qs_wipe(s->challenge, sizeof s->challenge);     /* single use: one answer per challenge */
         if (out->err) return;
         if (ok) { s->st = QS_SS_OPEN; out->reply_ok = 1; }
-        else { s->st = QS_SS_CLOSED; out->err = QS_E_AUTH; out->close = 1; }
+        else { s->st = QS_SS_CLOSED; out->err = QS_E_AUTH; out->close = 1; out->delay_ns = QS_AUTH_FAIL_DELAY_NS; }
         return;
     }
     int e = qs_cmd_parse(line, len, &out->cmd);
@@ -453,49 +453,6 @@ void qs_sess_line(qs_sess_t *s, const char *line, size_t len, const char *token,
     }
     if (e == QS_E_OK) out->has_cmd = 1;
     else out->err = e;
-}
-
-/* ------------------------------------------------------------------ per-peer delay */
-void qs_peers_init(qs_peers_t *t) { memset(t, 0, sizeof *t); }
-
-static qs_peer_t *peer_find(const qs_peers_t *t, uint32_t ip)
-{
-    for (int i = 0; i < QS_PEERS; i++) if (t->p[i].fails > 0 && t->p[i].ip == ip) return (qs_peer_t *)&t->p[i];
-    return NULL;
-}
-
-void qs_peers_fail(qs_peers_t *t, uint32_t ip, uint64_t now)
-{
-    qs_peer_t *p = peer_find(t, ip);
-    if (p && now - p->last_ns >= QS_PEER_FORGET_NS) p->fails = 0;
-    if (!p) {                                           /* a free slot, else the least recent */
-        p = &t->p[0];
-        for (int i = 0; i < QS_PEERS; i++) {
-            if (t->p[i].fails == 0) { p = &t->p[i]; break; }
-            if (t->p[i].last_ns < p->last_ns) p = &t->p[i];
-        }
-        p->ip = ip;
-        p->fails = 0;
-    }
-    if (p->fails < 30) p->fails++;
-    p->last_ns = now;
-}
-
-void qs_peers_ok(qs_peers_t *t, uint32_t ip)
-{
-    qs_peer_t *p = peer_find(t, ip);
-    if (p) memset(p, 0, sizeof *p);
-}
-
-uint64_t qs_peers_hold_until(const qs_peers_t *t, uint32_t ip, uint64_t now)
-{
-    const qs_peer_t *p = peer_find(t, ip);
-    if (!p || now - p->last_ns >= QS_PEER_FORGET_NS) return 0;
-    uint64_t d = QS_PEER_DELAY_MIN_NS;
-    for (int i = 1; i < p->fails && d < QS_PEER_DELAY_MAX_NS; i++) d *= 2;
-    if (d > QS_PEER_DELAY_MAX_NS) d = QS_PEER_DELAY_MAX_NS;
-    uint64_t until = p->last_ns + d;
-    return until > now ? until : 0;
 }
 
 /* ------------------------------------------------------------------ line assembly */

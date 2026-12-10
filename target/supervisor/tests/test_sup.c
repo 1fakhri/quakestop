@@ -46,6 +46,8 @@ typedef struct {
      * until a detector has been up for 300 ms (its heartbeats), unless no_hb (never fed) */
     int auto_status, no_hb;
     int silent_as;                       /* 1 + index of an asset that sends no status (0 = none) */
+    int mute_alive;                      /* 1 + index of an asset that sends no QS_PC_ALIVE (0 = none);
+                                          * -1: silent_as decides (the default: a silent asset is silent) */
     uint64_t det_spawn_now;
     int n_rs;
     qs_replay_status_t rs[16];           /* replay statuses the supervisor sent (prep-failure ends) */
@@ -124,7 +126,7 @@ static const qs_sup_ops_t OPS = { f_spawn, f_kill, f_event_stations, f_devs_read
 static void fake_reset(void)
 {
     memset(&F, 0, sizeof F);
-    F.next_pid = 1000; F.devs_ready = 1; F.auto_die = 1; F.auto_status = 1;
+    F.next_pid = 1000; F.devs_ready = 1; F.auto_die = 1; F.auto_status = 1; F.mute_alive = -1;
     const char *ids[3] = { "T1", "T2", "E-CEN" };
     F.n_as = 3;
     for (int i = 0; i < 3; i++) { snprintf(F.as[i].id, sizeof F.as[i].id, "%s", ids[i]); F.as[i].state = QS_AS_NORMAL; }
@@ -173,6 +175,15 @@ static void step(uint64_t ns)   /* advance time in 50 ms ticks, delivering death
         deliver();
         if (F.auto_status && (NOW / QS_SUP_TICK_NS) % 2 == 0)
             for (int i = 0; i < F.n_as; i++) if (F.silent_as != i + 1) asset_status_now(i);
+        if (F.auto_status && (NOW / QS_SUP_TICK_NS) % 10 == 0)          /* QS_PC_ALIVE at 2 Hz (N3) */
+            for (int i = 0; i < F.n_as; i++) {
+                int mute = F.mute_alive >= 0 ? F.mute_alive == i + 1 : F.silent_as == i + 1;
+                if (mute) continue;
+                char nm[40];
+                snprintf(nm, sizeof nm, "asset-%s", F.as[i].id);
+                unsigned bits = (unsigned)F.as[i].level & QS_ALIVE_LEVEL_MASK;
+                qs_sup_on_alive(&SUP, pid_of(nm), bits, NOW, W0 + NOW);
+            }
         qs_sup_tick(&SUP, NOW, W0 + NOW);
     }
 }
@@ -1322,46 +1333,74 @@ static void record_and_offsets(void)
     CHECK(r.ended && r.aborted);
 }
 
-/* M4: an asset that goes silent while the others report is "stalled" after 1 s (process line, log),
- * SIGKILLed 2 s later and restarted like a crash; a status in between clears it; when every asset is
- * silent (statusd's relay down) nobody is stalled. */
+/* M4 + N3: an asset that sends no QS_PC_ALIVE for 1 s is "stalled" (process line, log), SIGKILLed 2 s
+ * later and restarted like a crash; a pulse in between clears it. The verdict uses the direct pulses
+ * only: statuses (relayed by statusd) do not count either way. With a level latched at its last pulse
+ * a stalled asset is marked but never killed. */
 static void stalled_asset(void)
 {
     start_full(CONF_FULL);
     step(S(2));
     int pid = pid_of("asset-T2");
-    F.silent_as = 2;                                   /* T2 stops reporting; T1 and E-CEN go on */
+    F.mute_alive = 2;                                  /* T2's pulses stop; its statuses (via statusd) go on */
     step(QS_SUP_STALL_NS - MS(150));
     const qs_process_status_t *p = last_ps("asset-T2");
-    CHECK(p && p->state == QS_PROC_RUNNING);           /* not yet: under 1 s silent */
-    step(MS(250));
+    CHECK(p && p->state == QS_PROC_RUNNING);           /* not yet: under 1 s without a pulse */
+    step(MS(300));
     p = last_ps("asset-T2");
-    CHECK(p && p->state == QS_PROC_STALLED && logged("stalled name=asset-T2"));
+    CHECK(p && p->state == QS_PROC_STALLED && logged("stalled name=asset-T2"));   /* statuses do not save it */
     CHECK(!killed_with(pid, SIGKILL));
-    F.silent_as = 0;                                   /* it reports again: cleared, nothing killed */
-    step(MS(150));
+    F.mute_alive = 0;                                  /* it pulses again: cleared, nothing killed */
+    step(MS(600));
     p = last_ps("asset-T2");
     CHECK(p && p->state == QS_PROC_RUNNING && logged("stall cleared name=asset-T2") && !killed_with(pid, SIGKILL));
     CHECK(pid_of("asset-T2") == pid && SUP.ps[idx_of("asset-T2")].restarts == 0);
-    /* silent again, and for good: stalled, then SIGKILL 2 s later, then a restart (a crash) */
-    F.silent_as = 2;
-    step(QS_SUP_STALL_NS + MS(100));
+    /* silent again, for good: stalled, then SIGKILL 2 s later, then a restart (a crash) */
+    F.mute_alive = 2;
+    for (int k = 0; k < 40 && last_ps("asset-T2")->state != QS_PROC_STALLED; k++) step(MS(50));
     CHECK(last_ps("asset-T2")->state == QS_PROC_STALLED);
-    step(QS_SUP_STALL_KILL_NS - MS(200));
+    step(QS_SUP_STALL_KILL_NS - MS(100));
     CHECK(!killed_with(pid, SIGKILL));
-    step(MS(300));
-    CHECK(killed_with(pid, SIGKILL) && logged("stalled name=asset-T2 pid=") && logged("SIGKILL, restart"));
-    F.silent_as = 0;
+    step(MS(200));
+    CHECK(killed_with(pid, SIGKILL) && logged("SIGKILL, restart"));
+    F.mute_alive = 0;
     step(MS(400));                                     /* death delivered, 0.1 s backoff, respawned */
-    CHECK(alive("asset-T2") && pid_of("asset-T2") != pid && SUP.ps[idx_of("asset-T2")].restarts == 1);
+    int pid2 = pid_of("asset-T2");
+    CHECK(alive("asset-T2") && pid2 != pid && SUP.ps[idx_of("asset-T2")].restarts == 1);
     CHECK(last_ps("asset-T2")->state == QS_PROC_RUNNING);
-    /* every asset silent: the relay (statusd) is the likely fault, not the assets: nobody stalls */
+    /* statusd withholding every status copy changes nothing: the pulses come straight from the assets */
     F.auto_status = 0;
-    int n_kill = F.n_kill;
-    step(S(6));
+    for (int k = 0; k < 120; k++) {                    /* 6 s: pulses only (step() sends none now) */
+        NOW += QS_SUP_TICK_NS;
+        deliver();
+        if (k % 10 == 0)
+            for (int i = 0; i < F.n_as; i++) {
+                char nm[40];
+                snprintf(nm, sizeof nm, "asset-%s", F.as[i].id);
+                qs_sup_on_alive(&SUP, pid_of(nm), 0, NOW, W0 + NOW);
+            }
+        qs_sup_tick(&SUP, NOW, W0 + NOW);
+    }
     for (int i = 0; i < SUP.cfg.n; i++) if (SUP.cfg.p[i].role == QS_ROLE_ASSET) CHECK(SUP.ps[i].state == QS_PROC_RUNNING);
-    CHECK(F.n_kill == n_kill);
-    /* other roles are never judged by status silence */
+    /* a pulse from a pid that is not one of our assets (another process with an asset uid) is ignored */
+    F.auto_status = 1;
+    F.mute_alive = 1;                                  /* T1 silent ... */
+    for (int k = 0; k < 40; k++) { qs_sup_on_alive(&SUP, 99999, 0, NOW, W0 + NOW); step(MS(50)); }
+    CHECK(last_ps("asset-T1")->state == QS_PROC_STALLED);   /* ... a stranger's pulses did not keep it alive */
+    F.mute_alive = 0;
+    step(MS(600));
+    /* a level latched at its last pulse: marked stalled, never killed */
+    F.as[2].level = 2;                                 /* E-CEN in a safe state, level 2 */
+    step(MS(600));
+    int pe = pid_of("asset-E-CEN");
+    F.mute_alive = 3;
+    step(QS_SUP_STALL_NS + QS_SUP_STALL_KILL_NS + S(3));
+    CHECK(last_ps("asset-E-CEN")->state == QS_PROC_STALLED && !killed_with(pe, SIGKILL) && pid_of("asset-E-CEN") == pe);
+    CHECK(logged("marked, not killed"));
+    F.mute_alive = 0;
+    step(MS(600));
+    CHECK(last_ps("asset-E-CEN")->state == QS_PROC_RUNNING);
+    /* other roles are never judged by the asset pulses */
     CHECK(SUP.ps[idx_of("detector")].state == QS_PROC_RUNNING && SUP.ps[idx_of("statusd")].state == QS_PROC_RUNNING);
 }
 

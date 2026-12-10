@@ -138,12 +138,35 @@ static void unset_uid_matches_nobody(void)
     CHECK(!qs_ok_statusd_peer(-1, &u));
 }
 
+/* M4 residue (run 2): uid asset_lo + k may only report order[k] (procs.conf order). */
+static void asset_uid_binds_id(void)
+{
+    qs_uids_t u;
+    qs_uids_default(&u);
+    const char *order[5] = { "T1", "T2", "E-CEN", "X-CEN", "D-CEN" };
+    for (int k = 0; k < 5; k++) {
+        CHECK(qs_ok_asset_id(u.asset_lo + k, order[k], order, 5, &u));
+        CHECK(!qs_ok_asset_id(u.asset_lo + k, order[(k + 1) % 5], order, 5, &u));   /* another asset's id */
+    }
+    CHECK(!qs_ok_asset_id(u.asset_lo + 5, "T1", order, 5, &u));        /* a uid past the table */
+    CHECK(!qs_ok_asset_id(u.detector, "T1", order, 5, &u));            /* not an asset uid */
+    CHECK(!qs_ok_asset_id(u.asset_lo, NULL, order, 5, &u));
+    CHECK(qs_ok_asset_id(0, "T2", order, 5, &u));                      /* root: any */
+    CHECK(!qs_ok_asset_id(u.asset_lo, "T1", order, 0, &u));            /* no order known: none */
+    /* N3: assets may connect to qs/supervisor and send QS_PC_ALIVE; nothing else of theirs is accepted */
+    CHECK(qs_ok_supervisor_peer(u.asset_lo + 2, &u) && !qs_ok_supervisor(u.asset_lo + 2, &u));
+    CHECK(qs_ok_supervisor_pulse(QS_PC_ALIVE, u.asset_lo + 2, &u));
+    CHECK(!qs_ok_supervisor_pulse(QS_PC_ALIVE, u.service, &u) && !qs_ok_supervisor_pulse(QS_PC_ALIVE, u.detector, &u));
+    CHECK(!qs_ok_supervisor_peer(u.detector, &u) && !qs_ok_supervisor_peer(4242, &u) && qs_ok_supervisor_peer(0, &u));
+}
+
 int main(void)
 {
     TH_RUN(layout_is_distinct);
     TH_RUN(pulse_rules);
     TH_RUN(status_rules);
     TH_RUN(euid_cache_rule);
+    TH_RUN(asset_uid_binds_id);
     TH_RUN(unset_uid_matches_nobody);
     TH_DONE();
 }

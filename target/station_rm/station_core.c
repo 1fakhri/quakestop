@@ -1,4 +1,5 @@
 /* Portable station core: ring with per-reader cursors, fault injection, health on ingest. */
+#include <errno.h>
 #include <math.h>
 #include <string.h>
 #include "station_core.h"
@@ -123,4 +124,16 @@ void qs_station_info(const qs_station_t *s, uint64_t now_mono_ns, qs_health_info
     out->pkts_rejected = s->pkts_rejected;
 }
 
-int qs_station_reader_ok(int readers) { return readers >= 0 && readers < QS_RM_MAX_READERS; }
+int qs_station_read_admit(long euid, const long *open_uids, int n, const qs_rm_uids_t *u)
+{
+    int is_det = u->detector > 0 && euid == u->detector;
+    if (euid != 0 && !is_det && euid != u->forecaster && euid != u->service && euid != u->writer) return EACCES;
+    int mine = 0, others = 0;
+    for (int i = 0; i < n; i++) {
+        if (open_uids[i] == euid) mine++;
+        if (!(u->detector > 0 && open_uids[i] == u->detector)) others++;
+    }
+    if (is_det) return mine < QS_RM_DET_READERS ? 0 : EBUSY;
+    if (euid != 0 && mine >= QS_RM_PER_UID) return EBUSY;
+    return others < QS_RM_MAX_READERS - QS_RM_DET_READERS ? 0 : EBUSY;
+}

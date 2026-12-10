@@ -40,8 +40,8 @@
  * and setuid(-u, default QS_UID_FORECASTER 1007, its own uid: the detector accepts QS_PC_ESCALATE
  * only from root or 1007, statusd QS_ST_FORECAST only from root or 1007; it holds none of statusd's
  * powers), then every root ability is denied and locked. After the drop it starts its links and
- * control thread, opens /dev/qs/station/<id> (0644) and re-reads run/settings.conf: run/ is 0750 and
- * the file 0640, both group 1002, the only reason for its gid. -u 0 is refused: it never runs as root.
+ * control thread, opens /dev/qs/station/<id> (0640, group 1002) and re-reads run/settings.conf: run/ is 0750 and
+ * the file 0640, both group 1002, like the devices: the reason for its gid. -u 0 is refused: it never runs as root.
  * Exit: 0 on SIGINT/SIGTERM, 1 on a setup error. */
 #include <dirent.h>
 #include <errno.h>
@@ -413,7 +413,7 @@ int main(int argc, char **argv)
 
     /* ---- drop root for good (statusd's block, common/qs_priv.c): the channel and the name exist.
      * The links (their name_open), the control thread (FIFO -p, inside the unprivileged 1..63) and
-     * the station opens (0644) all run as the forecaster uid. */
+     * the station opens (0640, group 1002) all run as the forecaster uid. */
     if (qs_drop_root("forecaster", (uid_t)g_svc_uid, (gid_t)g_svc_gid, 0, 0) != 0) return 1;
     g_det = qs_link_start(QS_CH_DETECTOR, g_prio, LINK_TMO_MS);
     g_statusd = qs_link_start(QS_CH_STATUSD, g_prio, LINK_TMO_MS);
@@ -465,10 +465,11 @@ int main(int argc, char **argv)
             qs_det_conf_t c;
             if (read_settings(&c, 0)) {
                 pthread_mutex_lock(&g_mu);
-                qs_fc_settings(&g_fc, &c.s);
+                int src = qs_fc_settings(&g_fc, &c.s);
                 pthread_mutex_unlock(&g_mu);
                 conf.s = c.s;
-                printf("forecaster: settings applied mmi_slow=%.1f mmi_stop=%.1f trig=%.1f\n", (double)c.s.mmi_slow,
+                printf("forecaster: settings %s mmi_slow=%.1f mmi_stop=%.1f trig=%.1f\n",
+                       src == 1 ? "deferred (event open: applied when it is forgotten)" : "applied", (double)c.s.mmi_slow,
                        (double)c.s.mmi_stop, (double)c.s.trig_ratio);
             }
         }
