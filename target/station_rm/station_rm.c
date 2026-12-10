@@ -21,7 +21,8 @@
  *            Every reader sees every packet written after its open (per-descriptor cursor into
  *            a 64-packet ring, see station_core.h); O_NONBLOCK gives EAGAIN when empty.
  *            select()/poll() work through iofunc_notify (input ready = this descriptor has an
- *            unread packet). One outstanding read per descriptor (EBUSY otherwise).
+ *            unread packet; every accepted write triggers every armed reader, iofunc_notify_trigger).
+ *            One outstanding read per descriptor (EBUSY otherwise).
  *   devctl() DCMD_QS_HEALTH -> qs_health_info_t (any admitted opener: root, the readers, the writer);
  *            DCMD_QS_INJECT <- qs_inject_cmd_t
  *            (writer uid or root; EPERM otherwise). See qs_devctl.h.
@@ -244,7 +245,12 @@ static int st_write(resmgr_context_t *ctp, io_write_t *msg, station_ocb_t *ocb)
         if (qs_station_ingest(&st->core, &pk[i], now, now_mono) == 1) accepted++;
     if (accepted) wake_readers(st);
     pthread_mutex_unlock(&st->mu);
-    if (accepted) iofunc_notify_trigger_strict(ctp, st->notify, 1, IOFUNC_NOTIFY_INPUT);
+    /* Every reader armed through select()/poll() on ANY descriptor of this station: each has an unread
+     * packet now (every reader sees every packet). Not iofunc_notify_trigger_strict(ctp, ...): ctp is the
+     * WRITER's message, and the strict variant notifies only entries armed through the writer's own
+     * descriptor, so on QNX no reader was ever woken (the on-target smoke's select() readers got 0 of
+     * 300 packets; the detector and forecaster saw packets only when their select() timeout re-armed). */
+    if (accepted) iofunc_notify_trigger(st->notify, 1, IOFUNC_NOTIFY_INPUT);
 
     _IO_SET_WRITE_NBYTES(ctp, nbytes);
     return EOK;
