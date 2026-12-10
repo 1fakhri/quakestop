@@ -3,7 +3,7 @@
 // this is the empty state; dev-fixture runs show only while the dev fake target is connected, labelled as such.
 import { useEffect, useMemo, useState } from "react";
 import * as Popover from "@radix-ui/react-popover";
-import { CaretDownIcon, CheckIcon, CircleNotchIcon, PlayIcon, StopIcon, WarningIcon, WarningOctagonIcon } from "@phosphor-icons/react";
+import { CaretDownIcon, CheckIcon, CircleNotchIcon, PlayIcon, StopIcon, WarningOctagonIcon } from "@phosphor-icons/react";
 import { useConsole, useConsoleStore } from "../ConsoleProvider";
 import { isDevFixture, phaseOf } from "@/lib/derive";
 import { CLASSES, classesLabel, etaMs, fmtDuration, fmtWhen, rowsOf, setDurationMs } from "@/lib/validation";
@@ -11,7 +11,7 @@ import { shortHash } from "@/lib/settings";
 import type { CorpusEvent, SetEventView, ValidationRunView } from "@/lib/types";
 import { ValidationSummary, type PlannedCounts } from "../ValidationSummary";
 import { FirstRun } from "../EmptyTarget";
-import { ConfirmButton } from "../Confirm";
+import { ConfirmBar, ConfirmButton, usePopoverPadding } from "../Confirm";
 import { ValidationTable } from "../ValidationTable";
 import { WarningByDistance } from "../WarningByDistance";
 import { Button, Loading, Panel, Skel } from "../ui";
@@ -91,7 +91,7 @@ export function ValidationScreen() {
 
   return (
     <div className="flex flex-col gap-4">
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+      <div data-seeded-slot className="flex flex-wrap items-center gap-x-4 gap-y-2">
         <div className="min-w-0">
           <h1 className="text-title font-medium text-ink">Validation</h1>
           <p className="text-body text-ink-2">
@@ -138,8 +138,8 @@ export function ValidationScreen() {
             <span className="font-mono">{run.id}</span> · settings <span className="font-mono">{shortHash(run.settings_hash)}</span> · {fmtWhen(run.started_at)}
             {run.finished_at ? <> → {fmtWhen(run.finished_at).slice(11)}</> : null} · <span className="font-mono">{run.planned}</span> events, {classesLabel(run.classes)}
           </p>
-          <Panel title="Warning time by distance" meta={<span>stop-labelled events this run stopped</span>}>
-            <WarningByDistance run={run} corpus={s.corpus} />
+          <Panel title="Warning time by distance" titleId="warn-title" meta={<span data-seeded-slot className="flex flex-wrap items-center gap-2">stop-labelled events this run stopped</span>}>
+            <WarningByDistance run={run} corpus={s.corpus} titleId="warn-title" />
           </Panel>
           <Panel title="Per event" meta={<span>Open a row for its event review</span>}>
             <ValidationTable rows={rows} stale={phase === "stale"} />
@@ -173,7 +173,8 @@ function Progress({ run, rows, now, onStop, canStop }: { run: ValidationRunView;
           <ConfirmButton
             testId="stop-run"
             disabled={!canStop || stopping}
-            question="Stop the run? The event in progress is left unscored."
+            question="Stop the run?"
+            consequence="The event in progress is left unscored; assets that took a command stay in their safe state until reset on the target."
             confirmLabel="Stop run"
             onConfirm={async () => {
               setStopping(true);
@@ -219,6 +220,7 @@ function EmptyRuns({ set, corpus, button, dev }: { set?: SetEventView[]; corpus:
 
 function RunValidation({ set, corpus, blocked, onStart }: { set?: SetEventView[]; corpus: CorpusEvent[]; blocked?: string; onStart: (classes: string[]) => Promise<{ ok: boolean; status: number; error?: string; detail?: string }> }) {
   const [open, setOpen] = useState(false);
+  const padding = usePopoverPadding();
   const [picked, setPicked] = useState<string[]>(CLASSES.map((c) => c.id));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -250,7 +252,8 @@ function RunValidation({ set, corpus, blocked, onStart }: { set?: SetEventView[]
           </Button>
         </Popover.Trigger>
         <Popover.Portal>
-          <Popover.Content align="end" sideOffset={8} collisionPadding={{ top: 72, bottom: 72, left: 12, right: 12 }} aria-labelledby="classes-title" className="z-50 w-[min(380px,calc(100vw-24px))] rounded-panel border border-control-border bg-raised p-4">
+          {/* N9/M20: anchored to the button's start edge and kept clear of the 72 px rail */}
+          <Popover.Content align="start" sideOffset={8} avoidCollisions collisionPadding={padding} aria-labelledby="classes-title" className="z-50 w-[min(400px,calc(100vw-24px))] rounded-panel border border-control-border bg-raised p-4">
             <p id="classes-title" className="label-micro">Classes to replay</p>
             <ul className="mt-2 flex flex-col">
               {CLASSES.map((c) => {
@@ -286,24 +289,25 @@ function RunValidation({ set, corpus, blocked, onStart }: { set?: SetEventView[]
               )}
             </div>
             {armed && (
-              <div data-testid="run-confirm" role="group" aria-label="Confirm the run" className="mt-3 flex flex-col gap-2 rounded-control border border-control-border px-3 py-2.5">
-                <p className="text-body text-ink">
-                  Replay <span className="font-mono">{chosen.length}</span> recorded {chosen.length === 1 ? "event" : "events"} on the target, one after another (about{" "}
-                  <span className="font-mono">{fmtDuration(setDurationMs(chosen, corpus))}</span>)?
-                </p>
-                <div className="flex items-center gap-2">
-                  <Button variant="primary" onClick={go} disabled={busy} autoFocus>
-                    Start run
-                  </Button>
-                  <Button variant="ghost" onClick={() => setArmed(false)} disabled={busy}>
-                    Back
-                  </Button>
-                </div>
+              <div className="mt-3 rounded-control border border-control-border px-3 py-2.5">
+                <ConfirmBar
+                  testId="run-confirm"
+                  question={<>Replay <span className="font-mono">{chosen.length}</span> recorded {chosen.length === 1 ? "event" : "events"} on the target, one after another?</>}
+                  consequence={
+                    <>
+                      <span className="font-mono">{chosen.length}</span> {chosen.length === 1 ? "event" : "events"} · about <span className="font-mono">{fmtDuration(setDurationMs(chosen, corpus))}</span> · each stop is commanded to every asset; Line shows REPLAY during the run.
+                    </>
+                  }
+                  verb="Start run"
+                  busy={busy}
+                  onConfirm={go}
+                  onCancel={() => setArmed(false)}
+                />
               </div>
             )}
             {error && (
               <p role="alert" className="mt-2 flex items-start gap-1.5 text-body text-ink">
-                <WarningIcon size={14} weight={iconWeight(14)} className="mt-0.5 shrink-0 text-serious" aria-hidden />
+                <WarningOctagonIcon size={14} weight={iconWeight(14)} className="mt-0.5 shrink-0 text-serious" aria-hidden />
                 {error}
               </p>
             )}
@@ -355,7 +359,7 @@ function RunSelect({ runs, selected, onSelect }: { runs: ValidationRunView[]; se
                       onSelect(r.id);
                       setOpen(false);
                     }}
-                    className={`flex w-full items-center gap-3 px-4 py-2 text-left hover:bg-white/5 focus-visible:bg-white/5`}
+                    className="flex w-full items-center gap-3 border-l-2 border-transparent py-2 pl-3.5 pr-4 text-left hover:border-ink focus-visible:border-ink focus-visible:outline-offset-[-2px]"
                   >
                     <span className="grid w-3.5 shrink-0 place-items-center text-ink" aria-hidden>
                       {sel && <CheckIcon size={14} weight={iconWeight(14)} />}
@@ -397,7 +401,7 @@ function RunSelect({ runs, selected, onSelect }: { runs: ValidationRunView[]; se
 function LoadError({ error, onRetry }: { error: string; onRetry: () => void }) {
   return (
     <div role="alert" className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-panel border border-serious/50 bg-serious/16 px-4 py-3">
-      <WarningIcon size={16} weight={iconWeight(16)} className="shrink-0 text-serious" aria-hidden />
+      <WarningOctagonIcon size={16} weight={iconWeight(16)} className="shrink-0 text-serious" aria-hidden />
       <p className="min-w-0 flex-1 text-body text-ink">
         Couldn’t load validation runs from the bridge <span className="font-mono text-ink-2">({error})</span>.
       </p>

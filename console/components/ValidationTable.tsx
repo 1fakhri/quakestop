@@ -7,6 +7,7 @@ import { useRouter } from "next/navigation";
 import { CaretRightIcon, CheckIcon, CircleNotchIcon, ClockIcon, WarningIcon, WarningOctagonIcon, type Icon } from "@phosphor-icons/react";
 import { CLASSES, CLASS_LABEL, filterRows, type Outcome, type Row } from "@/lib/validation";
 import { fmtUs } from "@/lib/format";
+import { titleOf } from "@/lib/titles";
 import { iconWeight } from "./Status";
 
 const OUTCOME: Record<Outcome, { label: (r: Row) => string; icon: Icon; cls: string; iconCls: string }> = {
@@ -35,7 +36,8 @@ export function OutcomePill({ row }: { row: Row }) {
 const fmtKm = (km: number | undefined) => (km === undefined ? "–" : km < 100 ? `${km.toFixed(1)} km` : `${Math.round(km).toLocaleString("en-US")} km`);
 /** epicentral sites are placed at the epicentre by construction: a 0.0 km distance would read as a measurement */
 const fmtDist = (meta: Row["meta"]) => (meta?.site_mode === "epicentral" ? "< 5 km" : fmtKm(meta?.dist_km));
-const fmtMag = (m: number | undefined) => (m === undefined ? "–" : `M${m.toFixed(1)}`);
+/** the column header names the scale ("M"), so the cell is the number only */
+const fmtMag = (m: number | undefined) => (m === undefined ? "–" : m.toFixed(1));
 const fmtWarn = (r: Row) => (r.result && r.result.got === "stop" && typeof r.result.warning_s === "number" ? `${r.result.warning_s.toFixed(1)} s` : "–");
 const done = (r: Row) => r.outcome !== "queued" && r.outcome !== "running";
 
@@ -79,7 +81,7 @@ export function ValidationTable({ rows, stale = false }: { rows: Row[]; stale?: 
           <caption className="sr-only">Validation results per event{cls !== "all" ? `, ${CLASS_LABEL[cls]} only` : ""}</caption>
           <thead>
             <tr className="text-left">
-              {["Event", "Class", "Network", "Magnitude (M)", "Distance", "Expected", "Got", "Warning", "Decision → command"].map((h, i) => (
+              {["Event", "Class", "Network", "Magnitude (M)", "Epicentre → site (km)", "Expected", "Got", "Warning", "Decision → command"].map((h, i) => (
                 <th key={h} scope="col" className={`label-micro h-7 border-b border-hairline px-2 font-medium ${i >= 3 && i <= 4 ? "text-right" : ""} ${i >= 7 ? "text-right" : ""} ${i === 0 ? "pl-0" : ""}`}>
                   {h}
                 </th>
@@ -96,21 +98,23 @@ export function ValidationTable({ rows, stale = false }: { rows: Row[]; stale?: 
                   onClick={href ? () => router.push(href) : undefined}
                   className={`h-8 border-b border-divider ${href ? "cursor-pointer hover:bg-white/[0.03]" : ""} ${r.outcome === "queued" ? "text-ink-2" : ""}`}
                 >
-                  <td className="max-w-[260px] pl-0 pr-2">
+                  {/* N10: the event's title, its id as an 11 px mono second line (as in Events) */}
+                  <td className="max-w-[300px] py-1 pl-0 pr-2">
                     {href ? (
-                      <Link href={href} onClick={(e) => e.stopPropagation()} className="block truncate font-mono text-ink hover:underline hover:decoration-ink-3 hover:underline-offset-2" title={r.meta?.site ? `${r.id} · ${r.meta.site}` : r.id}>
-                        {r.id}
+                      <Link href={href} onClick={(e) => e.stopPropagation()} className="block text-ink hover:underline hover:decoration-ink-3 hover:underline-offset-2">
+                        {titleOf(r.meta)?.title ?? r.id}
                       </Link>
                     ) : (
-                      <span className={`block truncate font-mono ${done(r) ? "text-ink-2" : ""}`} title={done(r) ? "No event was recorded for this replay" : undefined}>
-                        {r.id}
+                      <span className={`block ${done(r) ? "text-ink-2" : ""}`} title={done(r) ? "No event was recorded for this replay" : undefined}>
+                        {titleOf(r.meta)?.title ?? r.id}
                       </span>
                     )}
+                    {titleOf(r.meta) && <span className="block truncate font-mono text-micro text-ink-3">{r.id}</span>}
                   </td>
                   <td className="whitespace-nowrap px-2 text-ink-2">{r.class ? CLASS_LABEL[r.class] ?? r.class : "–"}</td>
                   <td className="px-2 font-mono text-ink-2">{r.meta?.networks ?? "–"}</td>
                   <td className="px-2 text-right font-mono text-ink-2">{fmtMag(r.meta?.mag)}</td>
-                  <td className="whitespace-nowrap px-2 text-right font-mono text-ink-2">{fmtDist(r.meta)}</td>
+                  <td className="whitespace-nowrap px-2 text-right font-mono text-ink-2">{fmtDist(r.meta).replace(/ km$/, "")}</td>
                   <td className="whitespace-nowrap px-2 text-ink-2">{r.expected === "stop" ? "Stop" : "No stop"}</td>
                   <td className="max-w-[280px] px-2 py-1">
                     <OutcomePill row={r} />
@@ -130,9 +134,10 @@ export function ValidationTable({ rows, stale = false }: { rows: Row[]; stale?: 
           const body = (
             <>
               <div className="min-w-0 flex-1">
-                <p className="truncate font-mono text-body text-ink">{r.id}</p>
-                <p className="mt-0.5 truncate text-body text-ink-2">
-                  {[r.class ? CLASS_LABEL[r.class] : undefined, r.meta?.mag !== undefined ? fmtMag(r.meta.mag) : undefined, r.meta?.dist_km !== undefined || r.meta?.site_mode === "epicentral" ? fmtDist(r.meta) : undefined, `expected ${r.expected === "stop" ? "stop" : "no stop"}`]
+                <p className="text-body text-ink">{titleOf(r.meta)?.title ?? r.id}</p>
+                {titleOf(r.meta) && <p className="truncate font-mono text-micro text-ink-3">{r.id}</p>}
+                <p className="mt-0.5 text-body text-ink-2">
+                  {[r.class ? CLASS_LABEL[r.class] : undefined, r.meta?.dist_km !== undefined || r.meta?.site_mode === "epicentral" ? `${fmtDist(r.meta)} from the epicentre to the site` : undefined, `expected ${r.expected === "stop" ? "stop" : "no stop"}`]
                     .filter(Boolean)
                     .join(" · ")}
                 </p>

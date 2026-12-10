@@ -1,8 +1,10 @@
 // Hand-rolled primitives on the tokens (no default component-library look).
 import { forwardRef, type ButtonHTMLAttributes, type ReactNode } from "react";
 
-export function Panel({ title, meta, stamp, children, className = "", bodyClassName = "", as: Tag = "section", ...rest }: {
+export function Panel({ title, titleId, meta, stamp, children, className = "", bodyClassName = "", as: Tag = "section", ...rest }: {
   title?: ReactNode; meta?: ReactNode;
+  /** id on the panel title, for a chart or region inside it to name itself by (aria-labelledby) */
+  titleId?: string;
   /** "Last known <time>": the panel shows a frozen snapshot (target lost); shown in the header, before meta */
   stamp?: ReactNode;
   children: ReactNode; className?: string; bodyClassName?: string; as?: "section" | "div"; "aria-label"?: string;
@@ -11,7 +13,7 @@ export function Panel({ title, meta, stamp, children, className = "", bodyClassN
     <Tag className={`flex min-w-0 flex-col rounded-panel border border-hairline bg-panel ${className}`} {...rest}>
       {(title || meta || stamp) && (
         <div className="flex min-h-10 flex-wrap items-center gap-x-3 gap-y-0.5 border-b border-divider px-4 py-2">
-          {title && <h2 className="text-em font-medium text-ink">{title}</h2>}
+          {title && <h2 id={titleId} className="text-em font-medium text-ink">{title}</h2>}
           {(meta || stamp) && (
             <div className="flex min-w-0 items-center gap-3 text-body text-ink-3 sm:ml-auto">
               {stamp && <StaleStamp>{stamp}</StaleStamp>}
@@ -74,6 +76,37 @@ export function Loading({ label, title, children, className = "" }: { label: str
     <div role="status" aria-busy="true" aria-label={label} className={className}>
       <h1 className="sr-only">{title}</h1>
       {children}
+    </div>
+  );
+}
+
+/**
+ * Segmented control (Event review's time window, Validation's Chart/Table): the selected segment is a raised fill
+ * with a 1 px ink-2 border (7.8:1 on the panel), so it is told apart without colour or a fill alone.
+ */
+export function Segmented<T extends string | boolean>({ label, options, value, onChange, size = "sm" }: {
+  label: string;
+  options: { value: T; label: string; disabled?: boolean }[];
+  value: T;
+  onChange: (v: T) => void;
+  size?: "sm" | "md";
+}) {
+  return (
+    <div role="group" aria-label={label} className="inline-flex rounded-control border border-control-border p-0.5">
+      {options.map((o) => (
+        <button
+          key={String(o.value)}
+          type="button"
+          aria-pressed={value === o.value}
+          disabled={o.disabled}
+          onClick={() => onChange(o.value)}
+          className={`${size === "md" ? "h-7 px-3" : "h-6 px-2.5"} rounded-[4px] border text-body transition-colors duration-150 disabled:cursor-not-allowed disabled:text-ink-off ${
+            value === o.value ? "border-ink-2 bg-raised text-ink" : "border-transparent text-ink-2 hover:text-ink"
+          }`}
+        >
+          {o.label}
+        </button>
+      ))}
     </div>
   );
 }

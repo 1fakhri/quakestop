@@ -22,7 +22,7 @@ function walk(dir: string, out: string[] = []): string[] {
 }
 
 const COLOUR_PREFIX = /^(?:bg|text|border|ring|outline|fill|stroke|divide|decoration|accent|caret|from|via|to)-/;
-const NOT_COLOUR = /^(?:text-(?:left|right|center|justify|micro|body|em|title|hero|banner|ellipsis|clip|wrap|nowrap|balance|pretty)|border-(?:dashed|dotted|solid|none|collapse|separate|[trblxyse]|[trblxyse]-0|0|2)|ring-(?:0|1|2|4|inset)|outline-(?:none|hidden|0|1|2|offset-\d)|bg-(?:clip-.+|cover|contain|center|no-repeat)|divide-[xy]|to-\d.*|from-\d.*|stroke-\d|decoration-\d|bg-gradient-to-[a-z]+)$/;
+const NOT_COLOUR = /^(?:text-(?:left|right|center|justify|micro|body|em|title|hero|banner|ellipsis|clip|wrap|nowrap|balance|pretty)|border-(?:dashed|dotted|solid|none|collapse|separate|[trblxyse]|[trblxyse]-0|0|2)|ring-(?:0|1|2|4|inset)|outline-(?:none|hidden|0|1|2|offset-.+)|bg-(?:clip-.+|cover|contain|center|no-repeat)|divide-[xy]|to-\d.*|from-\d.*|stroke-\d|decoration-\d|bg-gradient-to-[a-z]+|bg-linear-to-[a-z]+|ring-inset)$/;
 
 /** Tailwind's selector escaping for a candidate class. */
 const esc = (c: string) => "." + c.replace(/[^a-zA-Z0-9_-]/g, (ch) => "\\" + ch);
@@ -55,6 +55,16 @@ describe("compiled CSS", () => {
     for (const c of ["bg-white/[0.04]", "hover:bg-white/5", "focus-visible:bg-white/5", "bg-white/5"]) {
       expect(css, c).toContain(esc(c));
     }
+  });
+
+  // UI gate 2, §3: the disabled ink (#5a5e67, 2.76:1 on a panel) is for inactive controls only (WCAG 1.4.3 exempts
+  // them). On static content it is a contrast failure, so the token may appear only behind a disabled variant.
+  it("uses text-ink-off only on disabled controls", () => {
+    const leaks = [...candidates()]
+      .filter(([c]) => c.replace(/!$/, "").split(":").pop()!.replace(/^!/, "") === "text-ink-off")
+      .filter(([c]) => !/(^|:)(disabled|aria-disabled|group-disabled|peer-disabled):/.test(c) && !/^(disabled|aria-disabled):/.test(c))
+      .map(([c, f]) => `${c}  (${f})`);
+    expect(leaks).toEqual([]);
   });
 
   it("emits every colour utility used in components/ and app/", () => {

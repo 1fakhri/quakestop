@@ -5,14 +5,14 @@
 // On applied it shows the settings hash the next validation run is recorded under and offers the run.
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { ArrowCounterClockwiseIcon, CircleNotchIcon, PlayIcon, WarningIcon, WarningOctagonIcon } from "@phosphor-icons/react";
+import { ArrowCounterClockwiseIcon, CheckIcon, CircleNotchIcon, ClockIcon, PlayIcon, WarningOctagonIcon } from "@phosphor-icons/react";
 import type { SettingsInfo } from "@/lib/types";
 import { SETTINGS_SCHEMA } from "@/bridge/validate";
 import { FIELD_LABEL, GROUPS, VETOES, fmtSetting, formFrom, patchOf, shortHash, validateForm, type FieldDef, type FormValues } from "@/lib/settings";
 import { fmtDuration } from "@/lib/validation";
 import { Button } from "./ui";
-import { ConfirmButton } from "./Confirm";
-import { StatusIcon, iconWeight } from "./Status";
+import { ConfirmBar, ConfirmButton } from "./Confirm";
+import { iconWeight } from "./Status";
 
 type CmdResult = { ok: boolean; status: number; error?: string; detail?: string };
 
@@ -31,6 +31,8 @@ export interface SettingsFormProps {
   targetRev?: number;
   /** how long a save waits before it offers retry / stop waiting (ms) */
   confirmMs?: number;
+  /** the event this console knows is open (a held revision waits for it, N19) */
+  openEvent?: { href: string; name: string };
 }
 
 type Phase =
@@ -63,7 +65,7 @@ export function carriesPatch(values: Record<string, unknown> | null, patch: Reco
   });
 }
 
-export function SettingsForm({ info, stations, blocked, onSave, onValidate, fullRun, targetRev, confirmMs = CONFIRM_MS }: SettingsFormProps) {
+export function SettingsForm({ info, stations, blocked, onSave, onValidate, fullRun, targetRev, confirmMs = CONFIRM_MS, openEvent }: SettingsFormProps) {
   const active = info?.values ?? null;
   const [values, setValues] = useState<FormValues>(() => formFrom(active));
   const [touched, setTouched] = useState<Record<string, boolean>>({});
@@ -179,6 +181,8 @@ export function SettingsForm({ info, stations, blocked, onSave, onValidate, full
   };
 
   const nErr = Object.keys(errors).length;
+  // N19: a held revision: the fields it changes read "pending <new> · active <old>"
+  const held = phase.k === "pending" && phase.deferredRev !== undefined ? phase.patch : undefined;
 
   return (
     <form ref={formRef} onSubmit={submit} noValidate aria-label="Detector settings" className="flex flex-col">
@@ -194,6 +198,7 @@ export function SettingsForm({ info, stations, blocked, onSave, onValidate, full
                   def={f}
                   value={String(values[f.key] ?? "")}
                   activeText={fmtSetting(f.key, active?.[f.key])}
+                  pendingText={held && f.key in held ? fmtSetting(f.key, held[f.key]) : undefined}
                   changed={f.key in patch}
                   error={showErr(f.key) || undefined}
                   stations={stations}
@@ -215,16 +220,17 @@ export function SettingsForm({ info, stations, blocked, onSave, onValidate, full
         </fieldset>
       </div>
 
-      {/* sticky: the outcome of a save stays in view next to the button that caused it */}
-      <div data-testid="settings-footer" className="sticky bottom-14 z-[2] -mx-4 mt-6 border-t border-divider bg-panel px-4 pb-1 pt-3 md:bottom-0">
-        <Outcome phase={phase} fullRun={fullRun} runState={runState} onRun={startRun} onStopWaiting={stopWaiting} />
+      {/* sticky: the outcome of a save stays in view next to the button that caused it. A top hairline and an 8 px fade
+          from the panel colour, so content scrolling under it never reads as cut mid-line */}
+      <div data-testid="settings-footer" className="sticky bottom-14 z-[2] -mx-4 mt-6 border-t border-hairline bg-panel px-4 pb-1 pt-3 before:pointer-events-none before:absolute before:inset-x-0 before:-top-[9px] before:h-2 before:bg-linear-to-b before:from-transparent before:to-panel before:content-[''] md:bottom-0">
+        <Outcome phase={phase} fullRun={fullRun} runState={runState} onRun={startRun} onStopWaiting={stopWaiting} activeRev={info?.rev ?? targetRev} openEvent={openEvent} />
         <div className="flex flex-col items-stretch gap-x-3 gap-y-2 sm:flex-row sm:flex-wrap sm:items-center">
           <p className="min-w-0 flex-1 text-body text-ink-2" aria-live="polite">
             {blocked ? (
               <span className="text-ink">{blocked}</span>
             ) : attempted && nErr > 0 ? (
               <span className="inline-flex items-center gap-1.5 text-ink">
-                <WarningIcon size={14} weight={iconWeight(14)} className="shrink-0 text-serious" aria-hidden />
+                <WarningOctagonIcon size={14} weight={iconWeight(14)} className="shrink-0 text-serious" aria-hidden />
                 {nErr === 1 ? "1 value needs fixing" : `${nErr} values need fixing`} before saving.
               </span>
             ) : dirty ? (
@@ -236,16 +242,25 @@ export function SettingsForm({ info, stations, blocked, onSave, onValidate, full
             )}
           </p>
           {confirming && canSave ? (
-            <div data-testid="settings-confirm" role="group" aria-label="Confirm the save" className="flex flex-wrap items-center justify-end gap-2">
-              <span className="text-body text-ink">
-                Apply {changed.length === 1 ? "this change" : `these ${changed.length} changes`} to the detector on the target?
-              </span>
-              <Button variant="primary" onClick={() => void send()} autoFocus>
-                Apply
-              </Button>
-              <Button variant="ghost" onClick={() => setConfirming(false)}>
-                Back
-              </Button>
+            <div className="w-full rounded-control border border-control-border bg-raised px-3 py-2.5 sm:w-auto sm:min-w-[360px]">
+              <ConfirmBar
+                testId="settings-confirm"
+                question={<>Apply {changed.length === 1 ? "this change" : `these ${changed.length} changes`} to the detector on the target?</>}
+                consequence={
+                  <>
+                    {changed.map((k, i) => (
+                      <span key={k}>
+                        {i > 0 && " · "}
+                        {FIELD_LABEL[k] ?? k} <span className="font-mono">{fmtSetting(k, active?.[k])}</span> → <span className="font-mono text-ink">{fmtSetting(k, patch[k])}</span>
+                      </span>
+                    ))}
+                    {" · applies from the next event."}
+                  </>
+                }
+                verb="Apply"
+                onConfirm={() => void send()}
+                onCancel={() => setConfirming(false)}
+              />
             </div>
           ) : (
           <div className="flex items-center justify-end gap-2">
@@ -261,7 +276,7 @@ export function SettingsForm({ info, stations, blocked, onSave, onValidate, full
               disabled={!canSave}
               aria-disabled={invalid || undefined}
               data-testid="save"
-              className={`flex-1 sm:flex-none ${invalid ? "border-control-off! bg-transparent! text-ink-off! hover:bg-transparent!" : ""}`}
+              className="flex-1 sm:flex-none aria-disabled:border-control-off! aria-disabled:bg-transparent! aria-disabled:text-ink-off! aria-disabled:hover:bg-transparent!"
             >
               {busy ? <CircleNotchIcon size={14} weight={iconWeight(14)} aria-hidden /> : null}
               Save and apply
@@ -280,23 +295,40 @@ function Outcome({
   runState,
   onRun,
   onStopWaiting,
+  activeRev,
+  openEvent,
 }: {
   phase: Phase;
   fullRun?: SettingsFormProps["fullRun"];
   runState: { busy: boolean; error?: string };
   onRun: () => void;
   onStopWaiting: () => void;
+  activeRev?: number;
+  openEvent?: SettingsFormProps["openEvent"];
 }) {
   if (phase.k === "pending" && phase.deferredRev !== undefined) {
+    // N19: says which revision is saved and which stays active, so neither reads as applied
     return (
       <div data-testid="settings-deferred" role="status" className="mb-3 flex items-start gap-2 rounded-panel border border-hairline bg-raised px-4 py-3 text-body">
-        <CircleNotchIcon size={16} weight={iconWeight(16)} className="mt-px shrink-0 text-ink-2" aria-hidden />
+        <ClockIcon size={16} weight={iconWeight(16)} className="mt-px shrink-0 text-ink-2" aria-hidden />
         <div className="min-w-0 flex-1">
           <p className="text-em font-medium text-ink">
-            Saved · applies after the current event closes
+            Saved as revision <span className="font-mono">{phase.deferredRev}</span> · waits for the open event to close.
+            {activeRev !== undefined && <> Revision <span className="font-mono">{activeRev}</span> stays active until then.</>}
           </p>
           <p className="mt-0.5 text-ink-2">
-            The detector holds revision <span className="font-mono text-ink">{phase.deferredRev}</span> while an event is open, so a decision in progress keeps the settings it started with. The active values stay as shown until then.
+            The detector holds a new revision while an event is open, so a decision in progress keeps the settings it started with.{" "}
+            {openEvent ? (
+              <>
+                Open event:{" "}
+                <Link href={openEvent.href} className="text-ink underline decoration-ink-3 underline-offset-2 hover:decoration-ink">
+                  {openEvent.name}
+                </Link>
+                .
+              </>
+            ) : (
+              "The detector reports the open event; this console has not received it yet."
+            )}
           </p>
         </div>
       </div>
@@ -308,7 +340,7 @@ function Outcome({
     return (
       <div role="status" className="mb-3 flex items-start gap-2 rounded-panel border border-hairline bg-raised px-4 py-3 text-body">
         {reconnected ? (
-          <WarningIcon size={16} weight={iconWeight(16)} className="mt-px shrink-0 text-serious" aria-hidden />
+          <WarningOctagonIcon size={16} weight={iconWeight(16)} className="mt-px shrink-0 text-serious" aria-hidden />
         ) : (
           <CircleNotchIcon size={16} weight={iconWeight(16)} className="mt-px shrink-0 text-ink-2" aria-hidden />
         )}
@@ -336,9 +368,10 @@ function Outcome({
   }
   if (phase.k === "applied") {
     return (
-      <div data-testid="settings-applied" role="status" className="mb-3 rounded-panel border border-good/50 bg-good/16 px-4 py-3">
+      // N18: a neutral raised surface and a plain check (ShieldCheck and green mean an asset reached its safe state)
+      <div data-testid="settings-applied" role="status" className="mb-3 rounded-panel border border-hairline bg-raised px-4 py-3">
         <p className="flex items-center gap-2 text-em font-medium text-ink">
-          <StatusIcon kind="safe" size={16} />
+          <CheckIcon size={16} weight={iconWeight(16)} className="shrink-0 text-ink-2" aria-hidden />
           Applied · revision <span className="font-mono">{phase.rev ?? "–"}</span>
         </p>
         <p className="mt-1 text-body text-ink">
@@ -350,7 +383,8 @@ function Outcome({
             className="border-ink-3!"
             testId="run-validation"
             disabled={runState.busy}
-            question={<>Replay {fullRun ? <><span className="font-mono">{fullRun.events}</span> recorded events</> : "the validation set"} on the target{fullRun ? <> (about <span className="font-mono">{fmtDuration(fullRun.durationMs)}</span>)</> : null}?</>}
+            question={<>Replay {fullRun ? <><span className="font-mono">{fullRun.events}</span> recorded events</> : "the validation set"} on the target, one after another?</>}
+            consequence={<>{fullRun ? <><span className="font-mono">{fullRun.events}</span> events · about <span className="font-mono">{fmtDuration(fullRun.durationMs)}</span> · </> : null}each stop is commanded to every asset; Line shows REPLAY during the run.</>}
             confirmLabel="Run validation"
             onConfirm={onRun}
           >
@@ -394,8 +428,8 @@ function rangeText(def: FieldDef, stations: number): string {
   return `${lo}–${max}${def.unit ? ` ${def.unit}` : ""}`;
 }
 
-function NumberField({ def, value, activeText, changed, error, stations, onChange, onBlur }: {
-  def: FieldDef; value: string; activeText: string; changed: boolean; error?: string; stations: number; onChange: (v: string) => void; onBlur: () => void;
+function NumberField({ def, value, activeText, pendingText, changed, error, stations, onChange, onBlur }: {
+  def: FieldDef; value: string; activeText: string; pendingText?: string; changed: boolean; error?: string; stations: number; onChange: (v: string) => void; onBlur: () => void;
 }) {
   const id = useId();
   const help = `${id}-help`;
@@ -407,9 +441,15 @@ function NumberField({ def, value, activeText, changed, error, stations, onChang
           {def.label}
         </label>
         <span className="shrink-0 text-[12px] leading-4 text-ink-2">
-          {changed && <span className="mr-1.5 inline-block h-1.5 w-1.5 rounded-full bg-ink align-middle" aria-hidden />}
-          {changed ? "was " : "active "}
-          <span className="font-mono">{activeText}</span>
+          {pendingText !== undefined ? (
+            <>pending <span className="font-mono text-ink">{pendingText}</span> · active <span className="font-mono">{activeText}</span></>
+          ) : (
+            <>
+              {changed && <span className="mr-1.5 inline-block h-1.5 w-1.5 rounded-full bg-ink align-middle" aria-hidden />}
+              {changed ? "was " : "active "}
+              <span className="font-mono">{activeText}</span>
+            </>
+          )}
         </span>
       </div>
       <div className="relative mt-1.5">
@@ -424,7 +464,7 @@ function NumberField({ def, value, activeText, changed, error, stations, onChang
           onBlur={onBlur}
           aria-invalid={error ? "true" : undefined}
           aria-describedby={error ? `${err} ${help}` : help}
-          className={`h-8 w-full scroll-mb-40 rounded-control border bg-page pl-2.5 font-mono text-body text-ink transition-colors duration-150 placeholder:text-ink-off ${def.unit ? "pr-8" : "pr-2.5"} ${
+          className={`h-8 w-full scroll-mb-40 rounded-control border bg-page pl-2.5 font-mono text-body text-ink transition-colors duration-150 placeholder:text-ink-3 ${def.unit ? "pr-8" : "pr-2.5"} ${
             error ? "border-serious" : changed ? "border-ink" : "border-control-border hover:border-ink-2"
           }`}
         />
@@ -435,7 +475,7 @@ function NumberField({ def, value, activeText, changed, error, stations, onChang
       </p>
       {error && (
         <p id={err} className="mt-1 flex items-start gap-1.5 text-body text-serious">
-          <WarningIcon size={14} weight={iconWeight(14)} className="mt-0.5 shrink-0" aria-hidden />
+          <WarningOctagonIcon size={14} weight={iconWeight(14)} className="mt-0.5 shrink-0" aria-hidden />
           {error}
         </p>
       )}

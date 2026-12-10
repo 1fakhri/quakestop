@@ -73,13 +73,13 @@ export function etaMs(run: ValidationRunView, rows: Row[], now: number): number 
   return Math.round(queued + curLeft);
 }
 
-/** "3 h 08 m", "12 m", "< 1 m". */
+/** "3 h 08 min", "12 min", "< 1 min" (N16: minutes are "min"; "m" is metres in a product full of distances). */
 export function fmtDuration(ms: number | undefined): string {
   if (ms === undefined || !Number.isFinite(ms)) return "–";
   const m = Math.round(ms / 60_000);
-  if (m < 1) return "< 1 m";
+  if (m < 1) return "< 1 min";
   const h = Math.floor(m / 60);
-  return h > 0 ? `${h} h ${String(m % 60).padStart(2, "0")} m` : `${m} m`;
+  return h > 0 ? `${h} h ${String(m % 60).padStart(2, "0")} min` : `${m} min`;
 }
 
 /** Total replay time of a list of set events at 1x. */

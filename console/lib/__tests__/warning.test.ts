@@ -37,13 +37,18 @@ describe("warning by distance", () => {
     expect(h.edgeKm).toBe(17.7);
     expect(h.beyond).toEqual({ n: 5, median: 2.27 });
     expect(h.warned).toBe(8);
-    expect(h.text).toBe("Median warning −0.9 s over 18 scored stops; beyond 17.7 km, 5 of 5 warned (median +2.3 s)");
+    // UI gate 2 ruling: lead with what the system can do, then the blind zone; every number computed
+    expect(h.text).toBe("Beyond 17.7 km, 5 of 5 warned (median +2.3 s)");
+    expect(h.inside).toEqual({ n: 13, warned: 3 });
+    expect(h.sub).toBe("At 17.7 km and closer, 3 of 13 warned: there the stop came after strong shaking had begun (the blind zone); median over all 18 scored stops −0.9 s");
   });
 
   it("other shapes of data say what they show", () => {
-    expect(warningHeadline(pts([[5, 1], [9, 2], [12, 4]]))!.text).toBe("All 3 scored stops warned before strong shaking; median +2.0 s");
-    expect(warningHeadline(pts([[5, -1], [9, -2], [12, -0.5]]))!.text).toBe("Median warning −1.0 s over 3 scored stops; none warned before strong shaking");
-    expect(warningHeadline(pts([[5, 1], [9, 2], [12, -0.5]]))!.text).toBe("Median warning +1.0 s over 3 scored stops; 2 warned, but the farthest (12.0 km) did not");
+    expect(warningHeadline(pts([[5, 1], [9, 2], [12, 4]]))!.text).toBe("All 3 scored stops warned before strong shaking (median +2.0 s)");
+    const none = warningHeadline(pts([[5, -1], [9, -2], [12, -0.5]]))!;
+    expect(none.text).toBe("None of the 3 scored stops warned before strong shaking");
+    expect(none.sub).toBe("The stop came after strong shaking had begun; median over all 3 scored stops −1.0 s");
+    expect(warningHeadline(pts([[5, 1], [9, 2], [12, -0.5]]))!.text).toBe("2 of 3 scored stops warned, but the farthest (12.0 km) did not");
   });
 
   it("too few scored stops: no headline (the chart shows its empty state)", () => {

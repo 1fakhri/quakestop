@@ -3,8 +3,13 @@
 // dataviz method: one axis pair, thin marks (8 px dots with a 2 px surface ring), recessive hairline grid, the blind
 // zone (warning <= 0) shaded with a hatch and labelled in place, site mode by shape (filled / hollow) and in the
 // legend, never colour alone; hover and keyboard focus show the same tooltip; a table view carries every value.
+// Keyboard (UI gate 2, §3): one tab stop into the chart (a roving tabindex), arrow keys move between dots in distance
+// order, Enter opens the dot's Event review. Each dot's target is an HTML link over the SVG with the standard 2 px
+// focus ring, so the ring is a circle around the dot; the chart is a group named by its panel title.
 import { useEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
 import { corpusTitle } from "@/lib/derive";
+import { Segmented } from "./ui";
 import { MIN_WARN_POINTS, fmtWarn, niceTicks, warningHeadline, warningPoints, type WarnPoint } from "@/lib/warning";
 import type { CorpusEvent, ValidationRunView } from "@/lib/types";
 
@@ -14,7 +19,7 @@ const PANEL = "#15171a";
 const GRID = "rgba(255,255,255,0.08)";
 const AXIS = "#8e919a";
 
-export function WarningByDistance({ run, corpus }: { run: ValidationRunView | undefined; corpus: CorpusEvent[] }) {
+export function WarningByDistance({ run, corpus, titleId }: { run: ValidationRunView | undefined; corpus: CorpusEvent[]; titleId?: string }) {
   const points = useMemo(() => warningPoints(run, corpus), [run, corpus]);
   const head = useMemo(() => warningHeadline(points), [points]);
   const [view, setView] = useState<"chart" | "table">("chart");
@@ -35,26 +40,15 @@ export function WarningByDistance({ run, corpus }: { run: ValidationRunView | un
   return (
     <div>
       <p data-testid="warn-headline" className="text-em font-medium text-ink">{head.text}.</p>
+      {head.sub && <p data-testid="warn-sub" className="mt-0.5 text-body text-ink">{head.sub}.</p>}
       <p className="mt-1 text-body text-ink-2">
         Distance is from the epicentre to the site’s station, where strong shaking is measured. Shaded: the blind zone, where the stop came after strong shaking had begun.
       </p>
       <div className="mt-3 flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
         <Legend />
-        <div role="group" aria-label="View" className="inline-flex rounded-control border border-control-border p-0.5">
-          {(["chart", "table"] as const).map((v) => (
-            <button
-              key={v}
-              type="button"
-              aria-pressed={view === v}
-              onClick={() => setView(v)}
-              className={`h-7 rounded-[4px] px-3 text-body ${view === v ? "bg-white/10 text-ink" : "text-ink-2 hover:text-ink"}`}
-            >
-              {v === "chart" ? "Chart" : "Table"}
-            </button>
-          ))}
-        </div>
+        <Segmented label="View" size="md" value={view} onChange={setView} options={[{ value: "chart", label: "Chart" }, { value: "table", label: "Table" }]} />
       </div>
-      {view === "chart" ? <Chart points={points} corpus={corpus} /> : <Table points={points} corpus={corpus} />}
+      {view === "chart" ? <Chart points={points} corpus={corpus} titleId={titleId} /> : <Table points={points} corpus={corpus} />}
     </div>
   );
 }
@@ -94,7 +88,7 @@ export function placeLabel(dots: { x: number; y: number }[], zone: { left: numbe
   return spots.find(clear) ?? null;
 }
 
-function Chart({ points, corpus }: { points: WarnPoint[]; corpus: CorpusEvent[] }) {
+function Chart({ points, corpus, titleId }: { points: WarnPoint[]; corpus: CorpusEvent[]; titleId?: string }) {
   const host = useRef<HTMLDivElement>(null);
   const [W, setW] = useState(640);
   useEffect(() => {
@@ -105,6 +99,23 @@ function Chart({ points, corpus }: { points: WarnPoint[]; corpus: CorpusEvent[] 
     return () => ro.disconnect();
   }, []);
   const [hover, setHover] = useState<number | null>(null);
+  // roving tabindex: one stop into the chart; points are in distance order already
+  const [active, setActive] = useState(0);
+  const hits = useRef<(HTMLElement | null)[]>([]);
+  const move = (i: number) => {
+    const j = Math.max(0, Math.min(points.length - 1, i));
+    setActive(j);
+    hits.current[j]?.focus();
+  };
+  const onKey = (e: React.KeyboardEvent, i: number) => {
+    const k = e.key;
+    if (k === "ArrowRight" || k === "ArrowDown") move(i + 1);
+    else if (k === "ArrowLeft" || k === "ArrowUp") move(i - 1);
+    else if (k === "Home") move(0);
+    else if (k === "End") move(points.length - 1);
+    else return;
+    e.preventDefault();
+  };
   const H = W < 480 ? 240 : 280;
   const xs = niceTicks(0, Math.max(...points.map((p) => p.dist_km)) * 1.05, W < 480 ? 4 : 6);
   const ys = niceTicks(Math.min(-1, ...points.map((p) => p.warning_s)), Math.max(1, ...points.map((p) => p.warning_s)), 5);
@@ -116,9 +127,11 @@ function Chart({ points, corpus }: { points: WarnPoint[]; corpus: CorpusEvent[] 
     points.map((p) => ({ x: x(p.dist_km), y: y(p.warning_s) })),
     { left: PAD.l + 4, right: W - PAD.r - 4, top: y0 + 4, bottom: H - PAD.b - 4 },
   );
+  const labelOf = (p: WarnPoint) =>
+    `${name(p, corpus)}: ${p.dist_km.toFixed(1)} km from the epicentre to the site station, warning ${fmtWarn(p.warning_s, 2)}${p.site_mode === "epicentral" ? ", site at the epicentre" : ", fixed site"}${p.review_id ? "" : ", no event review recorded"}`;
   return (
     <div ref={host} className="relative mt-3" data-testid="warn-chart">
-      <svg width={W} height={H} role="img" aria-label={`Warning time against distance, ${points.length} stops. The table view lists every value.`} className="block">
+      <svg width={W} height={H} role="img" aria-label={`Warning time against distance, ${points.length} stops. Arrow keys move between them; the table view lists every value.`} className="block">
         <defs>
           <pattern id="qs-blind-hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
             <rect width="6" height="6" fill="rgba(255,255,255,0.03)" />
@@ -152,46 +165,59 @@ function Chart({ points, corpus }: { points: WarnPoint[]; corpus: CorpusEvent[] 
         {points.map((p, i) => {
           const cx = x(p.dist_km), cy = y(p.warning_s);
           const epi = p.site_mode === "epicentral";
-          const label = `${name(p, corpus)}: ${p.dist_km.toFixed(1)} km, warning ${fmtWarn(p.warning_s, 2)}${epi ? ", site at the epicentre" : ", fixed site"}`;
           return (
             <g key={p.event_id} data-testid="warn-dot" data-blind={p.warning_s <= 0 || undefined}>
               <circle cx={cx} cy={cy} r={epi ? 3.25 : 4} fill={epi ? PANEL : INK} stroke={epi ? INK : "none"} strokeWidth={epi ? 1.5 : 0} />
               {/* 2 px surface ring keeps overlapping dots apart */}
               <circle cx={cx} cy={cy} r={6} fill="none" stroke={PANEL} strokeWidth="2" pointerEvents="none" />
               {hover === i && <circle cx={cx} cy={cy} r={7.5} fill="none" stroke={INK} strokeWidth="1" pointerEvents="none" />}
-              <circle
-                cx={cx}
-                cy={cy}
-                r={12}
-                fill="transparent"
-                tabIndex={0}
-                role="button"
-                aria-label={label}
-                className="cursor-default outline-none focus-visible:stroke-ink"
-                strokeWidth="2"
-                onPointerEnter={() => setHover(i)}
-                onPointerLeave={() => setHover((v) => (v === i ? null : v))}
-                onFocus={() => setHover(i)}
-                onBlur={() => setHover((v) => (v === i ? null : v))}
-              />
             </g>
           );
         })}
       </svg>
+      {/* the dots' targets: one tab stop, arrows between them, Enter opens Event review */}
+      <div role="group" aria-labelledby={titleId} aria-label={titleId ? undefined : "Warning time by distance"} data-testid="warn-targets" className="absolute inset-0">
+        {points.map((p, i) => {
+          const cx = x(p.dist_km), cy = y(p.warning_s);
+          const common = {
+            ref: (el: HTMLElement | null) => {
+              hits.current[i] = el;
+            },
+            "data-testid": "warn-hit",
+            "aria-label": labelOf(p),
+            tabIndex: i === active ? 0 : -1,
+            onKeyDown: (e: React.KeyboardEvent) => onKey(e, i),
+            onFocus: () => {
+              setActive(i);
+              setHover(i);
+            },
+            onBlur: () => setHover((v) => (v === i ? null : v)),
+            onPointerEnter: () => setHover(i),
+            onPointerLeave: () => setHover((v) => (v === i ? null : v)),
+            className: "absolute h-6 w-6 -translate-x-1/2 -translate-y-1/2 rounded-full",
+            style: { left: cx, top: cy },
+          };
+          return p.review_id ? (
+            <Link key={p.event_id} href={`/events/${encodeURIComponent(p.review_id)}`} {...common} />
+          ) : (
+            <span key={p.event_id} role="link" aria-disabled="true" {...common} />
+          );
+        })}
+      </div>
       {h && (
         <div
           role="tooltip"
           data-testid="warn-tooltip"
-          className="pointer-events-none absolute z-10 w-max max-w-[260px] rounded-control border border-control-border bg-raised px-3 py-2 text-body shadow-none"
+          className="pointer-events-none absolute z-10 w-max max-w-[280px] rounded-control border border-control-border bg-raised px-3 py-2 text-body shadow-none"
           style={{
-            left: Math.min(Math.max(0, x(h.dist_km) - 130), W - 260),
-            top: y(h.warning_s) > H / 2 ? y(h.warning_s) - 92 : y(h.warning_s) + 14,
+            left: Math.min(Math.max(0, x(h.dist_km) - 140), W - 280),
+            top: y(h.warning_s) > H / 2 ? y(h.warning_s) - 96 : y(h.warning_s) + 16,
           }}
         >
-          <p className="truncate font-medium text-ink">{name(h, corpus)}</p>
+          <p className="font-medium text-ink">{name(h, corpus)}</p>
           <p className="truncate font-mono text-[12px] leading-4 text-ink-3">{h.event_id}</p>
           <p className="mt-1 text-ink-2">
-            <span className="font-mono text-ink">{fmtWarn(h.warning_s, 2)}</span> warning · <span className="font-mono text-ink">{h.dist_km.toFixed(1)} km</span>
+            <span className="font-mono text-ink">{fmtWarn(h.warning_s, 2)}</span> warning · <span className="whitespace-nowrap font-mono text-ink">{h.dist_km.toFixed(1)} km</span> from the epicentre
             {h.station && <> to <span className="font-mono">{h.station}</span></>}
           </p>
           <p className="text-ink-2">{h.site_mode === "epicentral" ? "site at the epicentre" : "fixed site"}</p>
@@ -203,12 +229,13 @@ function Chart({ points, corpus }: { points: WarnPoint[]; corpus: CorpusEvent[] 
 
 function Table({ points, corpus }: { points: WarnPoint[]; corpus: CorpusEvent[] }) {
   return (
-    <div className="mt-3 max-h-[320px] overflow-auto">
+    // N17: no max height: every row shows, nothing to scroll into (and no keyboard trap)
+    <div className="mt-3 overflow-x-auto">
       <table className="w-full border-collapse text-body" data-testid="warn-table">
         <caption className="sr-only">Warning time and distance per stop</caption>
-        <thead className="sticky top-0 bg-panel">
+        <thead>
           <tr className="text-left">
-            {["Event", "Site station", "Distance", "Warning", "Site"].map((hd, i) => (
+            {["Event", "Site station", "Epicentre → site station", "Warning", "Site"].map((hd, i) => (
               <th key={hd} scope="col" className={`label-micro h-7 border-b border-hairline px-2 font-medium ${i === 0 ? "pl-0" : ""} ${i === 2 || i === 3 ? "text-right" : ""}`}>{hd}</th>
             ))}
           </tr>
@@ -216,7 +243,10 @@ function Table({ points, corpus }: { points: WarnPoint[]; corpus: CorpusEvent[] 
         <tbody>
           {points.map((p) => (
             <tr key={p.event_id} className="h-8 border-b border-divider">
-              <td className="max-w-[260px] truncate pl-0 pr-2 text-ink" title={p.event_id}>{name(p, corpus)}</td>
+              <td className="py-1 pl-0 pr-2 text-ink">
+                {name(p, corpus)}
+                {corpusTitle(p.event_id, corpus) && <span className="block font-mono text-micro text-ink-3">{p.event_id}</span>}
+              </td>
               <td className="px-2 font-mono text-ink-2">{p.station ?? "–"}</td>
               <td className="px-2 text-right font-mono text-ink-2">{p.dist_km.toFixed(1)} km</td>
               <td className="px-2 text-right font-mono text-ink">{fmtWarn(p.warning_s, 2)}</td>

@@ -105,8 +105,10 @@ describe("SettingsForm", () => {
     fireEvent.click(within(ok).getByRole("button", { name: /run validation/i }));
     // M3: the banner's Run validation asks first; only the confirm starts the replays
     expect(onValidate).not.toHaveBeenCalled();
-    const confirm = within(ok).getByTestId("run-validation-confirm");
-    expect(confirm).toHaveTextContent("Replay 75 recorded events on the target (about 3 h 08 m)?");
+    const confirm = screen.getByTestId("run-validation-confirm");
+    expect(confirm).toHaveTextContent("Replay 75 recorded events on the target, one after another?");
+    // N8: the consequence line under the question
+    expect(within(confirm).getByTestId("confirm-consequence")).toHaveTextContent("75 events · about 3 h 08 min · each stop is commanded to every asset; Line shows REPLAY during the run.");
     fireEvent.click(within(confirm).getByRole("button", { name: "Run validation" }));
     await waitFor(() => expect(onValidate).toHaveBeenCalledTimes(1));
   });
@@ -189,9 +191,11 @@ describe("ValidationTable", () => {
     const corpus = CORPUS.map((c) => (c.id === "ls-2" ? { ...c, dist_km: 0, site_mode: "epicentral" as const } : c));
     render(<ValidationTable rows={rowsOf(doneRun, undefined, corpus)} />);
     const row = screen.getByTestId("vrow-ls-2");
-    expect(row).toHaveTextContent("< 5 km");
-    expect(row).not.toHaveTextContent("0.0 km");
-    expect(screen.getByTestId("vrow-ls-1")).toHaveTextContent("17.8 km");
+    // the header names the endpoints and the unit ("Epicentre → site (km)", N11)
+    expect(screen.getByRole("columnheader", { name: "Epicentre → site (km)" })).toBeInTheDocument();
+    expect(row).toHaveTextContent("< 5");
+    expect(row).not.toHaveTextContent("0.0");
+    expect(screen.getByTestId("vrow-ls-1")).toHaveTextContent("17.8");
   });
 
   it("filters rows by class", () => {
@@ -224,7 +228,7 @@ describe("Validation screen", () => {
     expect(cmd).not.toHaveBeenCalled();
     const confirm = await screen.findByTestId("run-confirm");
     expect(confirm).toHaveTextContent(/Replay 4 recorded events on the target/);
-    fireEvent.click(within(confirm).getByRole("button", { name: "Back" }));
+    fireEvent.click(within(confirm).getByRole("button", { name: "Cancel" }));
     expect(screen.queryByTestId("run-confirm")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Start run" }));
     fireEvent.click(within(screen.getByTestId("run-confirm")).getByRole("button", { name: "Start run" }));
@@ -246,7 +250,7 @@ describe("Validation screen", () => {
     const prog = await screen.findByTestId("validation-progress");
     expect(prog).toHaveTextContent(/2 of 4/);
     expect(prog).toHaveTextContent("tel-1");
-    expect(prog).toHaveTextContent(/5 m left/); // 2 done in 300 s -> 150 s each, 2 left
+    expect(prog).toHaveTextContent(/5 min left/); // 2 done in 300 s -> 150 s each, 2 left (N16: "min", never "m")
     expect(screen.getByRole("button", { name: /run validation/i })).toBeDisabled();
     await waitFor(() => expect(screen.getByTestId("vrow-tel-1")).toHaveTextContent(/replaying/i));
     expect(screen.getByTestId("vrow-ls-2")).toHaveTextContent(/queued/i);
