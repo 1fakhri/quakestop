@@ -16,6 +16,8 @@ One-time setup:
 
 **Validation (one command):** `scripts/build-target.sh host` builds and runs the host test suites (gcc in WSL). They replay the 75-event validation set through the same detector and forecaster cores the QNX binaries use and print the tables in "Results". The same set runs on QNX through the console's Validation screen, or from the shell: `scripts/deploy-target.sh --set validation`, then `node scripts/smoke-api.mjs --validate validation` with QuakeStop running.
 
+**Replay one recording through the detector core on the host:** `cd target && make HOST=1 host_replay`, then `build/host/host_replay <corpus record dir> [settings.conf]` (for example `build/host/host_replay ../corpus/out/hero/hero-cianjur-20221121`). It feeds the record's `.qsr` files through the same detector core as the QNX build, at the replayer's packet timing, and prints every trigger, decision (level, mode, estimated MMI) and event end, with times after the origin. Without a settings file it uses the shipped settings; a file with `mode=onsite` gives the sparse on-site mode.
+
 **Smoke test:** `scripts/smoke.sh` builds everything, deploys, runs the on-target tests (`target/tests/target_smoke.sh`: station_rm, detector, assets, statusd, supervisor and drills, forecaster; about 30 min), starts QuakeStop, then drives it through the console's API: the Ridgecrest replay must reach decision level 2 with at least one train at 0 km/h and its latency budget stored, the Napa replay must not stop, and `drill all` must pass with the same decision as the clean baseline. The last line is `SMOKE OK <commit>`. It stops at the first failure with one line naming it.
 
 ## Where QNX is used
