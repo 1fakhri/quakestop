@@ -420,6 +420,71 @@ static void budget_line(qs_sd_t *sd, uint64_t now, int final)
     BROADCAST();
 }
 
+/* ---- forecaster ---- */
+static int fc_model(const qs_forecast_status_t *f, char *buf, size_t cap)
+{
+    if (f->kind == QS_FC_GBM) snprintf(buf, cap, QS_FC_MODEL_GBM_PREFIX "%u", (unsigned)f->model_version);
+    else if (f->kind == QS_FC_FALLBACK) snprintf(buf, cap, "%s", QS_FC_MODEL_FALLBACK);
+    else if (f->kind == QS_FC_NONE) snprintf(buf, cap, "%s", QS_FC_MODEL_NONE);
+    else return -1;
+    return 0;
+}
+
+static int fc_changed(const qs_sd_event_t *e) { return e->esc_accepted || e->escalated; }
+
+static void fc_est(qs_jw_t *w, float est)
+{
+    if (isfinite(est)) qs_jw_fix(w, est, 2);
+    else qs_jw_null(w);
+}
+
+static const char *fc_station(const qs_sd_t *sd, int st) { return st < sd->n_st ? sd->st_id[st] : "?"; }
+
+/* `forecast` line: event_id, est_mmi, model, changed, then station, level, escalation_sent, reason
+ * (not for a GBM forecast), t_trigger (when known), t_forecast */
+static void forecast_line(qs_sd_t *sd, uint64_t now)
+{
+    qs_sd_event_t *e = &sd->ev;
+    const qs_forecast_status_t *f = &e->fc;
+    char model[24];
+    if (fc_model(f, model, sizeof model) < 0) return;
+    int changed = fc_changed(e);
+    BEGIN("forecast");
+    qs_jw_key(w, "event_id");        qs_jw_str(w, e->id);
+    qs_jw_key(w, "est_mmi");         fc_est(w, f->est_mmi);
+    qs_jw_key(w, "model");           qs_jw_str(w, model);
+    qs_jw_key(w, "changed");         qs_jw_bool(w, changed);
+    qs_jw_key(w, "station");         qs_jw_str(w, fc_station(sd, f->source));
+    qs_jw_key(w, "level");           qs_jw_i64(w, f->level);
+    qs_jw_key(w, "escalation_sent"); qs_jw_bool(w, f->escalated);
+    if (f->reason != QS_FCR_OK) { qs_jw_key(w, "reason"); qs_jw_str(w, qs_fc_reason_name(f->reason)); }
+    if (f->t_trigger_ns) { qs_jw_key(w, "t_trigger"); qs_jw_u64s(w, f->t_trigger_ns); }
+    qs_jw_key(w, "t_forecast");      qs_jw_u64s(w, f->t_ns);
+    BROADCAST();
+    e->fc_changed_sent = changed;
+}
+
+/* The detector accepted an escalation for the open event: the forecast line says so (once). */
+static void fc_accepted(qs_sd_t *sd, uint64_t now)
+{
+    qs_sd_event_t *e = &sd->ev;
+    e->esc_accepted = 1;
+    if (e->fc_have && !e->fc_changed_sent) forecast_line(sd, now);
+}
+
+static int on_forecast(qs_sd_t *sd, const qs_forecast_status_t *f, uint64_t now)
+{
+    char model[24];
+    if (fc_model(f, model, sizeof model) < 0 || f->reason > QS_FCR_MAX || f->level > 2) return -1;
+    qs_sd_event_t *e = &sd->ev;
+    /* never opens an event: the forecast belongs to the detector's open event, or is late / stray */
+    if (!e->open || e->seq != f->event_seq) { sd->n_late++; return 0; }
+    e->fc = *f;
+    e->fc_have = 1;
+    forecast_line(sd, now);
+    return 0;
+}
+
 static int event_json(qs_sd_t *sd)
 {
     qs_sd_event_t *e = &sd->ev;
@@ -451,6 +516,17 @@ static int event_json(qs_sd_t *sd)
     qs_jw_obj_end(w);
     qs_jw_key(w, "forecast");
     qs_jw_arr(w);
+    char model[24];
+    if (e->fc_have && fc_model(&e->fc, model, sizeof model) == 0) {
+        qs_jw_obj(w);
+        qs_jw_key(w, "model");   qs_jw_str(w, model);
+        qs_jw_key(w, "est_mmi"); fc_est(w, e->fc.est_mmi);
+        qs_jw_key(w, "level");   qs_jw_i64(w, e->fc.level);
+        qs_jw_key(w, "station"); qs_jw_str(w, fc_station(sd, e->fc.source));
+        qs_jw_key(w, "changed"); qs_jw_bool(w, fc_changed(e));
+        qs_jw_key(w, "t");       qs_jw_u64s(w, e->fc.t_ns);
+        qs_jw_obj_end(w);
+    }
     qs_jw_arr_end(w);
     if (e->ndec) {
         qs_jw_key(w, "decision");
@@ -601,6 +677,7 @@ static void on_decision(qs_sd_t *sd, const qs_decision_status_t *d, uint64_t now
     if (isfinite(d->est_mmi) && d->est_mmi > e->est_mmi_max) e->est_mmi_max = d->est_mmi;
     e->est_mmi = d->est_mmi;
     if (d->mode_fallback) e->fallback = 1;
+    int newly_ai = d->escalated_by_ai && !e->escalated;
     if (d->escalated_by_ai) e->escalated = 1;
     e->settings_rev = d->settings_rev;
     e->ended = 0;
@@ -620,6 +697,7 @@ static void on_decision(qs_sd_t *sd, const qs_decision_status_t *d, uint64_t now
     /* commands that reached statusd before the decision did (separate links) */
     for (int i = 0; i < sd->line.n_as; i++) compute_d2c(sd, i);
     budget_line(sd, now, 0);
+    if (newly_ai) fc_accepted(sd, now);
 }
 
 static void asset_line(qs_sd_t *sd, uint64_t now, int i, int cmd_line)
@@ -720,6 +798,10 @@ static void on_note(qs_sd_t *sd, const qs_det_note_t *n, uint64_t now)
             sd->want_conf_write = 1;      /* the file holds what the detector refused: put the old one back */
             settings_line(sd, now, sd->emit, sd->emit_ctx, &sd->set, sd->settings_rev, 1, sd->rev_pending, text);
         }
+        return;
+    }
+    if (n->kind == QS_DN_ESC_ACCEPTED) {
+        if (sd->ev.open && sd->ev.seq == n->event_seq) fc_accepted(sd, now);
         return;
     }
     if (n->kind == QS_DN_EVENT_END) {
@@ -834,6 +916,7 @@ int qs_sd_dispatch(qs_sd_t *sd, const void *msg, size_t len, uint64_t now)
     case QS_ST_REPLAY: { TAKE(qs_replay_status_t, m); qs_sd_on_replay(sd, &m, NULL, now); return 0; }
     case QS_ST_PROCESS: { TAKE(qs_process_status_t, m); on_process(sd, &m, now); return 0; }
     case QS_ST_DRILL: { TAKE(qs_drill_status_t, m); on_drill(sd, &m, now); return 0; }
+    case QS_ST_FORECAST: { TAKE(qs_forecast_status_t, m); if (on_forecast(sd, &m, now) < 0) { sd->n_bad++; return -1; } return 0; }
     case QS_ST_BUDGET: return 0;     /* reserved (scheduling budget report): not on the wire yet */
     }
 #undef TAKE

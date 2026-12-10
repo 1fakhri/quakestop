@@ -129,6 +129,10 @@ typedef struct {
     double   link_ms;
     uint16_t health_or[QS_SD_MAX_ST];
     qs_sd_evasset_t as[QS_SD_MAX_AS];
+    /* forecaster (QS_ST_FORECAST): the latest status for this event; changed = the detector accepted
+     * an escalation for it (QS_DN_ESC_ACCEPTED or an escalated_by_ai decision), not the request */
+    int      fc_have, fc_changed_sent, esc_accepted;
+    qs_forecast_status_t fc;
 } qs_sd_event_t;
 
 typedef struct {

@@ -797,6 +797,97 @@ static void bridge_acceptance_stream(void)
     emit_acceptance_stream(g_emit, g_golden);
 }
 
+/* QS_ST_FORECAST -> `forecast` line. `changed` is the detector's verdict (an accepted escalation for
+ * the event: ESC_ACCEPTED / escalated_by_ai), never the forecaster's request; the line is re-sent
+ * when that verdict arrives after it. The closed event carries the forecast in event.forecast[]. */
+static qs_forecast_status_t fc_msg(uint32_t seq, int kind, int reason, float est, int level, int escalated, uint64_t t)
+{
+    qs_forecast_status_t f;
+    memset(&f, 0, sizeof f);
+    f.type = QS_ST_FORECAST;
+    f.source = 1;
+    f.event_seq = seq;
+    f.t_ns = t;
+    f.t_trigger_ns = t - MS(3000);
+    f.t_data_ns = t - MS(1);
+    f.est_mmi = est;
+    f.log10_pga = kind == QS_FC_GBM ? 1.9f : NAN;
+    f.model_version = 1;
+    f.kind = (uint8_t)kind;
+    f.reason = (uint8_t)reason;
+    f.level = (uint8_t)level;
+    f.escalated = (uint8_t)escalated;
+    return f;
+}
+
+static void forecast_lines(void)
+{
+    setup();
+    uint64_t t = W0 + MS(30000);
+    qs_trigger_status_t t1 = trig_msg(1, t, t, 4, 7, 1);
+    SEND(t1, t);
+    qs_decision_status_t d1 = dec_msg(1, 0, t + MS(2950), t, 4, QS_DMODE_VOTE);
+    SEND(d1, t + MS(2950));
+    cap_reset();
+    /* the forecast: escalation requested, the detector has not answered yet -> changed false */
+    qs_forecast_status_t f = fc_msg(4, QS_FC_GBM, QS_FCR_OK, 5.67f, 2, 1, t + MS(3000));
+    CHECK(SEND(f, t + MS(3000)) == 0);
+    CHECK(cap_n == 1);
+    char id[64];
+    qs_sd_event_id(BOOT, t, id, sizeof id);
+    char want[512];
+    snprintf(want, sizeof want, "{\"type\":\"forecast\",\"seq\":%llu,\"t\":\"%llu\",\"event_id\":\"%s\",\"est_mmi\":5.67,"
+             "\"model\":\"gbm-c v1\",\"changed\":false,\"station\":\"CI.SRT\",\"level\":2,\"escalation_sent\":true,"
+             "\"t_trigger\":\"%llu\",\"t_forecast\":\"%llu\"}", (unsigned long long)(sd.seq - 1),
+             (unsigned long long)(t + MS(3000)), id, (unsigned long long)(t), (unsigned long long)(t + MS(3000)));
+    CHECK(line_is(0, want));
+    if (!line_is(0, want)) printf("  got  %s\n  want %s\n", cap_line(0), want);
+    /* the detector accepts: note, then the forecast decision -> the forecast line again, changed true */
+    qs_det_note_t acc = note_msg(QS_DN_ESC_ACCEPTED, 4, t + MS(3001), 2, 1);
+    SEND(acc, t + MS(3001));
+    qs_decision_status_t d2 = dec_msg(2, 1, t + MS(3001), t, 4, QS_DMODE_FORECAST);
+    d2.escalated_by_ai = 1;
+    SEND(d2, t + MS(3001));
+    int k = cap_find("\"type\":\"forecast\"", 1);
+    CHECK(k > 0 && strstr(cap_line(k), "\"changed\":true") && strstr(cap_line(k), "\"model\":\"gbm-c v1\""));
+    CHECK(cap_find("\"type\":\"forecast\"", k + 1) < 0);           /* once */
+    /* event end: the event object carries the forecast */
+    cap_reset();
+    qs_det_note_t en = note_msg(QS_DN_EVENT_END, 4, t + MS(25000), 2, 1);
+    SEND(en, t + MS(25000));
+    int ev = cap_find("\"type\":\"event\"", 0);
+    CHECK(ev >= 0 && strstr(cap_line(ev), "\"forecast\":[{\"model\":\"gbm-c v1\",\"est_mmi\":5.67,\"level\":2,"
+                                          "\"station\":\"CI.SRT\",\"changed\":true,\"t\":\""));
+    /* fallback and none; a forecast for another (closed / unknown) event is dropped */
+    setup();
+    qs_trigger_status_t t2 = trig_msg(0, t, t, 9, 7, 1);
+    SEND(t2, t);
+    qs_forecast_status_t fb = fc_msg(9, QS_FC_FALLBACK, QS_FCR_GAP, 4.12f, 2, 0, t + MS(3100));
+    SEND(fb, t + MS(3100));
+    CHECK(cap_find("\"model\":\"tau_c-pd fallback\",\"changed\":false", 0) >= 0 && cap_find("\"reason\":\"gap\"", 0) >= 0);
+    qs_forecast_status_t no = fc_msg(9, QS_FC_NONE, QS_FCR_WARMUP, NAN, 0, 0, t + MS(3200));
+    no.t_trigger_ns = 0;
+    SEND(no, t + MS(3200));
+    int kn = cap_find("\"model\":\"none\"", 0);
+    CHECK(kn >= 0 && strstr(cap_line(kn), "\"est_mmi\":null") && strstr(cap_line(kn), "\"reason\":\"warmup\"") &&
+          !strstr(cap_line(kn), "t_trigger"));
+    int before = cap_n;
+    qs_forecast_status_t other = fc_msg(10, QS_FC_GBM, QS_FCR_OK, 5.0f, 2, 0, t + MS(3300));
+    CHECK(SEND(other, t + MS(3300)) == 0 && cap_n == before);       /* no event 10 open: nothing */
+    qs_forecast_status_t shortm = fc_msg(9, QS_FC_GBM, QS_FCR_OK, 5.0f, 2, 0, t);
+    CHECK(qs_sd_dispatch(&sd, &shortm, sizeof shortm - 1, t) == -1);
+    /* an escalation accepted before the forecast arrives: the first line already says changed true */
+    setup();
+    qs_trigger_status_t t3 = trig_msg(1, t, t, 11, 7, 1);
+    SEND(t3, t);
+    qs_decision_status_t d3 = dec_msg(2, 1, t + MS(3001), t, 11, QS_DMODE_FORECAST);
+    d3.escalated_by_ai = 1;
+    SEND(d3, t + MS(3001));
+    qs_forecast_status_t f3 = fc_msg(11, QS_FC_GBM, QS_FCR_OK, 5.5f, 2, 1, t + MS(3002));
+    SEND(f3, t + MS(3002));
+    CHECK(cap_find("\"type\":\"forecast\"", 0) >= 0 && cap_find("\"changed\":true", 0) >= 0);
+}
+
 int main(int argc, char **argv)
 {
     g_emit = argc > 1 ? argv[1] : NULL;
@@ -813,6 +904,7 @@ int main(int argc, char **argv)
     TH_RUN(health_lines);
     TH_RUN(wave_decimator);
     TH_RUN(event_meta_parse);
+    TH_RUN(forecast_lines);
     TH_RUN(bridge_acceptance_stream);
     TH_DONE();
 }
