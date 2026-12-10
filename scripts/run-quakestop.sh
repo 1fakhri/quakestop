@@ -96,10 +96,13 @@ ssh_fix_help() {
   cat >&2 <<EOF
   One-time SSH key setup:
     1. In WSL as root:  bash $HERE/scripts/wsl-setup.sh
-       (creates /root/.ssh/qs_qnx and the 'Host qnx' alias, and prints the public key)
-    2. On the target's serial console:  socat - UNIX-CONNECT:$QSTI/serial.sock
-       append that public key to /root/.ssh/authorized_keys (mkdir -p /root/.ssh; chmod 700 /root/.ssh)
-    3. Check:  ssh qnx uname -a   (expect QNX ... 8.0), then run this script again.
+       (creates /root/.ssh/qs_qnx and the 'Host qnx' alias)
+    2. Build the QNX image with that key (Git Bash, in app/):
+         MSYS_NO_PATHCONV=1 wsl.exe -d qnx-ubuntu -u root -- cat /root/.ssh/qs_qnx.pub > qnx/qs_qnx.pub
+         scripts/make-image.sh qnx/qs_qnx.pub
+       (root login by that key only; no password, nothing to type on the target)
+    3. Stop QEMU if it runs the old image, then run this script again (it boots the new image).
+       Check:  ssh qnx uname -a   (expect QNX ... 8.0)
 EOF
 }
 

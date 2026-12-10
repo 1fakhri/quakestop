@@ -7,8 +7,8 @@
 #   packages  qemu-system-x86 qemu-utils socat openssh-client build-essential
 #   ssh key   /root/.ssh/qs_qnx (ed25519, no passphrase) for the target's root account
 #   ssh alias Host qnx -> 127.0.0.1:2222 (the QEMU user-net forward), User root
-# The public key must then be installed on the target ONCE by the user, e.g. over the serial
-# console (socat - UNIX-CONNECT:/root/qsti/qemu/serial.sock): append it to /root/.ssh/authorized_keys.
+# The target image is then built with that public key (root login by key only, no password):
+#   from Git Bash in app/:  scripts/make-image.sh <a copy of /root/.ssh/qs_qnx.pub>  (README "Run it")
 set -euo pipefail
 [ "$(id -u)" -eq 0 ] || { echo "run as root inside WSL" >&2; exit 1; }
 
@@ -55,6 +55,7 @@ else
 fi
 
 echo
-echo "Install this public key on the target (root's ~/.ssh/authorized_keys), once:"
-cat /root/.ssh/qs_qnx.pub
-echo "Then: scripts/qemu-run.sh, and check with: ssh qnx uname -a   (expect QNX ... 8.0)"
+echo "Next, from Git Bash in app/: build the QNX image with this key (root login by key only, no password):"
+echo "  MSYS_NO_PATHCONV=1 wsl.exe -d qnx-ubuntu -u root -- cat /root/.ssh/qs_qnx.pub > qnx/qs_qnx.pub"
+echo "  scripts/make-image.sh qnx/qs_qnx.pub"
+echo "Then: scripts/qemu-run.sh (in WSL as root), and check with: ssh qnx uname -a   (expect QNX ... 8.0)"

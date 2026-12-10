@@ -4,7 +4,7 @@
 
 QuakeStop reads the seismometers near a metro line, decides from the first seconds of P-wave shaking whether to slow or stop, and commands every train, elevator, escalator and platform door on the line to a safe state. It keeps that decision on time while a CPU hog, a dead process or a flat-lined sensor is injected on the same box. An operator console on the host shows the line, the decision and its timing budget, and lets the line's safety engineer tune, validate and review every stop.
 
-- **Target:** QNX 8.0, the Quick Start Target Image (QSTI) for x86_64, in QEMU/KVM. **Toolchain:** QNX SDP 8.0 (`qcc`).
+- **Target:** QNX 8.0 for x86_64 in QEMU/KVM, an image built with the SDP's `mkqnximage` (`scripts/make-image.sh`). **Toolchain:** QNX SDP 8.0 (`qcc`).
 - **Data:** real recordings from public seismic networks (SCEDC, NCEDC, GEOFON), replayed at their true timing.
 - **Demo video:** [[NEEDS REAL: YouTube link to the public demo video (under 3 min) | user]]
 
@@ -21,19 +21,14 @@ QuakeStop reads the seismometers near a metro line, decides from the first secon
 - **Console:** Next.js on the host, connected to `statusd` on the target over an authenticated TCP link. Screens: Line, Timing, Settings, Validation, Events, Processes & drills.
 
 ## Run it
-**You need:** Windows with QNX SDP 8.0 (`qcc`) and the QNX 8.0 Quick Start Target Image (QSTI) for x86_64, both from the QNX Software Center; a WSL2 Ubuntu 24.04 distro named `qnx-ubuntu` (QEMU uses KVM when `/dev/kvm` is present); Git Bash, Node.js, pnpm and uv. QuakeStop runs on the QSTI in QEMU: no hardware.
+**You need:** Windows with QNX SDP 8.0 (`qcc`, `mkqnximage`) from the QNX Software Center; a WSL2 Ubuntu 24.04 distro named `qnx-ubuntu` (QEMU uses KVM when `/dev/kvm` is present); Git Bash, Node.js, pnpm and uv. QuakeStop runs on QNX 8.0 in QEMU: no hardware.
 
 Run the commands below from `app/` in Git Bash, except where it says WSL. `<app>` is this folder's path seen from WSL, for example `/mnt/c/src/quakestop`.
 
 **Once**
 1. **WSL tools and the SSH key:** `wsl.exe -d qnx-ubuntu -u root -- bash <app>/scripts/wsl-setup.sh`. It installs QEMU, socat and the build tools, creates the key `/root/.ssh/qs_qnx` and the SSH alias `qnx` (127.0.0.1:2222). It is safe to re-run.
-2. **Boot the QSTI:** `wsl.exe -d qnx-ubuntu -u root -- bash <app>/scripts/qemu-run.sh`. It boots the image in the background with a copy-on-write overlay (the downloaded image is never written). Set `QSTI_SRC` to the folder holding the QSTI's `disk-qemu.vmdk` if it isn't in the default SDP location.
-3. **Put the key on the target (the only manual step):** in WSL as root, `cat /root/.ssh/qs_qnx.pub` and copy the line. Open the target's serial console with `socat - UNIX-CONNECT:/root/qsti/qemu/serial.sock`, press Enter, log in as root, and run:
-   ```
-   mkdir -p /root/.ssh && chmod 700 /root/.ssh
-   echo '<the public key line>' >> /root/.ssh/authorized_keys && chmod 600 /root/.ssh/authorized_keys
-   ```
-   Leave with Ctrl+C. Check from WSL: `ssh qnx uname -a` prints the target's QNX version.
+2. **Build the QNX image with that key** (Git Bash, in `app/`): `MSYS_NO_PATHCONV=1 wsl.exe -d qnx-ubuntu -u root -- cat /root/.ssh/qs_qnx.pub > qnx/qs_qnx.pub && scripts/make-image.sh qnx/qs_qnx.pub`. The SDP's `mkqnximage` builds a QNX 8.0 x86_64 QEMU image in `qnx/image/` (gitignored) whose only login is root over SSH with that key: no password is set, and there is no manual step on the target.
+3. **Boot it:** `wsl.exe -d qnx-ubuntu -u root -- bash <app>/scripts/qemu-run.sh`. It boots the image in the background with a copy-on-write overlay (the built image is never written). Check from WSL: `ssh qnx uname -a` prints the target's QNX version. After rebuilding the image, stop QEMU and run `qemu-run.sh` again: it makes a new overlay, and the next run deploys again.
 4. **Fetch the recordings:** in `corpus/`, `uv run qs-corpus build --set sets/hero.json --out out/hero` (the demo events) and `uv run qs-corpus build --set sets/validation.json --out out/` (the 75-event validation set). They download from the public FDSN services and are cached.
 5. **Build:** `scripts/build-target.sh qnx` (`qcc` from SDP 8.0, `-Werror`, output in `target/build/qnx/`), then `cd console && pnpm install && pnpm build`.
 
