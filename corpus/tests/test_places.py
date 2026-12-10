@@ -113,7 +113,7 @@ def test_refresh_drops_a_place_the_catalogue_no_longer_has():
 
 def test_clean_place_refuses_c1_controls_and_bidi_format_characters():
     """KL-4: C1 controls and bidi / format characters could spoof a third-party label on screen."""
-    refused = ([0x80, 0x84, 0x86, 0x9F, 0x061C, 0x200E, 0x200F, 0xFEFF] + list(range(0x202A, 0x202F))
+    refused = (list(range(0x80, 0xA0)) + [0x061C, 0x200E, 0x200F, 0xFEFF] + list(range(0x202A, 0x202F))
                + list(range(0x2066, 0x206A)))
     for cp in refused:
         assert clean_place(f"Ab{chr(cp)}cd") is None, hex(cp)
@@ -122,11 +122,15 @@ def test_clean_place_refuses_c1_controls_and_bidi_format_characters():
 
 
 class _Resp:
-    def __init__(self, data):
-        self.data, self.pos = data, 0
+    """A stub response: only read1 exists, as on http.client.HTTPResponse's slow path (read(n) would block for n bytes)."""
 
-    def read(self, n=-1):
+    def __init__(self, data, drip=None):
+        self.data, self.pos, self.drip = data, 0, drip
+
+    def read1(self, n=-1):
         n = len(self.data) - self.pos if n is None or n < 0 else n
+        if self.drip:
+            n = min(n, self.drip)
         c = self.data[self.pos:self.pos + n]
         self.pos += len(c)
         return c
@@ -148,7 +152,17 @@ def test_http_get_caps_the_body_and_the_total_time(monkeypatch):
     monkeypatch.setattr(places_mod, "urlopen", lambda req, timeout=0: _Resp(b"y" * (places_mod.MAX_BODY + 1)))
     with pytest.raises(OSError):
         http_get("https://h/x")
-    ticks = iter([0.0, 0.0, 100.0, 200.0])      # a slow trickle: the deadline passes between reads
-    monkeypatch.setattr(places_mod, "urlopen", lambda req, timeout=0: _Resp(b"z" * 200000))
+    # a slow drip (1 byte per read, 1 s per read on the fake clock): the total deadline stops it long before the end
+    now = [0.0]
+    reads = [0]
+
+    class Drip(_Resp):
+        def read1(self, n=-1):
+            reads[0] += 1
+            now[0] += 1.0
+            return super().read1(n)
+
+    monkeypatch.setattr(places_mod, "urlopen", lambda req, timeout=0: Drip(b"z" * 200000, drip=1))
     with pytest.raises(TimeoutError):
-        http_get("https://h/x", deadline_s=10, clock=lambda: next(ticks))
+        http_get("https://h/x", deadline_s=10, clock=lambda: now[0])
+    assert reads[0] <= 12

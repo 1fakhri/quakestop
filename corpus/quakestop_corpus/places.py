@@ -144,8 +144,10 @@ def clean_place(p):
     """A printable single-line place of at most MAX_PLACE characters, or None."""
     if not isinstance(p, str):
         return None
+    if any(ord(c) in _REFUSED for c in p):   # on the raw string: split() would turn U+0085 into a space
+        return None
     p = " ".join(p.split())
-    if not p or len(p) > MAX_PLACE or any(ord(c) < 32 or ord(c) in _REFUSED for c in p):
+    if not p or len(p) > MAX_PLACE or any(ord(c) < 32 for c in p):
         return None
     return p
 
@@ -162,7 +164,7 @@ def http_get(url, timeout=30, max_bytes=MAX_BODY, deadline_s=TOTAL_DEADLINE_S, c
         while True:
             if clock() > end:
                 raise TimeoutError(f"response from {url} took over {deadline_s:g} s")
-            c = r.read(min(65536, max_bytes + 1 - total))
+            c = r.read1(min(65536, max_bytes + 1 - total))   # one underlying read: the deadline is checked per chunk, not per 64 KiB
             if not c:
                 break
             total += len(c)
