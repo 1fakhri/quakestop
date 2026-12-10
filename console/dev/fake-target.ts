@@ -51,6 +51,8 @@ let settings: Record<string, unknown> = { ...DETECTOR_DEFAULTS, ...H.settings };
 let settingsRev = 0;
 /** QS_FAKE_REJECT_SETTINGS=1: the "detector" refuses every revision (to see the rejected state). */
 const REJECT_SETTINGS = process.env.QS_FAKE_REJECT_SETTINGS === "1";
+/** QS_FAKE_SETTINGS_SILENT=1: statusd accepts a revision but the "detector" never confirms it (the pending state). */
+const SETTINGS_SILENT = process.env.QS_FAKE_SETTINGS_SILENT === "1";
 function crossKeyOk(s: Record<string, any>): boolean {
   return s.lta_s >= 5 * s.sta_s && s.detrig_ratio < s.trigger_ratio && s.mmi_stop >= s.mmi_slow && s.vote_k <= H.stations.length;
 }
@@ -435,6 +437,7 @@ const server = net.createServer((sock) => {
             continue;
           }
           send(sock, "reply", { ok: true, ...req });
+          if (SETTINGS_SILENT) continue;
           if (REJECT_SETTINGS) {
             broadcast("settings", { settings, settings_rev: settingsRev, rejected_rev: settingsRev + 1, detail: "dev fixture: rejected on request (QS_FAKE_REJECT_SETTINGS)" });
             continue;

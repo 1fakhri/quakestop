@@ -11,6 +11,7 @@ import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { reviewShot } from "./review-hook.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const out = resolve(process.argv[2] ?? join(here, "..", "..", "..", "pitch", "screenshots", "dev-t12"));
@@ -43,6 +44,7 @@ const fake = (env: Record<string, string> = {}) => start("fake", "dev/fake-targe
 const MOCK_DIR = "_mock-not-for-pitch";
 mkdirSync(join(out, MOCK_DIR), { recursive: true });
 async function shot(p: Page, name: string, full = false) {
+  if (await reviewShot(p, name)) return; // scripts/stage-review.ts
   const rel = name.startsWith("mock-") ? join(MOCK_DIR, `${name}.png`) : `${name}.png`;
   await p.screenshot({ path: join(out, rel), fullPage: full });
   console.error(`  ${rel}`);

@@ -11,6 +11,7 @@ import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { reviewShot } from "./review-hook.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const out = resolve(process.argv[2] ?? join(here, "..", "..", "..", "pitch", "screenshots", "dev-t11"));
@@ -44,6 +45,7 @@ async function stop(name: string) {
 const MOCK_DIR = "_mock-not-for-pitch";
 mkdirSync(join(out, MOCK_DIR), { recursive: true });
 async function shot(p: Page, name: string, full = false) {
+  if (await reviewShot(p, name)) return; // scripts/stage-review.ts
   const rel = name.startsWith("mock-") ? join(MOCK_DIR, `${name}.png`) : `${name}.png`;
   await p.screenshot({ path: join(out, rel), fullPage: full });
   console.error(`  ${rel}`);
@@ -192,8 +194,8 @@ try {
     const real = await (await fetch(`${BRIDGE}/api/events/${encodeURIComponent(eventId)}`)).json();
     const quiet = { ...real, id: "ev-mock-quiet", decision: undefined, commands: [], forecast: [], final_level: 0, escalated_by_ai: false, budget: { wave_s: real.budget?.wave_s, link_ms: real.budget?.link_ms }, picks: real.picks?.slice(0, 1) };
     const escalated = { ...real, id: "ev-mock-escalated", decision: { ...real.decision, level: 1 }, final_level: 2, escalated_by_ai: true, forecast: [{ est_mmi: 6.9, model: "gbm-c v1", changed: true }] };
-    for (const [name, ev] of [["mock-event-nodecision", quiet], ["mock-event-escalated", escalated]] as const) {
-      const c = await ctx("1440");
+    for (const [name, ev] of [["mock-event-nodecision", quiet], ["mock-event-escalated", escalated]] as const) for (const w of W) {
+      const c = await ctx(w);
       await c.route(new RegExp(`:4311/api/events/${ev.id}$`), (r) => r.fulfill({ json: ev }));
       await c.route(new RegExp(`:4311/api/events/${ev.id}/waves$`), async (r) => r.fulfill({ response: await r.fetch({ url: `${BRIDGE}/api/events/${encodeURIComponent(eventId)}/waves` }) }));
       const p = await c.newPage();
@@ -201,7 +203,7 @@ try {
       await connected(p);
       await p.getByRole("button", { name: /Replay this event/ }).waitFor({ timeout: 15000 });
       await sleep(1200);
-      await shot(p, `${name}-1440`, true);
+      await shot(p, `${name}-${w}`, true);
       await c.close();
     }
   }

@@ -12,7 +12,8 @@
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
     "shots": "tsx e2e/screenshots.ts",
-    "shots:states": "tsx e2e/states.ts"
+    "shots:states": "tsx e2e/states.ts",
+    "stage-review": "tsx scripts/stage-review.ts"
   },
   "dependencies": {
     "@phosphor-icons/react": "^2.1.10",
@@ -27,6 +28,7 @@
     "ws": "^8.23.1"
   },
   "devDependencies": {
+    "@axe-core/playwright": "^4.14.1",
     "@playwright/test": "^1.65.2",
     "@tailwindcss/postcss": "^4.3.5",
     "@testing-library/jest-dom": "^8.0.0",

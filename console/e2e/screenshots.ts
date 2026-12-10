@@ -7,6 +7,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { reviewShot } from "./review-hook.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const out = resolve(process.argv[2] ?? join(here, "..", "..", "..", "pitch", "screenshots", "dev-t10"));
@@ -53,6 +54,7 @@ function stopFake() {
 
 /** 1440: the viewport (what a laptop shows). 390: the first screen, plus the whole page as -full. */
 async function shot(p: Page, name: string, full = false) {
+  if (await reviewShot(p, name)) return; // scripts/stage-review.ts
   await p.screenshot({ path: join(out, `${name}.png`) });
   console.error(`  ${name}.png`);
   if (full) {

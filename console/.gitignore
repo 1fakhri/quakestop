@@ -1,2 +1,4 @@
 # the smoke scripts' runtime directory (scripts/smoke.sh)
 .run/
+# scripts/stage-review.ts build output
+.next-review/

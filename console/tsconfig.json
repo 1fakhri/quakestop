@@ -43,6 +43,7 @@
     "test/**/*.ts",
     "dev/**/*.ts",
     "e2e/**/*.ts",
+    "scripts/**/*.ts",
     "*.ts",
     ".next/types/**/*.ts",
     ".next/dev/types/**/*.ts"

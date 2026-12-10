@@ -10,6 +10,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { reviewShot } from "./review-hook.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const out = resolve(process.argv[2] ?? join(here, "..", "..", "..", "pitch", "screenshots", "dev-t10"));
@@ -34,6 +35,7 @@ function stopAll() {
 }
 
 async function shot(p: Page, name: string) {
+  if (await reviewShot(p, name)) return; // scripts/stage-review.ts
   await p.screenshot({ path: join(out, `${name}.png`) });
   console.error(`  ${name}.png`);
 }
