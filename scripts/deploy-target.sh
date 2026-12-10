@@ -32,7 +32,12 @@
 #   QS_SCP_OPTS       extra scp flags (e.g. -O if the target has no sftp-server)
 #   QS_WSL_DIST       WSL distro      (default qnx-ubuntu)
 #   QS_SERVICE_UID    statusd service uid (default 1002; owner of run/)
-#   QS_SERVICE_GID    statusd service gid (default 1002; group of run/, added to /etc/group as quakestop)
+#   QS_SERVICE_GID    statusd service gid (default 1002; group of run/, added to /etc/group as quakestop).
+#                     The detector runs as uid 1003 in this group (procs.conf -G 1002) to read
+#                     run/settings.conf (0640): change both together.
+# uids (target/include/qs_proto.h; numeric, no /etc/passwd entries needed): replayer 1001, statusd and
+# forecaster 1002, detector 1003, station_rm 1004, asset_ctl 1005, qs_hog 1006. Each process but the
+# supervisor drops root itself after setup; only the quakestop group needs a name.
 set -euo pipefail
 DRY=0
 ARGS=()                                   # --dry-run may come anywhere; the rest keep their order
@@ -124,6 +129,11 @@ done
 sleep 1
 for n in statusd detector station_rm asset_ctl replayer qs_hog forecaster; do
   running "$n" && slay -f -Q -s KILL "$n" >/dev/null 2>&1
+done
+# asset_ctl now drops to uid 1005 before it opens its restart snapshot: one an older root-run
+# controller left (root-owned, 0600) could not be opened. Everything is stopped: remove those.
+for f in /dev/shmem/qs_asset_*; do
+  if [ -f "$f" ] && [ -O "$f" ]; then rm -f "$f" && echo "  removed root-owned snapshot $f"; fi
 done
 exit 0
 REMOTE

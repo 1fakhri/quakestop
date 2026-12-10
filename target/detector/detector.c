@@ -1,7 +1,16 @@
 /* detector: QuakeStop deterministic detector (QNX 8.0). Every decision is made by the portable
  * core (detector_core.h, host-tested on the real corpus); this file is only QNX glue.
  *
- *   detector [-c /data/quakestop/run/settings.conf] [-a asset,...] [-p 60] [-u service_uid] [-v] [NET.STA ...]
+ *   detector [-c /data/quakestop/run/settings.conf] [-a asset,...] [-p 60] [-u 1002] [-U 1003] [-G 1002] [-v]
+ *            [NET.STA ...]
+ *
+ * Privileges: everything that needs root happens first (settings read, link threads, the fixed-
+ * priority channel and qs/detector, the heartbeat channel and timer, the log / control / heartbeat
+ * threads, the first station opens); then it drops root for good (qs_drop_root, common/qs_priv.h:
+ * non-root keeps PROCMGR_AID_CONNECTION only; setgroups(0), setgid(-G, default QS_GID_SERVICE 1002,
+ * the group that may read run/settings.conf), setuid(-U, default QS_UID_DETECTOR 1003); root
+ * abilities denied and locked after setuid). After the drop it reopens lost stations (the devices
+ * are 0644) and re-reads settings.conf (0640, group 1002) on QS_PC_SETTINGS.
  *
  * Stations (= detector station index order): the command line, else `stations=` in the conf, else
  * every NET.STA under /dev/qs/station/ sorted by name (the order replayer/station_rm use when
@@ -68,6 +77,8 @@
 #include "qs_proto.h"
 #include "qs_time.h"
 #include "qs_link.h"
+#include "qs_priv.h"
+#include "qs_senders.h"
 #include "detector_core.h"
 
 #define CONF_DEFAULT  QS_SETTINGS_CONF_DEFAULT
@@ -110,7 +121,9 @@ static int g_verbose;
 static volatile sig_atomic_t g_stop;
 static _Atomic uint32_t g_hb_sent, g_hb_late, g_hb_withheld, g_pulse_fail, g_pulse_dropped;
 static _Atomic uint64_t g_progress;     /* station loop's last pass (qs_now_ns) */
-static long g_svc_uid = -1;             /* -u: the uid besides root allowed to ESCALATE / SETTINGS */
+static qs_uids_t g_uids;                /* -u: the service uid allowed (with root) to ESCALATE / SETTINGS */
+static long g_run_uid = QS_UID_DETECTOR, g_run_gid = QS_GID_SERVICE;   /* -U / -G: the drop */
+static int g_hb_chid = -1;              /* the heartbeat thread's private channel (made in main) */
 
 static void on_signal(int sig) { (void)sig; g_stop = 1; }
 
@@ -350,7 +363,7 @@ static void reload_settings(uint32_t rev)
 }
 
 /* ------------------------------------------------------------------ control channel */
-/* ESCALATE / SETTINGS only from root or the -u service uid (the sender's effective uid). */
+/* ESCALATE / SETTINGS only from root or the -u service uid (the sender's effective uid; qs_senders.h). */
 static int pulse_sender_ok(const struct _pulse *p, uid_t *euid, int *err)
 {
     struct _client_info info;
@@ -358,7 +371,7 @@ static int pulse_sender_ok(const struct _pulse *p, uid_t *euid, int *err)
     *err = 0;
     if (ConnectClientInfo(p->scoid, &info, 0) == -1) { *err = errno; return 0; }
     *euid = info.cred.euid;
-    return info.cred.euid == 0 || (g_svc_uid >= 0 && info.cred.euid == (uid_t)g_svc_uid);
+    return qs_ok_detector_pulse(p->code, (long)info.cred.euid, &g_uids);
 }
 
 static void pulse_dropped(const struct _pulse *p, uid_t euid, int err)
@@ -376,7 +389,7 @@ static void pulse_dropped(const struct _pulse *p, uid_t euid, int err)
     if (err) snprintf(n.text, sizeof n.text, "pulse %d value %d dropped: ConnectClientInfo: %s", p->code,
                       p->value.sival_int, strerror(err));
     else snprintf(n.text, sizeof n.text, "pulse %d value %d from euid %d dropped (root or uid %ld only)", p->code,
-                  p->value.sival_int, (int)euid, g_svc_uid);
+                  p->value.sival_int, (int)euid, g_uids.service);
     qs_link_post(g_statusd, &n, sizeof n);
     log[0].m.n = n;
     log[0].cmd_us = 0;
@@ -436,18 +449,26 @@ static void *control_thread(void *arg)
 }
 
 /* ------------------------------------------------------------------ heartbeat */
-static void *heartbeat_thread(void *arg)
+/* The private channel and the 50 ms timer are made in main (heartbeat_setup), before the root drop:
+ * nothing here can race it. */
+static int heartbeat_setup(void)
 {
-    (void)arg;
-    int chid = ChannelCreate(_NTO_CHF_PRIVATE);
-    int coid = chid == -1 ? -1 : ConnectAttach(0, 0, chid, _NTO_SIDE_CHANNEL, 0);
-    if (coid == -1) { perror("detector: heartbeat channel"); exit(1); }
+    g_hb_chid = ChannelCreate(_NTO_CHF_PRIVATE);
+    int coid = g_hb_chid == -1 ? -1 : ConnectAttach(0, 0, g_hb_chid, _NTO_SIDE_CHANNEL, 0);
+    if (coid == -1) { perror("detector: heartbeat channel"); return -1; }
     struct sigevent ev;
     SIGEV_PULSE_INIT(&ev, coid, g_prio, QS_PC_HEARTBEAT, 0);
     timer_t t;
-    if (timer_create(CLOCK_MONOTONIC, &ev, &t) == -1) { perror("detector: timer_create"); exit(1); }
+    if (timer_create(CLOCK_MONOTONIC, &ev, &t) == -1) { perror("detector: timer_create"); return -1; }
     struct itimerspec its = { { 0, (long)HB_NS }, { 0, (long)HB_NS } };
-    if (timer_settime(t, 0, &its, NULL) == -1) { perror("detector: timer_settime"); exit(1); }
+    if (timer_settime(t, 0, &its, NULL) == -1) { perror("detector: timer_settime"); return -1; }
+    return 0;
+}
+
+static void *heartbeat_thread(void *arg)
+{
+    (void)arg;
+    int chid = g_hb_chid;
     uint64_t last = 0;
     int withheld = 0;
     for (;;) {
@@ -600,7 +621,8 @@ static int start_thread(void *(*fn)(void *), void *arg, int prio)
 
 static void usage(void)
 {
-    fprintf(stderr, "usage: detector [-c settings.conf] [-a asset,...] [-p prio] [-u service_uid] [-v] [NET.STA ...]\n");
+    fprintf(stderr, "usage: detector [-c settings.conf] [-a asset,...] [-p prio] [-u service_uid] [-U run_uid] [-G run_gid]\n"
+                    "                [-v] [NET.STA ...]\n");
     exit(1);
 }
 
@@ -608,12 +630,15 @@ int main(int argc, char **argv)
 {
     const char *assets_arg = NULL;
     int opt;
-    while ((opt = getopt(argc, argv, "c:a:p:u:v")) != -1) {
+    qs_uids_default(&g_uids);
+    while ((opt = getopt(argc, argv, "c:a:p:u:U:G:v")) != -1) {
         switch (opt) {
         case 'c': g_conf = optarg; break;
         case 'a': assets_arg = optarg; break;
         case 'p': g_prio = atoi(optarg); break;
-        case 'u': g_svc_uid = atol(optarg); if (g_svc_uid < 0) usage(); break;
+        case 'u': g_uids.service = atol(optarg); if (g_uids.service < 0) usage(); break;
+        case 'U': g_run_uid = atol(optarg); if (g_run_uid < 1 || g_run_uid > 65535) usage(); break;
+        case 'G': g_run_gid = atol(optarg); if (g_run_gid < 1 || g_run_gid > 65535) usage(); break;
         case 'v': g_verbose = 1; break;
         default: usage();
         }
@@ -722,23 +747,27 @@ int main(int argc, char **argv)
 
     log_init();
     atomic_store(&g_progress, qs_now_ns());
+    if (heartbeat_setup() != 0) return 1;
     if (start_thread(log_thread, NULL, LOG_PRIO) != 0 || start_thread(control_thread, att, g_prio) != 0 ||
         start_thread(heartbeat_thread, NULL, g_prio) != 0) {
         perror("detector: threads"); return 1;
     }
-    pthread_sigmask(SIG_UNBLOCK, &blk, NULL);
 
     uint64_t now_m = qs_now_ns();
-    for (int i = 0; i < g_nst; i++) open_station(i, now_m);
+    for (int i = 0; i < g_nst; i++) open_station(i, now_m);   /* first opens as root */
+
+    /* ---- drop root for good (every thread, channel, timer and the first opens exist) */
+    if (qs_drop_root("detector", (uid_t)g_run_uid, (gid_t)g_run_gid) != 0) return 1;
+    pthread_sigmask(SIG_UNBLOCK, &blk, NULL);
     char slist[QS_DET_MAX_ST * QS_DET_NAME_MAX] = "", alist[QS_DET_MAX_ST * QS_DET_NAME_MAX] = "";
     for (int i = 0; i < g_nst; i++) { if (i) strcat(slist, ","); strcat(slist, g_st[i].name); }
     for (int i = 0; i < g_nas; i++) { if (i) strcat(alist, ","); strcat(alist, g_as[i].id); }
     log_text("detector: start stations=%s assets=%s mode=%s k=%d window_s=%.1f sta_s=%.2f lta_s=%.1f trig=%.1f"
-           " detrig=%.1f mmi_slow=%.1f mmi_stop=%.1f spike_veto=%d glitch_veto=%d settings=%s prio=%d hb_ms=%llu svc_uid=%ld",
+           " detrig=%.1f mmi_slow=%.1f mmi_stop=%.1f spike_veto=%d glitch_veto=%d settings=%s prio=%d hb_ms=%llu uid=%d gid=%d svc_uid=%ld",
            slist, g_nas ? alist : "-", conf.s.mode == QS_CFG_DENSE ? "dense" : "onsite", conf.s.vote_k,
            (double)conf.s.vote_window_s, (double)conf.s.sta_s, (double)conf.s.lta_s, (double)conf.s.trig_ratio,
            (double)conf.s.detrig_ratio, (double)conf.s.mmi_slow, (double)conf.s.mmi_stop, conf.s.spike_veto, conf.s.glitch_veto,
-           conf_status, g_prio, (unsigned long long)(HB_NS / 1000000ull), g_svc_uid);
+           conf_status, g_prio, (unsigned long long)(HB_NS / 1000000ull), (int)getuid(), (int)getgid(), g_uids.service);
 
     uint64_t next_tick = qs_now_ns() + TICK_NS, next_stat = qs_now_ns() + 10 * QS_NS_PER_S;
     int sel_fail = 0;

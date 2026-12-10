@@ -3,8 +3,16 @@
  *
  * Usage: supervisor [-c /data/quakestop/procs.conf] [-p 40] [-s service_uid] [-v]
  *
- *  - Runs as root (it spawns children under other uids and needs PROCMGR_EVENT_PROCESS_DEATH, a
- *    privileged event) at SCHED_FIFO 40, memory locked. Why 40: above everything that is not on the
+ *  - Runs as root: the documented launcher exception (it spawns children as root so they can set up
+ *    before their own drop, spawns under other uids, signals them, and needs
+ *    PROCMGR_EVENT_PROCESS_DEATH, a privileged event). Every other QuakeStop process drops root after
+ *    setup (common/qs_priv.h). After its own setup the supervisor denies and locks the root
+ *    abilities that neither it nor any child uses (lock_unused_abilities: port I/O, interrupts,
+ *    physical memory, reboot, clock setting, CPU modes and run states, sysconf/resource-db changes,
+ *    power, hypervisor, swap, mounts, chroot, tracing, cross-process debug and memory reads,
+ *    containers), with PROCMGR_AOP_INHERIT_YES so every child starts without them too. QNX 8.0 has
+ *    no key-data ability to deny. It keeps what it uses: spawn (with uid/gid), signals, process
+ *    events, channels and connections, path space, timers and priority. SCHED_FIFO 40, memory locked. Why 40: above everything that is not on the
  *    decision path (statusd 30, forecaster 20, the cpu_hog drill's load 15), so a restart is never
  *    delayed by the load it is meant to survive; below the decision path (detector 60, assets 55,
  *    station_rm / replayer 50), so supervising never preempts a decision.
@@ -350,6 +358,25 @@ static long num_arg(const char *s, long lo, long hi)
     return v;
 }
 
+/* Root abilities the supervisor never uses and no child needs: denied for root and non-root, locked,
+ * inherited across posix_spawn (all children start as root and set up before their own drop).
+ * Plain PROCMGR_AID_EOL ends the list: every ability not named here is left as it is. */
+static int lock_unused_abilities(void)
+{
+    const unsigned op = PROCMGR_ADN_ROOT | PROCMGR_ADN_NONROOT | PROCMGR_AOP_DENY | PROCMGR_AOP_LOCK |
+                        PROCMGR_AOP_INHERIT_YES;
+    int rc = procmgr_ability(0,
+        op | PROCMGR_AID_IO, op | PROCMGR_AID_INTERRUPT, op | PROCMGR_AID_MEM_PHYS, op | PROCMGR_AID_MEM_ADD,
+        op | PROCMGR_AID_REBOOT, op | PROCMGR_AID_CLOCKSET, op | PROCMGR_AID_CPUMODE, op | PROCMGR_AID_RUNSTATE,
+        op | PROCMGR_AID_RUNSTATE_BURST, op | PROCMGR_AID_CONFSET, op | PROCMGR_AID_RSRCDBMGR, op | PROCMGR_AID_POWER,
+        op | PROCMGR_AID_HYP, op | PROCMGR_AID_SWAP, op | PROCMGR_AID_MOUNTIFS, op | PROCMGR_AID_CHROOT,
+        op | PROCMGR_AID_TRACE, op | PROCMGR_AID_XPROCESS_DEBUG, op | PROCMGR_AID_XPROCESS_MEM_READ,
+        op | PROCMGR_AID_CONTAINER_CREATE, op | PROCMGR_AID_CONTAINER_DESTROY, op | PROCMGR_AID_SETCONTAINERID,
+        PROCMGR_AID_EOL);
+    if (rc != EOK) { logf_("supervisor: procmgr_ability(lock unused root abilities): %s", strerror(rc)); return -1; }
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     const char *confp = CONF_DEFAULT;
@@ -427,10 +454,14 @@ int main(int argc, char **argv)
         g_as_link[g_n_as++] = qs_link_start(name, LINK_PRIO, LINK_TMO_MS);
     }
 
+    /* ---- the launcher exception: stays root, minus what it never uses (children inherit the denial) */
+    if (lock_unused_abilities() != 0) return 1;
+
     struct sched_param got;
     int pol = 0;
     pthread_getschedparam(pthread_self(), &pol, &got);
-    logf_("supervisor: start pid=%d conf=%s processes=%d prio=%d sched=%s svc_uid=%ld death_events=%s chan=fixed_priority",
+    logf_("supervisor: start pid=%d conf=%s processes=%d prio=%d sched=%s svc_uid=%ld death_events=%s chan=fixed_priority"
+          " abilities=locked_unused",
           (int)getpid(), confp, g_conf.n, got.sched_priority, pol == SCHED_FIFO ? "FIFO" : "other", g_svc_uid,
           death_id == -1 ? "no" : "yes");
 

@@ -8,6 +8,8 @@
 # tools/qsctl.c are the QNX glue. test_state also writes the bridge-acceptance stream
 # (build/host/statusd-core.jsonl) and compares it with console/fixtures/statusd-core.jsonl;
 # `HOST=1 make statusd-golden` regenerates that fixture.
+# common/qs_senders.c (who may send what) is portable (test_senders); common/qs_priv.c (the root drop)
+# and common/qs_link.c are QNX-only.
 # supervisor: supervisor/sup_core.c is portable (test_sup, also parses conf/procs.conf);
 # supervisor/supervisor.c and tools/qs_hog.c are QNX programs.
 # forecaster: forecaster/{forecaster_core,gbm,gbm_model}.c are portable (test_forecaster: GBM parity
@@ -43,10 +45,11 @@ ASSET_OBJ   := $(OUT)/port/asset_core.o $(OUT)/port/physics.o
 STATUSD_OBJ := $(OUT)/port/json.o $(OUT)/port/cmd.o $(OUT)/port/state.o
 SUP_OBJ     := $(OUT)/port/sup_core.o
 FC_OBJ      := $(OUT)/port/forecaster_core.o $(OUT)/port/gbm.o $(OUT)/port/gbm_model.o
-LINK_OBJ    := $(OUT)/qnx-only/qs_link.o $(OUT)/qnx-only/qs_priv.o $(MSGQ_OBJ)
+SEND_OBJ    := $(OUT)/port/qs_senders.o
+LINK_OBJ    := $(OUT)/qnx-only/qs_link.o $(OUT)/qnx-only/qs_priv.o $(MSGQ_OBJ) $(SEND_OBJ)
 TESTS       := $(OUT)/test_dsp $(OUT)/test_station $(OUT)/test_replay $(OUT)/test_msgq $(OUT)/test_detector \
                $(OUT)/test_physics $(OUT)/test_asset $(OUT)/test_cmd $(OUT)/test_state $(OUT)/test_sup \
-               $(OUT)/test_forecaster
+               $(OUT)/test_forecaster $(OUT)/test_senders
 QNX_BINS    := $(OUT)/station_rm $(OUT)/replayer $(OUT)/qs_probe $(OUT)/detector $(OUT)/asset_ctl \
                $(OUT)/statusd $(OUT)/qsctl $(OUT)/supervisor $(OUT)/qs_hog $(OUT)/forecaster
 # A real corpus record for test_replay (gitignored corpus; the test skips it when absent).
@@ -112,6 +115,10 @@ $(OUT)/port/%.o: $(HERE)forecaster/%.c $(HDRS)
 	@mkdir -p $(dir $@)
 	$(CC) $(FLAGS) -c $< -o $@
 
+$(OUT)/port/qs_senders.o: $(HERE)common/qs_senders.c $(HDRS)
+	@mkdir -p $(dir $@)
+	$(CC) $(FLAGS) -c $< -o $@
+
 $(OUT)/port/qs_msgq.o: $(HERE)common/qs_msgq.c $(HDRS)
 	@mkdir -p $(dir $@)
 	$(CC) $(FLAGS) -c $< -o $@
@@ -138,6 +145,9 @@ $(OUT)/test_replay: $(HERE)replayer/tests/test_replay.c $(REPLAY_OBJ) $(OUT)/lib
 
 $(OUT)/test_msgq: $(HERE)common/tests/test_msgq.c $(MSGQ_OBJ) $(HDRS)
 	$(CC) $(FLAGS) $< $(MSGQ_OBJ) -o $@
+
+$(OUT)/test_senders: $(HERE)common/tests/test_senders.c $(SEND_OBJ) $(HDRS)
+	$(CC) $(FLAGS) $< $(SEND_OBJ) -o $@
 
 $(OUT)/test_detector: $(HERE)detector/tests/test_detector.c $(DETECT_OBJ) $(OUT)/port/qsr.o $(OUT)/libqsdsp.a $(HDRS)
 	$(CC) $(FLAGS) $< $(DETECT_OBJ) $(OUT)/port/qsr.o $(OUT)/libqsdsp.a $(LIBM) -o $@
@@ -207,6 +217,7 @@ test: $(TESTS)
 	$(OUT)/test_state $(SD_STREAM) $(wildcard $(SD_GOLDEN))
 	$(OUT)/test_sup $(HERE)conf/procs.conf
 	$(OUT)/test_forecaster $(GBM_FIXTURE) $(wildcard $(CORPUS_OUT))
+	$(OUT)/test_senders
 
 statusd-golden: $(OUT)/test_state
 	$(OUT)/test_state $(SD_STREAM)

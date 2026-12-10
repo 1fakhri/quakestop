@@ -304,7 +304,23 @@ static void shipped_procs_conf(const char *path)
     CHECK(c.p[hog].prio == 15 && strstr(c.p[hog].args, "-t 4 -p 15 -s 20") != NULL);
     /* the forecaster (Task 8b) is installed: not optional; drops to the service uid the detector accepts */
     CHECK(c.p[fc].optional == 0 && strstr(c.p[fc].args, "-p 20") && strstr(c.p[fc].args, "-u 1002") &&
-          strstr(c.p[fc].args, "-d 0") && strstr(c.p[det].args, "-u 1002"));
+          strstr(c.p[det].args, "-u 1002"));
+    /* privileges (Task 13 fix round 1): every process but the supervisor drops root to its own uid
+     * (qs_proto.h QS_UID_*); the forecaster accepts pulses from the detector's uid, the assets take
+     * DECISION / HEARTBEAT from it and RESET from the service uid */
+    char want[64];
+    snprintf(want, sizeof want, "-d %d ", QS_UID_DETECTOR);
+    CHECK(strstr(c.p[fc].args, want) != NULL);
+    snprintf(want, sizeof want, "-U %d -G %d ", QS_UID_DETECTOR, QS_GID_SERVICE);
+    CHECK(strstr(c.p[det].args, want) != NULL);
+    snprintf(want, sizeof want, "-U %d ", QS_UID_STATION);
+    CHECK(strstr(c.p[rm].args, want) != NULL);
+    CHECK(c.p[hog].uid == QS_UID_HOG && c.p[hog].gid == QS_UID_HOG);
+    for (int i = 0; i < c.n; i++) {
+        if (c.p[i].role != QS_ROLE_ASSET) continue;
+        snprintf(want, sizeof want, "-u %d -d %d -U %d", QS_UID_SERVICE, QS_UID_DETECTOR, QS_UID_ASSET);
+        CHECK(strstr(c.p[i].args, want) != NULL);
+    }
     /* the same station list (and so the same index order) as the detector: both end with {stations} */
     size_t lf = strlen(c.p[fc].args), ld = strlen(c.p[det].args);
     CHECK(lf >= 10 && ld >= 10 && !strcmp(c.p[fc].args + lf - 10, "{stations}") && !strcmp(c.p[det].args + ld - 10, "{stations}"));
@@ -675,7 +691,7 @@ static const char *conf_fc_follows(void)
 {
     static char buf[4096];
     const char *old = "proc name=forecaster role=forecaster path=/q/bin/forecaster prio=20 optional=1\n";
-    const char *neu = "proc name=forecaster role=forecaster path=/q/bin/forecaster prio=20 args=-c /q/run/settings.conf -p 20 -u 1002 -d 0 {stations}\n";
+    const char *neu = "proc name=forecaster role=forecaster path=/q/bin/forecaster prio=20 args=-c /q/run/settings.conf -p 20 -u 1002 -d 1003 {stations}\n";
     const char *at = strstr(CONF_FULL, old);
     if (!at) return CONF_FULL;
     snprintf(buf, sizeof buf, "%.*s%s%s", (int)(at - CONF_FULL), CONF_FULL, neu, at + strlen(old));
@@ -773,7 +789,7 @@ static void forecaster_follows_stations(void)
     CHECK(F.n_spawn >= 5 && strcmp(F.sp[4].name, "forecaster") != 0);
     step(MS(100));
     int d = last_spawn("detector"), f = last_spawn("forecaster");
-    CHECK(d >= 0 && f > d && !strcmp(F.sp[f].argv, "/q/bin/forecaster -c /q/run/settings.conf -p 20 -u 1002 -d 0 CI.LRL CI.SRT CI.WBM"));
+    CHECK(d >= 0 && f > d && !strcmp(F.sp[f].argv, "/q/bin/forecaster -c /q/run/settings.conf -p 20 -u 1002 -d 1003 CI.LRL CI.SRT CI.WBM"));
     CHECK(spawns_of("forecaster") == 1);
     step(S(3));
     int fc0 = pid_of("forecaster"), ps0 = F.n_ps;
@@ -784,7 +800,7 @@ static void forecaster_follows_stations(void)
     CHECK(killed_with(fc0, SIGTERM));
     step(MS(200));
     d = last_spawn("detector"); f = last_spawn("forecaster");
-    CHECK(d >= 0 && f > d && !strcmp(F.sp[f].argv, "/q/bin/forecaster -c /q/run/settings.conf -p 20 -u 1002 -d 0 BK.BRK BK.CMC NC.CYB"));
+    CHECK(d >= 0 && f > d && !strcmp(F.sp[f].argv, "/q/bin/forecaster -c /q/run/settings.conf -p 20 -u 1002 -d 1003 BK.BRK BK.CMC NC.CYB"));
     CHECK(!strcmp(F.sp[d].argv + strlen(F.sp[d].argv) - strlen("BK.BRK BK.CMC NC.CYB"), "BK.BRK BK.CMC NC.CYB"));
     const qs_process_status_t *p = last_ps("forecaster");
     CHECK(p && p->state == QS_PROC_RUNNING && p->restarts == 0);  /* an intended restart is not a restart */
@@ -810,7 +826,7 @@ static void forecaster_follows_stations(void)
     snprintf(nob, sizeof nob, "%.*sboot_event=none\n%s", (int)(be - conf), conf, nl + 1);
     start_full(nob);
     f = last_spawn("forecaster");
-    CHECK(f >= 0 && !strcmp(F.sp[f].argv, "/q/bin/forecaster -c /q/run/settings.conf -p 20 -u 1002 -d 0"));
+    CHECK(f >= 0 && !strcmp(F.sp[f].argv, "/q/bin/forecaster -c /q/run/settings.conf -p 20 -u 1002 -d 1003"));
     CHECK(spawns_of("detector") == 0);
 }
 

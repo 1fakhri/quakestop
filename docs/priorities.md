@@ -17,6 +17,28 @@ The ordering, top to bottom: **decision path 50–60 > supervisor 40 > statusd 3
 | 15 | qs_hog (cpu_hog drill: `-t 4 -p 15 -s 20`) | This is the load the drill proves the system survives. It runs above nothing that matters, and its priority is capped at 39 in code. |
 | 10 | detector / asset_ctl log threads | These only write stdout/slog2. Their rings drop the newest line when full (counted), never blocking. They may starve under the hog: logs are not evidence. |
 
+## Users and privileges
+Every QuakeStop process except the supervisor starts as root, sets up, then drops root for good with `qs_drop_root` (`target/common/qs_priv.c`). The non-root domain keeps `PROCMGR_AID_CONNECTION` only (so it can still `name_open` channels owned by other uids); every other non-root ability is denied and locked. Then come `setgroups(0)`, `setgid`, `setuid`, and every root ability denied and locked. It checks that the uid and gid took and that `setuid(0)` now fails, and exits 1 if any step fails. The uids are numeric (`QS_UID_*` in `target/include/qs_proto.h`); only the group `quakestop` (1002) is named in `/etc/group`, by `scripts/deploy-target.sh`.
+
+| uid (gid) | process | drops after | sender checks (`target/common/qs_senders.h`, host-tested by `test_senders`) |
+|---|---|---|---|
+| 0 | supervisor | never: the launcher exception (it spawns children as root so they can set up, spawns under other uids, signals them, and needs `PROCMGR_EVENT_PROCESS_DEATH`) | qs/supervisor: root or the service uid |
+| 1001 (1001) | replayer | link threads | none (it only sends) |
+| 1002 (1002) | statusd | socket, channel, threads, start-up files | per connection: root or a QuakeStop uid; per message type: its producer only (decision/trigger/detnote 1003, asset 1005, health 1004, forecast 1002, replay 1001; process/drill lines root) |
+| 1002 (1002) | forecaster | channel, threads, first station opens | TRIGGER / DECISION pulses: root or 1003 |
+| 1003 (1002) | detector | channel, heartbeat timer, log / control / heartbeat threads, first station opens | ESCALATE / SETTINGS pulses: root or 1002 |
+| 1004 (1004) | station_rm | every `resmgr_attach`, health timer, link, `thread_pool_create` | opening a device for write: the writer uid 1001 only |
+| 1005 (1005) | asset_ctl | channel, tick timer, link, log thread (the restart snapshot is opened after the drop) | DECISION / HEARTBEAT pulses: root or 1003; RESET: root or 1002 |
+| 1006 (1006) | qs_hog | spawned as 1006 by the supervisor (`POSIX_SPAWN_SETCRED`): no setup needs root | none |
+
+The detector's gid is the service group so it can read `run/settings.conf` (0640, 1002:1002) after its drop. The devices are 0644, so every reader opens them as non-root.
+
+The supervisor stays root but denies and locks, for root and non-root, the abilities that neither it nor any child uses: port I/O, interrupts, physical memory (`MEM_PHYS`, `MEM_ADD`), reboot, clock setting, CPU modes, run states, sysconf, the resource database, power, hypervisor, swap, mounts, chroot, tracing, cross-process debug and memory reads, and containers. Each is set with `PROCMGR_AOP_INHERIT_YES`, so every child also starts without them. QNX 8.0 has no key-data ability to deny.
+
+No process keeps `PROCMGR_AID_PRIORITY`. procnto's `-P` (default 64) sets the unprivileged priority ceiling; the QSTI's `procnto-smp-instr` line passes no `-P`, so 1..63 needs no ability. Every priority above is at most 60.
+
+Memory: every process calls `mlockall`, but on QNX 8.0 that call is a no-op. All memory is locked for the life of the process either way.
+
 ## System processes
 The QSTI's own `io-sock` (or `io-pkt`) and `sshd` run at the image's default priorities. If they ran at or below 15, the hog would cut the console's TCP stream and ssh for its 20 s. Smoke §5 logs them from `pidin` and warns if they are ≤ 15. It is a warning, not a failure: QuakeStop does not change system processes.
 

@@ -5,10 +5,10 @@
  * Device semantics (each station):
  *   write()  one or more whole qs_pkt_t (nbytes a multiple of sizeof(qs_pkt_t), at most
  *            QS_WRITE_MAX packets). Only one write-open descriptor at a time (EBUSY), and only
- *            a client whose effective uid is the configured writer uid (-u, default 0) may open
+ *            a client whose effective uid is the configured writer uid (-u, default 1001) may open
  *            for writing (EACCES otherwise; checked explicitly because iofunc's mode check lets
- *            root through). On the QSTI everything runs as root, so production runs pass
- *            -u <replayer uid> and start the replayer with --uid <same>. The writer's flags are
+ *            root through). Production runs pass -u <replayer uid> (procs.conf: 1001) and start
+ *            the replayer with --uid <same>. The writer's flags are
  *            ignored; station_rm recomputes them with qs_health_update(qs_wall_ns()).
  *   read()   blocking; returns exactly one qs_pkt_t (nbytes >= sizeof(qs_pkt_t), else EINVAL).
  *            Every reader sees every packet written after its open (per-descriptor cursor into
@@ -24,7 +24,14 @@
  * resource-manager thread ever blocks on statusd: a hung or dead statusd costs queue slots only.
  * Handlers never print (stdout can block); -v logs flag changes from the tick only.
  *
- * Usage: station_rm [-u writer_uid] [-p prio] [-v] NET.STA [NET.STA ...]
+ * Privileges: started as root, it attaches every path, the health timer, the statusd link and creates
+ * the thread pool, then drops root for good before the pool starts (qs_drop_root, common/qs_priv.h:
+ * non-root keeps PROCMGR_AID_CONNECTION only; setgroups(0), setgid(-G, default the uid), setuid(-U,
+ * default QS_UID_STATION 1004); root abilities denied and locked after setuid). Pool threads created
+ * later run at FIFO 50, inside the unprivileged range 1..63 of procnto's default -P 64 (the QSTI
+ * passes no -P), so no PROCMGR_AID_PRIORITY is kept. The devices stay owned by the writer uid.
+ *
+ * Usage: station_rm [-u 1001] [-U 1004] [-G uid] [-p prio] [-v] NET.STA [NET.STA ...]
  * The station index reported to statusd is the argument order (0-based). */
 #include <errno.h>
 #include <pthread.h>
@@ -51,6 +58,7 @@ struct station_ocb;
 #include "qs_devctl.h"
 #include "station_core.h"
 #include "qs_link.h"
+#include "qs_priv.h"
 
 #define QS_MAX_STATIONS 32
 #define QS_WRITE_MAX    8
@@ -83,7 +91,7 @@ typedef struct station {
 
 static station_t *g_st[QS_MAX_STATIONS];
 static int g_nst;
-static uid_t g_writer_uid = 0;
+static uid_t g_writer_uid = QS_UID_WRITER;
 static int g_verbose;
 static iofunc_mount_t g_mount;
 static iofunc_funcs_t g_ocb_funcs;
@@ -371,22 +379,26 @@ static int valid_id(const char *s)
 
 static void usage(void)
 {
-    fprintf(stderr, "usage: station_rm [-u writer_uid] [-p prio] [-v] NET.STA [NET.STA ...]\n");
+    fprintf(stderr, "usage: station_rm [-u writer_uid] [-U run_uid] [-G run_gid] [-p prio] [-v] NET.STA [NET.STA ...]\n");
     exit(2);
 }
 
 int main(int argc, char **argv)
 {
     int prio = QS_RM_PRIO, opt;
-    while ((opt = getopt(argc, argv, "u:p:v")) != -1) {
+    long run_uid = QS_UID_STATION, run_gid = -1;
+    while ((opt = getopt(argc, argv, "u:U:G:p:v")) != -1) {
         switch (opt) {
         case 'u': g_writer_uid = (uid_t)strtoul(optarg, NULL, 10); break;
+        case 'U': run_uid = atol(optarg); if (run_uid < 1 || run_uid > 65535) usage(); break;
+        case 'G': run_gid = atol(optarg); if (run_gid < 1 || run_gid > 65535) usage(); break;
         case 'p': prio = atoi(optarg); break;
         case 'v': g_verbose = 1; break;
         default: usage();
         }
     }
     if (optind >= argc || argc - optind > QS_MAX_STATIONS) usage();
+    if (run_gid < 0) run_gid = run_uid;
     setvbuf(stdout, NULL, _IOLBF, 0);
 
     /* Main thread and every pool thread run SCHED_FIFO at prio (station_rm = 50). */
@@ -478,7 +490,9 @@ int main(int argc, char **argv)
     pool.tid_name = "station_rm";
     thread_pool_t *tp = thread_pool_create(&pool, POOL_FLAG_EXIT_SELF);
     if (!tp) { perror("station_rm: thread_pool_create"); return 1; }
-    printf("station_rm: %d station(s), writer uid %d, SCHED_FIFO %d\n", g_nst, (int)g_writer_uid, prio);
+    if (qs_drop_root("station_rm", (uid_t)run_uid, (gid_t)run_gid) != 0) return 1;
+    printf("station_rm: %d station(s), writer uid %d, SCHED_FIFO %d, uid %d gid %d\n", g_nst, (int)g_writer_uid, prio,
+           (int)getuid(), (int)getgid());
     thread_pool_start(tp);   /* does not return (POOL_FLAG_EXIT_SELF) */
     return 0;
 }

@@ -3,7 +3,7 @@
  * GBM evaluated natively from a static tree table (gbm.h: why not ONNX Runtime, and the bound). This
  * file is QNX glue only.
  *
- *   forecaster [-c /data/quakestop/run/settings.conf] [-p 20] [-u 1002] [-g 1002] [-d 0] [-v] [NET.STA ...]
+ *   forecaster [-c /data/quakestop/run/settings.conf] [-p 20] [-u 1002] [-g 1002] [-d 1003] [-v] [NET.STA ...]
  *
  * It may only move an event the detector decided at level 1 to level 2 (QS_PC_ESCALATE, fenced again
  * by the detector: it can never create, delay or cancel a decision). Killing it changes nothing on
@@ -28,17 +28,19 @@
  *    ("qs/forecaster"), MsgReceive. The channel is fixed-priority on purpose: the detector sends its
  *    pulses from its FIFO 60 station thread, and a normal channel would run this thread at 60; here
  *    every forecaster instruction runs at -p. Pulses QS_PC_TRIGGER / QS_PC_DECISION are accepted only
- *    from the detector's effective uid (-d, default 0: the detector runs as root), checked with
- *    ConnectClientInfo; _IO_CONNECT from any other uid gets EPERM.
+ *    from root or the detector's effective uid (-d, default QS_UID_DETECTOR 1003), checked with
+ *    ConnectClientInfo at every pulse (common/qs_senders.h); _IO_CONNECT from any other uid gets
+ *    EPERM. (Root: the detector opens this link before its own drop.)
  *  - outputs: QS_PC_ESCALATE is a MsgSendPulse on the qs_link connection to qs/detector (never
  *    blocks); QS_ST_FORECAST goes to qs/statusd through a qs_link (bounded MsgSend, drop-oldest).
  *    Both link threads run at -p too (nothing the forecaster does runs above 20).
  * Privileges: name_attach, mlockall, the real-time threads and the first station opens happen as root;
- * then the non-root domain keeps only PROCMGR_AID_CONNECTION (name_open of the root-owned qs/detector
- * and qs/statusd), supplementary groups are dropped, setgid(-g) and setuid(-u, default 1002, the
- * service uid: the detector accepts QS_PC_ESCALATE only from root or its -u service uid). After the
- * drop it still reopens /dev/qs/station/<id> (0644) and reads run/settings.conf (run/ is the service
- * uid's). -u 0 keeps root (logged as a warning).
+ * then qs_drop_root (common/qs_priv.h): the non-root domain keeps only PROCMGR_AID_CONNECTION (name_open
+ * of qs/detector and qs/statusd, owned by other uids), supplementary groups are dropped, setgid(-g) and
+ * setuid(-u, default 1002, the service uid: the detector accepts QS_PC_ESCALATE only from root or its
+ * -u service uid), then every root ability is denied and locked. After the drop it still reopens
+ * /dev/qs/station/<id> (0644) and reads run/settings.conf (run/ is the service uid's). -u 0 is refused:
+ * it never runs as root.
  * Exit: 0 on SIGINT/SIGTERM, 1 on a setup error. */
 #include <dirent.h>
 #include <errno.h>
@@ -65,6 +67,8 @@
 #include "qs_proto.h"
 #include "qs_time.h"
 #include "qs_link.h"
+#include "qs_priv.h"
+#include "qs_senders.h"
 #include "detector_core.h"
 #include "forecaster_core.h"
 #include "gbm.h"
@@ -86,7 +90,8 @@ static int g_nst, g_fixed_list;          /* list from argv / stations=: never re
 static qs_link_t *g_det, *g_statusd;
 static const char *g_conf = QS_SETTINGS_CONF_DEFAULT;
 static int g_prio = 20, g_verbose;
-static long g_svc_uid = SVC_UID_DEFAULT, g_svc_gid = SVC_UID_DEFAULT, g_det_uid = 0;
+static long g_svc_uid = SVC_UID_DEFAULT, g_svc_gid = SVC_UID_DEFAULT;
+static qs_uids_t g_uids;                 /* g_uids.detector: -d, the only sender of TRIGGER / DECISION */
 static volatile sig_atomic_t g_stop;
 static _Atomic uint32_t g_pulse_fail, g_pulse_dropped;
 static char g_conf_text[CONF_MAX + 1];
@@ -258,11 +263,11 @@ static void read_station(int i)
 }
 
 /* ------------------------------------------------------------------ control channel */
-static int sender_is_detector(int scoid)
+static int sender_is_detector(int scoid, int code)
 {
     struct _client_info info;
     if (ConnectClientInfo(scoid, &info, 0) == -1) return 0;
-    return info.cred.euid == (uid_t)g_det_uid;
+    return qs_ok_forecaster_pulse(code, (long)info.cred.euid, &g_uids);
 }
 
 static void *control_thread(void *arg)
@@ -280,10 +285,10 @@ static void *control_thread(void *arg)
             int code = msg.pulse.code;
             if (code == _PULSE_CODE_DISCONNECT) { ConnectDetach(msg.pulse.scoid); continue; }
             if (code != QS_PC_TRIGGER && code != QS_PC_DECISION) continue;
-            if (!sender_is_detector(msg.pulse.scoid)) {
+            if (!sender_is_detector(msg.pulse.scoid, code)) {
                 if (atomic_fetch_add(&g_pulse_dropped, 1) < 8)
-                    printf("forecaster: pulse %d value %d dropped: sender is not the detector (euid %ld only)\n", code,
-                           msg.pulse.value.sival_int, g_det_uid);
+                    printf("forecaster: pulse %d value %d dropped: sender is not the detector (root or euid %ld only)\n", code,
+                           msg.pulse.value.sival_int, g_uids.detector);
                 continue;
             }
             logent_t log[OUT_MAX];
@@ -297,7 +302,7 @@ static void *control_thread(void *arg)
             continue;
         }
         if (msg.type == _IO_CONNECT) {                          /* name_open() by the detector's qs_link */
-            if (sender_is_detector(info.scoid)) MsgReply(rcvid, EOK, NULL, 0);
+            if (sender_is_detector(info.scoid, QS_PC_TRIGGER)) MsgReply(rcvid, EOK, NULL, 0);
             else MsgError(rcvid, EPERM);
             continue;
         }
@@ -332,13 +337,14 @@ static void usage(void)
 int main(int argc, char **argv)
 {
     int opt;
+    qs_uids_default(&g_uids);
     while ((opt = getopt(argc, argv, "c:p:u:g:d:v")) != -1) {
         switch (opt) {
         case 'c': g_conf = optarg; break;
         case 'p': g_prio = atoi(optarg); break;
-        case 'u': g_svc_uid = atol(optarg); if (g_svc_uid < 0) usage(); break;
-        case 'g': g_svc_gid = atol(optarg); if (g_svc_gid < 0) usage(); break;
-        case 'd': g_det_uid = atol(optarg); if (g_det_uid < 0) usage(); break;
+        case 'u': g_svc_uid = atol(optarg); if (g_svc_uid < 1 || g_svc_uid > 65535) usage(); break;
+        case 'g': g_svc_gid = atol(optarg); if (g_svc_gid < 1 || g_svc_gid > 65535) usage(); break;
+        case 'd': g_uids.detector = atol(optarg); if (g_uids.detector < 0) usage(); break;
         case 'v': g_verbose = 1; break;
         default: usage();
         }
@@ -411,17 +417,8 @@ int main(int argc, char **argv)
     refresh_stations(&conf.s);                     /* first opens as root */
     pthread_sigmask(SIG_UNBLOCK, &blk, NULL);
 
-    /* ---- drop root (statusd's scheme): the non-root domain keeps PROCMGR_AID_CONNECTION only */
-    if (g_svc_uid > 0) {
-        if (procmgr_ability(0, PROCMGR_ADN_NONROOT | PROCMGR_AOP_ALLOW | PROCMGR_AOP_LOCK | PROCMGR_AID_CONNECTION,
-                            PROCMGR_ADN_NONROOT | PROCMGR_AOP_DENY | PROCMGR_AOP_LOCK | PROCMGR_AID_EOL) != EOK)
-            fprintf(stderr, "forecaster: procmgr_ability(non-root: CONNECTION only) failed: name_open of root channels may fail\n");
-        if (setgroups(0, NULL) == -1) { perror("forecaster: setgroups"); return 1; }
-        if (setgid((gid_t)g_svc_gid) == -1) { perror("forecaster: setgid"); return 1; }
-        if (setuid((uid_t)g_svc_uid) == -1) { perror("forecaster: setuid"); return 1; }
-        if (procmgr_ability(0, PROCMGR_ADN_ROOT | PROCMGR_AOP_DENY | PROCMGR_AOP_LOCK | PROCMGR_AID_EOL) != EOK)
-            fprintf(stderr, "forecaster: could not lock root abilities (continuing)\n");
-    } else printf("forecaster: WARNING running as root (-u 0)\n");
+    /* ---- drop root for good (statusd's block, common/qs_priv.c) */
+    if (qs_drop_root("forecaster", (uid_t)g_svc_uid, (gid_t)g_svc_gid) != 0) return 1;
 
     struct sched_param got;
     int pol = 0;
@@ -431,7 +428,7 @@ int main(int argc, char **argv)
            " detector_uid=%ld chan=fixed_priority\n", QS_GBM_VERSION, model_ok, QS_GBM_N_TREES, QS_GBM_MAX_DEPTH,
            QS_GBM_WCET_COMPARISONS, QS_GBM_TRAINING_SHA256, QS_GBM_SOURCE_SHA256, g_nst, g_fixed_list ? "" : " (scanned)",
            (double)conf.s.mmi_slow, (double)conf.s.mmi_stop, got.sched_priority, pol == SCHED_FIFO ? "FIFO" : "other",
-           (int)getuid(), g_det_uid);
+           (int)getuid(), g_uids.detector);
 
     uint64_t next_tick = qs_now_ns(), next_scan = qs_now_ns() + RESCAN_NS, next_conf = qs_now_ns() + CONF_NS;
     while (!g_stop) {

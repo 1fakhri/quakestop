@@ -17,6 +17,9 @@
 #   QS_STATUSD_PORT  section 4 TCP port            (default 5544; needs nc on the target)
 #   QS_FC_EVENT      section 6 forecaster fixture  (default hero-ridgecrest-38457511; not Napa)
 #   QS_FC_STATION    section 6 decided event's trigger station (default CI.SRT)
+# Privileges: every process here starts as root and drops itself to its default uid (qs_proto.h
+# QS_UID_*): replayer 1001, statusd / forecaster 1002, detector 1003 (gid 1002), station_rm 1004,
+# asset_ctl 1005; sections 1-3 check each start line for it. Only the supervisor stays root.
 # Section 5 starts its own supervisor (a crash-loop table, then $QS/procs.conf) and runs the drills
 # over qsctl (about 8 minutes). Section 6 runs the real forecaster (as the service uid) against the
 # real detector, with root listeners standing in for qs/statusd and qs/asset/probe.
@@ -48,6 +51,10 @@ if ! mkdir "$LOCK" 2>/dev/null; then
 fi
 echo $$ >"$LOCK/pid"
 mkdir -p "$TMP"
+chmod 755 "$TMP"     # the detector (uid 1003) and the forecaster (1002) read $TMP/settings.conf after their drop
+# asset_ctl drops to uid 1005 before it opens /qs_asset_<id>: a snapshot an older root-run controller left
+# cannot be opened (no resume). Remove root-owned ones; a live 1005-owned one is left for the restart.
+for f in /dev/shmem/qs_asset_*; do [ -f "$f" ] && [ -O "$f" ] && rm -f "$f"; done
 
 S4_CONF=""          # section 4: run/settings.conf to restore on every exit path
 S4_SAVED=""         # the deployed file while section 4 runs ($QS/.s4-saved.<pid>, same filesystem)
@@ -129,6 +136,10 @@ section1() {
     "$BIN/station_rm" -u "$WUID" $STATIONS >"$TMP/station_rm.log" 2>&1 &
     RM_PID=$!; bg $RM_PID
     if wait_dev "$DEV1"; then ok "station_rm serves $DEV1"; else bad "station_rm did not attach"; cat "$TMP/station_rm.log"; return; fi
+    sleep 1
+    grep -q "station_rm: .* uid 1004 gid 1004\$" "$TMP/station_rm.log" \
+        && ok "station_rm dropped root after setup (uid/gid 1004; setuid(0) checked to fail)" \
+        || { bad "station_rm did not report the root drop"; sed 's/^/       /' "$TMP/station_rm.log"; }
 
     # Write authorisation: root is not the configured writer uid.
     "$BIN/qs_probe" write "$DEV1" 1 >"$TMP/out" 2>&1
@@ -263,6 +274,7 @@ write_conf() { # write_conf <file> [key=value ...]: defaults + overrides
         echo "mode=dense"; echo "event_close_s=20"
         for kv in "$@"; do echo "$kv"; done
     } >"$f"
+    chmod 644 "$f"       # read after the drop (detector uid 1003, forecaster 1002)
 }
 
 # det_case <label> <event> <replay_s> <hook>: runs one case; <hook> is called with the phase
@@ -359,6 +371,9 @@ section2() {
         [ "$(f2 esc_rej_r3 $S)" -ge 1 ] 2>/dev/null && grep -q 'kind=esc_rejected.*reason=3' "$TMP/A.det" \
             && ok "A: lower-level escalate after the stop ignored and logged (reason not higher)" || bad "A: lower escalate not rejected/logged"
         [ "$(f2 esc_acc $S)" = 0 ] && ok "A: no escalation accepted" || bad "A: an escalation was accepted"
+        grep -q "detector: start .* uid=1003 gid=1002 " "$TMP/A.det" \
+            && ok "A: detector dropped root after setup (uid 1003, gid 1002) and still reads settings + stations" \
+            || bad "A: detector start line has no uid=1003 gid=1002: $(grep 'detector: start' "$TMP/A.det")"
         if grep -q FAIL "$TMP/A.uidpulse"; then bad "A: could not send pulses as uid $WUID: $(cat "$TMP/A.uidpulse")"
         elif [ "$(f2 pulse_dropped $S)" -ge 2 ] 2>/dev/null && grep -q 'kind=pulse_dropped' "$TMP/A.det" \
             && [ "$(f2 drop_euid $S)" = "$WUID" ] && [ "$(f2 drop_err $S)" = 0 ] \
@@ -528,9 +543,9 @@ section3() {
     sleep 1
     for a in $ASSETS; do
         eval "p=\$APID_$(avar "$a")"
-        if kill -0 "$p" 2>/dev/null && grep -q "asset: start id=$a .*prio=55 sched=FIFO" "$TMP/s3.$a.log"; then
-            ok "asset_ctl $a up at SCHED_FIFO 55 ($(sed -n 's/.*\(kind=[a-z]*\).*\(state=[a-z_]*\)$/\1 \2/p' "$TMP/s3.$a.log" | head -1))"
-        else bad "asset_ctl $a not up / not FIFO 55"; sed 's/^/       /' "$TMP/s3.$a.log"; fi
+        if kill -0 "$p" 2>/dev/null && grep -q "asset: start id=$a .*prio=55 sched=FIFO.* uid=1005 gid=1005 " "$TMP/s3.$a.log"; then
+            ok "asset_ctl $a up at SCHED_FIFO 55 as uid 1005 ($(sed -n 's/.*\(kind=[a-z]*\).*\(state=[a-z_]*\)$/\1 \2/p' "$TMP/s3.$a.log" | head -1))"
+        else bad "asset_ctl $a not up / not FIFO 55 / not uid 1005"; sed 's/^/       /' "$TMP/s3.$a.log"; fi
     done
     "$BIN/detector" -c "$CONF" -a "$ALIST" $STS >"$TMP/s3.det" 2>&1 & DET=$!; bg $DET
     sleep 4
@@ -867,7 +882,8 @@ section5() {
     wait_dev /dev/name/local/qs/supervisor || { bad "supervisor did not attach qs/supervisor"; sed 's/^/       /' "$S5/sup.log"; return; }
     s5_wait_log "spawn name=detector " "$S5/sup.log" 15
     sleep 3
-    grep -q "supervisor: start .*prio=40 sched=FIFO" "$S5/sup.log" && ok "supervisor up (FIFO 40, root)" || bad "supervisor not at FIFO 40"
+    grep -q "supervisor: start .*prio=40 sched=FIFO.* abilities=locked_unused" "$S5/sup.log" \
+        && ok "supervisor up (FIFO 40, root, unused root abilities denied + locked)" || bad "supervisor not at FIFO 40 / abilities not locked"
     for n in statusd asset-T1 station_rm detector; do
         grep -q "spawn name=$n " "$S5/sup.log" && ok "spawned: $(grep "spawn name=$n " "$S5/sup.log" | head -1 | sed 's/.*spawn //')" || bad "$n not spawned"
     done
@@ -963,7 +979,7 @@ fc_case() { # fc_case <label> <kill seq: 0 = no kill>: leaves $TMP/<label>.{det,
     "$BIN/qs_probe" listen qs/statusd 80 >"$TMP/$label.stat" 2>&1 & st_pid=$!; bg $st_pid
     "$BIN/qs_probe" listen qs/asset/probe 75 >"$TMP/$label.asset" 2>&1 & as_pid=$!; bg $as_pid
     "$BIN/detector" -c "$CONF" -a probe -u "$SUID6" $STS >"$TMP/$label.det" 2>&1 & det_pid=$!; bg $det_pid
-    "$BIN/forecaster" -c "$CONF" -p 20 -u "$SUID6" -g "$SGID6" -d 0 -v $STS >"$TMP/$label.fc" 2>&1 & fc_pid=$!; bg $fc_pid
+    "$BIN/forecaster" -c "$CONF" -p 20 -u "$SUID6" -g "$SGID6" -d "1003" -v $STS >"$TMP/$label.fc" 2>&1 & fc_pid=$!; bg $fc_pid
     sleep 2
     kill -0 $det_pid 2>/dev/null || { bad "$label: detector died at start"; sed 's/^/       /' "$TMP/$label.det"; return 1; }
     kill -0 $fc_pid 2>/dev/null || { bad "$label: forecaster died at start"; sed 's/^/       /' "$TMP/$label.fc"; return 1; }

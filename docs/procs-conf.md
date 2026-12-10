@@ -24,7 +24,7 @@ At most 24 entries. Fields come in any order, with `args=` last (it takes the re
 | `path` | yes | absolute path (< 128 chars) |
 | `prio` | yes | 1..254, set at spawn (`POSIX_SPAWN_SETSCHEDPARAM`) |
 | `policy` | no | `fifo` (default), `rr`, `other` (`POSIX_SPAWN_SETSCHEDULER`) |
-| `uid` / `gid` | no | 0..65535 (default 0; gid defaults to uid). A non-zero value is applied with `POSIX_SPAWN_SETCRED`. statusd, the forecaster and the replayer start as root and drop to their service uid themselves, after they take their channels and real-time threads; station_rm, the detector and asset_ctl keep root and use `-u` only to decide which senders/writers they accept (see the README, "Where QNX is used") |
+| `uid` / `gid` | no | 0..65535 (default 0; gid defaults to uid). A non-zero value is applied with `POSIX_SPAWN_SETCRED`. In the shipped table every QuakeStop process is `uid=0` because it starts as root and drops root itself after setup, to the uid in its args: statusd `-u 1002`, the forecaster `-u 1002`, the replayer `--uid 1001`, the detector `-U 1003 -G 1002`, station_rm `-U 1004`, asset_ctl `-U 1005`. Sender uids in the args: `-u` service 1002, `-d` detector 1003, `-r` writer 1001. qs_hog needs no setup and is spawned straight as `uid=1006`. Only the supervisor stays root. The uid table is in docs/priorities.md, "Users and privileges" |
 | `restart` | no | `always` (default) or `never`. A `replayer` or `hog` must be `never`, and defaults to it |
 | `optional` | no | `0` (default) or `1`. A missing binary (ENOENT) on an optional entry is reported once (`process` line `state:"dead"`, `optional`, `missing`) and is not retried |
 | `asset` | for role `asset` | the asset id (`--id`), also used for `QS_PC_RESET` and `kill_asset` |

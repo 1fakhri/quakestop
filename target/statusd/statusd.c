@@ -21,9 +21,12 @@
  *  - main / channel (-p, 30): ChannelCreate(_NTO_CHF_FIXED_PRIORITY | _NTO_CHF_DISCONNECT) +
  *    name_attach("qs/statusd"), MsgReceive into a QS_ST_MSG_MAX buffer. Status messages are
  *    MsgReply'd EOK first (senders use qs_link with a 200 ms bound: they never wait on the network),
- *    then dispatched to the core. Senders are checked once per connection (ConnectClientInfo):
- *    euid 0, the service uid or the replayer's writer uid (-r) may send status, anyone else gets
- *    EPERM. QS_ST_CMD (qsctl): euid 0 or the service uid only, validated by cmd.c, replied by the
+ *    then dispatched to the core. Senders (ConnectClientInfo; a non-root euid cached per connection; rules in
+ *    common/qs_senders.h): a connection must come from root or a QuakeStop uid (writer -r, service
+ *    -u, detector 1003, station 1004, asset 1005), else EPERM; then each message type only from its
+ *    producer (DECISION / TRIGGER / DETNOTE detector, ASSET asset, HEALTH station, FORECAST
+ *    service, REPLAY writer; PROCESS / DRILL / BUDGET root, i.e. the supervisor; root may send any),
+ *    else EPERM. QS_ST_CMD (qsctl): euid 0 or the service uid only, validated by cmd.c, replied by the
  *    worker once run. A 10 Hz
  *    CLOCK_MONOTONIC timer pulse (side channel) emits the `state` line.
  *  - network (-p): poll() over the listen socket, a wake pipe and <= 4 clients. Non-blocking
@@ -46,14 +49,14 @@
  *    100 ms packet. It never writes to a station or blocks the detector (station_rm gives every
  *    reader its own cursor).
  * Privileges: the socket is bound, the name attached, the threads created and every file needed at
- * start read as root; then the non-root domain keeps only PROCMGR_AID_CONNECTION (name_open of
- * root-owned channels; all else denied, both domains locked) and statusd drops its supplementary
- * groups, does setgid(service gid, -g, default 1002) and setuid(service uid, -u, default 1002;
- * -u 0 keeps root, logged as a warning). After the drop it still reads /dev/qs/station/<id>
+ * start read as root; then qs_drop_root (common/qs_priv.h): the non-root domain keeps only
+ * PROCMGR_AID_CONNECTION (name_open of channels owned by other uids; all else denied and locked),
+ * supplementary groups dropped, setgid(service gid, -g, default 1002), setuid(service uid, -u,
+ * default 1002; -u 0 is refused: it never runs as root), every root ability denied and locked. After the drop it still reads /dev/qs/station/<id>
  * (0644), corpus/<id>/event.conf (world-readable, deployed by root) and writes QS_RUN_DIR
  * (owned by the service uid:gid); qs.env (0600 root), line.conf and the boot id were read before. The service uid must be the -u of the
- * detector and the asset controllers (they accept pulses only from root or that uid) and owns
- * QS_RUN_DIR (/data/quakestop/run, settings.conf).
+ * detector (SETTINGS) and the asset controllers (RESET): they accept those pulses only from root or
+ * that uid; it owns QS_RUN_DIR (/data/quakestop/run, settings.conf).
  * Exit: 0 on SIGINT/SIGTERM, 1 on a setup error. */
 #include <dirent.h>
 #include <errno.h>
@@ -84,6 +87,8 @@
 #include "qs_proto.h"
 #include "qs_time.h"
 #include "qs_link.h"
+#include "qs_priv.h"
+#include "qs_senders.h"
 #include "json.h"
 #include "cmd.h"
 #include "state.h"
@@ -790,11 +795,12 @@ static void *wave_thread(void *arg)
 /* ================================================================== channel (main thread) */
 static void on_signal(int s) { (void)s; g_stop = 1; }
 
-/* Senders on qs/statusd. Status messages: euid 0 (supervisor, detector, assets, station_rm), the
- * service uid, or the replayer's writer uid (-r). QS_ST_CMD (qsctl): euid 0 or the service uid only.
- * Checked once per connection (ConnectClientInfo, cached by scoid, also at _IO_CONNECT; a raw
- * ConnectAttach that skips _IO_CONNECT is checked at its first message); refused senders get
- * EPERM and are logged once per pid. */
+/* Senders on qs/statusd (common/qs_senders.h): connection from root or a QuakeStop uid, then each
+ * status type from its producer only (root may send any). QS_ST_CMD (qsctl): euid 0 or the service uid.
+ * The euid comes from ConnectClientInfo, checked at _IO_CONNECT and at every message (a raw
+ * ConnectAttach that skips _IO_CONNECT is checked at its first message); a non-root euid is cached
+ * per scoid, a root one is re-read every time (see sender_info). Refused senders get EPERM and are
+ * logged once per pid. */
 #define SND_CACHE 64
 static struct { int used, scoid; uid_t euid; pid_t pid; } g_snd[SND_CACHE];
 static pid_t g_refused[16];
@@ -808,6 +814,10 @@ static int sender_info(int scoid, uid_t *euid, pid_t *pid)
     if (ConnectClientInfo(scoid, &ci, 0) == -1) return -1;
     *euid = ci.cred.euid;
     *pid = ci.pid;
+    /* root is not cached: every QuakeStop process connects as root during setup and drops to its own
+     * uid afterwards (common/qs_priv.h), so a cached 0 would let it send any type for good. A non-root
+     * euid is final (the drop locks every root ability, setuid(0) fails), so it is cached. */
+    if (ci.cred.euid == 0) return 0;
     for (int i = 0; i < SND_CACHE; i++)
         if (!g_snd[i].used) { g_snd[i].used = 1; g_snd[i].scoid = scoid; g_snd[i].euid = ci.cred.euid; g_snd[i].pid = ci.pid; break; }
     return 0;
@@ -818,8 +828,7 @@ static void sender_forget(int scoid)
     for (int i = 0; i < SND_CACHE; i++) if (g_snd[i].used && g_snd[i].scoid == scoid) g_snd[i].used = 0;
 }
 
-static int uid_is_svc(uid_t u) { return u == 0 || (g_svc_uid >= 0 && u == (uid_t)g_svc_uid); }
-static int uid_may_send(uid_t u) { return uid_is_svc(u) || (g_writer_uid >= 0 && u == (uid_t)g_writer_uid); }
+static qs_uids_t g_uids;     /* who may send what (common/qs_senders.h); service / writer from -u / -r */
 
 static void log_refused(pid_t pid, uid_t euid, const char *what)
 {
@@ -827,8 +836,9 @@ static void log_refused(pid_t pid, uid_t euid, const char *what)
     g_refused[g_refused_next] = pid;
     g_refused_next = (g_refused_next + 1) % 16;
     if (g_refused_n < 16) g_refused_n++;
-    logf_("statusd: refused %s from pid %d euid %d (allowed: 0, %ld, writer %ld)", what, (int)pid, (int)euid,
-          g_svc_uid, g_writer_uid);
+    logf_("statusd: refused %s from pid %d euid %d (allowed: 0, writer %ld, service %ld, detector %ld, station %ld,"
+          " asset %ld; per type: qs_senders.h)", what, (int)pid, (int)euid, g_uids.writer, g_uids.service,
+          g_uids.detector, g_uids.station, g_uids.asset);
 }
 
 /* 1 if the connection may send status; on 0 the caller replies EPERM */
@@ -837,8 +847,21 @@ static int status_sender_ok(int scoid)
     uid_t euid = (uid_t)-1;
     pid_t pid = -1;
     if (sender_info(scoid, &euid, &pid) != 0) return 0;
-    if (uid_may_send(euid)) return 1;
+    if (qs_ok_statusd_peer((long)euid, &g_uids)) return 1;
     log_refused(pid, euid, "status sender");
+    return 0;
+}
+
+/* the message's type from this sender (a known peer): e.g. a decision from the detector uid only */
+static int status_type_ok(int scoid, int type)
+{
+    uid_t euid = (uid_t)-1;
+    pid_t pid = -1;
+    if (sender_info(scoid, &euid, &pid) != 0) return 0;
+    if (qs_ok_status(type, (long)euid, &g_uids)) return 1;
+    char what[48];
+    snprintf(what, sizeof what, "status type 0x%x", (unsigned)type);
+    log_refused(pid, euid, what);
     return 0;
 }
 
@@ -847,7 +870,7 @@ static int sender_ok(int scoid, uid_t *euid)
     pid_t pid;
     *euid = (uid_t)-1;
     if (sender_info(scoid, euid, &pid) != 0) return 0;
-    return uid_is_svc(*euid);
+    return qs_ok_status(QS_ST_CMD, (long)*euid, &g_uids);
 }
 
 static void local_cmd(rcvid_t rcvid, const struct _msg_info *info, const qs_st_cmd_t *m, size_t len)
@@ -933,7 +956,7 @@ int main(int argc, char **argv)
     while ((opt = getopt(argc, argv, "p:u:g:r:P:b:e:l:c:C:v")) != -1) {
         switch (opt) {
         case 'p': g_prio = (int)num_arg(optarg, 1, 254); break;
-        case 'u': g_svc_uid = num_arg(optarg, 0, 65535); break;
+        case 'u': g_svc_uid = num_arg(optarg, 1, 65535); break;
         case 'g': g_svc_gid = num_arg(optarg, 1, 65535); break;
         case 'r': g_writer_uid = num_arg(optarg, -1, 65535); break;
         case 'P': port = (int)num_arg(optarg, 1, 65535); break;
@@ -947,6 +970,9 @@ int main(int argc, char **argv)
         }
     }
     if (optind != argc) usage();
+    qs_uids_default(&g_uids);
+    g_uids.service = g_svc_uid;
+    g_uids.writer = g_writer_uid;      /* -r -1: no writer uid (REPLAY from root only) */
 
     /* ---- the token: refuse to start without a real one (never printed) */
     static char text[16384];
@@ -1050,21 +1076,12 @@ int main(int argc, char **argv)
     if (!g_suplink) logf_("statusd: qs_link qs/supervisor: %s (drills cannot be judged)", strerror(errno));
     pthread_sigmask(SIG_UNBLOCK, &blk, NULL);
 
-    /* ---- drop root. Abilities kept for the non-root domain: PROCMGR_AID_CONNECTION only
-     * (name_open of the root-owned qs/supervisor, qs/detector, qs/asset/<id>); every other
-     * non-root ability is denied and both domains are locked. Socket, channel, name, timer,
-     * mlockall and the files (qs.env, line.conf) were all acquired above as root. */
-    if (g_svc_uid > 0) {
-        if (procmgr_ability(0, PROCMGR_ADN_NONROOT | PROCMGR_AOP_ALLOW | PROCMGR_AOP_LOCK | PROCMGR_AID_CONNECTION,
-                            PROCMGR_ADN_NONROOT | PROCMGR_AOP_DENY | PROCMGR_AOP_LOCK | PROCMGR_AID_EOL) != EOK)
-            fprintf(stderr, "statusd: procmgr_ability(non-root: CONNECTION only) failed: pulses to root channels may fail\n");
-        /* groups first (needs root): no supplementary groups, gid = the service gid, not 0 */
-        if (setgroups(0, NULL) == -1) { perror("statusd: setgroups"); return 1; }
-        if (setgid((gid_t)g_svc_gid) == -1) { perror("statusd: setgid"); return 1; }
-        if (setuid((uid_t)g_svc_uid) == -1) { perror("statusd: setuid"); return 1; }
-        if (procmgr_ability(0, PROCMGR_ADN_ROOT | PROCMGR_AOP_DENY | PROCMGR_AOP_LOCK | PROCMGR_AID_EOL) != EOK)
-            fprintf(stderr, "statusd: could not lock root abilities (continuing)\n");
-    } else logf_("statusd: WARNING running as root (-u 0)");
+    /* ---- drop root for good (common/qs_priv.c): the non-root domain keeps PROCMGR_AID_CONNECTION
+     * only (name_open of qs/supervisor, qs/detector, qs/asset/<id>, owned by other uids); every
+     * other non-root ability is denied and locked; setgroups(0), setgid(-g), setuid(-u); then every
+     * root ability is denied and locked. Socket, channel, name, timer, mlockall and the files
+     * (qs.env, line.conf) were all acquired above as root. */
+    if (qs_drop_root("statusd", (uid_t)g_svc_uid, (gid_t)g_svc_gid) != 0) return 1;
     atomic_store(&g_ready, 1);
     struct itimerspec its = { { 0, (long)TICK_NS }, { 0, (long)TICK_NS } };
     if (timer_settime(timer, 0, &its, NULL) == -1) { perror("statusd: timer_settime"); return 1; }
@@ -1105,6 +1122,7 @@ int main(int argc, char **argv)
         if (info.srcmsglen > (ssize_t)sizeof msg) { MsgError(rcvid, EMSGSIZE); continue; }
         if (msg.type == QS_ST_CMD) { local_cmd(rcvid, &info, (const qs_st_cmd_t *)msg.buf, len); continue; }
         if (msg.type < QS_ST_MIN || msg.type > QS_ST_MAX) { MsgError(rcvid, ENOSYS); continue; }
+        if (!status_type_ok(info.scoid, msg.type)) { MsgError(rcvid, EPERM); continue; }
         MsgReply(rcvid, EOK, NULL, 0);                    /* first: the sender never waits on the network */
         if (g_suplink && (msg.type == QS_ST_DECISION || msg.type == QS_ST_TRIGGER || msg.type == QS_ST_ASSET ||
                           msg.type == QS_ST_REPLAY || msg.type == QS_ST_DETNOTE))

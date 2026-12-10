@@ -4,7 +4,8 @@
  *
  *   asset_ctl --id <id> [--type train|elevator|escalator|doors] [--station <id|index>]
  *             [--policy file] [--line /data/quakestop/line.conf] [--pos-km X] [--dir D]
- *             [--speed KMH] [--cruise KMH] [--height-m H] [--fresh] [-p 55] [-u service_uid] [-v]
+ *             [--speed KMH] [--cruise KMH] [--height-m H] [--fresh] [-p 55] [-u 1002] [-d 1003]
+ *             [-U 1005] [-G uid] [-v]
  *
  * Configuration: the asset's own `asset=` entry in line.conf (by --id), then the CLI flags on top.
  * An id missing from line.conf needs --type (and --pos-km or --station for a train). Policy:
@@ -15,12 +16,14 @@
  * (shm_open("/qs_asset_<id>"), 200 B, rewritten after every event and tick, checksummed so a write
  * torn by SIGKILL is detected). An object not owned by this euid, or open to group/other, is not
  * trusted: logged snapshot_untrusted, unlinked, recreated (O_EXCL, 0600), no resume.
- * uid: asset_ctl never changes its uid (-u only names the service uid whose pulses are accepted),
- * so the snapshot is opened, created and written by the one euid the supervisor starts it under,
- * and a restart under the same uid (the kill_asset drill, a supervisor restart: root on the demo
- * target) passes the ownership check and resumes. Rule for any future privilege drop: open the
- * snapshot AFTER the drop, so the object belongs to the uid that runs and rewrites it, and a
- * restarted process (root again until it drops) compares against that same uid. A restarted controller whose snapshot is valid, of the same id and
+ * Privileges: started as root, it reads line.conf and the policy, starts the statusd link and the log
+ * thread, attaches qs/asset/<id> and creates the tick timer, then drops root for good (qs_drop_root,
+ * common/qs_priv.h: non-root keeps PROCMGR_AID_CONNECTION only; setgroups(0), setgid(-G, default the
+ * uid), setuid(-U, default QS_UID_ASSET 1005); root abilities denied and locked after setuid). The
+ * snapshot is opened AFTER the drop, so it is created 0600 by the asset uid, and a restarted
+ * controller (root again until it drops to the same uid) passes the ownership check and resumes.
+ * A snapshot left by an older root-run controller cannot be opened by the asset uid (no resume;
+ * scripts/deploy-target.sh and target_smoke.sh remove root-owned /dev/shmem/qs_asset_* while QuakeStop is stopped). A restarted controller whose snapshot is valid, of the same id and
  * kind and younger than 2 s resumes from it (log resumed=1): the kill_asset drill restarts a train
  * where it was, still braking, with its latched level, t_cmd and t_safe. Otherwise (or --fresh) it
  * starts from line.conf in its normal state and adopts the level from the next heartbeat.
@@ -39,9 +42,10 @@
  *                      while a level is latched and the detector reports the event or is gone
  *                      (watchdog). value 1 force (operator): applies anyway, logged reset_forced;
  *                      the watchdog is kept, trains stay restricted. Other values are dropped.
- *    DECISION / HEARTBEAT / RESET are accepted only from a sender whose effective uid
- *    (ConnectClientInfo on the pulse's scoid) is root or the -u service uid; others are dropped
- *    and logged (pulse_dropped). The receipt times (wall + monotonic) are read right after
+ *    Sender checks (ConnectClientInfo on the pulse's scoid, rules in common/qs_senders.h):
+ *    DECISION / HEARTBEAT only from root or the detector uid (-d, default 1003), RESET only from
+ *    root or the service uid (-u, default 1002: statusd); others are dropped and logged
+ *    (pulse_dropped). The receipt times (wall + monotonic) are read right after
  *    MsgReceive returns, before anything else.
  *    QS_PC_TICK: a CLOCK_MONOTONIC timer (timer_create, SIGEV_PULSE at -p) every 20 ms on a side
  *    connection to the same channel steps the physics and the watchdog. The core integrates the
@@ -80,6 +84,8 @@
 #include "qs_proto.h"
 #include "qs_time.h"
 #include "qs_link.h"
+#include "qs_priv.h"
+#include "qs_senders.h"
 #include "asset_core.h"
 
 #define LINE_DEFAULT    "/data/quakestop/line.conf"
@@ -98,7 +104,8 @@
 static qs_asset_t g_a;
 static qs_link_t *g_statusd;
 static int g_prio = 55;
-static long g_svc_uid = -1;
+static qs_uids_t g_uids;                  /* sender uids: -u service (RESET), -d detector (DECISION/HB) */
+static long g_run_uid = QS_UID_ASSET, g_run_gid = -1;   /* -U / -G: the uid/gid it drops to */
 static int g_verbose;
 static volatile sig_atomic_t g_stop;
 static uint32_t g_n_hb, g_n_dec, g_n_reset, g_n_refused, g_n_tick, g_n_drop, g_n_bad, g_n_status;
@@ -208,7 +215,7 @@ static void report(uint64_t wall)
 }
 
 /* ------------------------------------------------------------------ pulses */
-/* DECISION / HEARTBEAT / RESET only from root or the -u service uid (the sender's effective uid). */
+/* DECISION / HEARTBEAT: root or the detector uid; RESET: root or the service uid (qs_senders.h). */
 static int pulse_sender_ok(const struct _pulse *p, uid_t *euid, int *err)
 {
     struct _client_info info;
@@ -216,7 +223,7 @@ static int pulse_sender_ok(const struct _pulse *p, uid_t *euid, int *err)
     *err = 0;
     if (ConnectClientInfo(p->scoid, &info, 0) == -1) { *err = errno; return 0; }
     *euid = info.cred.euid;
-    return info.cred.euid == 0 || (g_svc_uid >= 0 && info.cred.euid == (uid_t)g_svc_uid);
+    return qs_ok_asset_pulse(p->code, (long)info.cred.euid, &g_uids);
 }
 
 static void handle_pulse(const struct _pulse *p, uint64_t wall, uint64_t mono)
@@ -229,7 +236,7 @@ static void handle_pulse(const struct _pulse *p, uint64_t wall, uint64_t mono)
             g_n_drop++;
             if (g_n_drop <= 5 || g_n_drop % 100 == 0)
                 log_text("asset: pulse_dropped id=%s code=%d value=%d euid=%d err=%d (%s) count=%u", g_a.cfg.id, code,
-                         value, (int)euid, err, err ? strerror(err) : "root or the service uid only", g_n_drop);
+                         value, (int)euid, err, err ? strerror(err) : code == QS_PC_RESET ? "root or the service uid only" : "root or the detector uid only", g_n_drop);
             return;
         }
     }
@@ -356,7 +363,8 @@ static void usage(void)
 {
     fprintf(stderr, "usage: asset_ctl --id <id> [--type train|elevator|escalator|doors] [--station <id|index>]\n"
                     "                 [--policy file] [--line file] [--pos-km X] [--dir D] [--speed KMH]\n"
-                    "                 [--cruise KMH] [--height-m H] [--fresh] [-p prio] [-u service_uid] [-v]\n");
+                    "                 [--cruise KMH] [--height-m H] [--fresh] [-p prio] [-u service_uid] [-d detector_uid]\n"
+                    "                 [-U run_uid] [-G run_gid] [-v]\n");
     exit(1);
 }
 
@@ -390,6 +398,7 @@ int main(int argc, char **argv)
     int has_pos = 0, has_dir = 0, has_speed = 0, has_cruise = 0, has_height = 0, fresh = 0;
     double pos_km = 0, speed = 0, cruise = 0, height = 0;
     int dir = 0;
+    qs_uids_default(&g_uids);
     for (int i = 1; i < argc; i++) {
         const char *o = argv[i];
         const char *v = i + 1 < argc ? argv[i + 1] : NULL;
@@ -408,10 +417,14 @@ int main(int argc, char **argv)
         else if (!strcmp(o, "--cruise")) { cruise = num_arg(v); has_cruise = 1; if (cruise < 20 || cruise > 160) usage(); }
         else if (!strcmp(o, "--height-m")) { height = num_arg(v); has_height = 1; if (height < 0) usage(); }
         else if (!strcmp(o, "-p")) { g_prio = atoi(v); if (g_prio < 1 || g_prio > 254) usage(); }
-        else if (!strcmp(o, "-u")) { g_svc_uid = atol(v); if (g_svc_uid < 0) usage(); }
+        else if (!strcmp(o, "-u")) { g_uids.service = atol(v); if (g_uids.service < 0) usage(); }
+        else if (!strcmp(o, "-d")) { g_uids.detector = atol(v); if (g_uids.detector < 0) usage(); }
+        else if (!strcmp(o, "-U")) { g_run_uid = atol(v); if (g_run_uid < 1 || g_run_uid > 65535) usage(); }
+        else if (!strcmp(o, "-G")) { g_run_gid = atol(v); if (g_run_gid < 1 || g_run_gid > 65535) usage(); }
         else usage();
     }
     if (!id || strlen(id) >= QS_ASSET_ID_MAX) usage();
+    if (g_run_gid < 0) g_run_gid = g_run_uid;
     for (const char *c = id; *c; c++)
         if (!((*c >= 'a' && *c <= 'z') || (*c >= 'A' && *c <= 'Z') || (*c >= '0' && *c <= '9') || *c == '_' || *c == '-')) usage();
     setvbuf(stdout, NULL, _IOLBF, 0);
@@ -516,6 +529,9 @@ int main(int argc, char **argv)
     if (timer_create(CLOCK_MONOTONIC, &ev, &timer) == -1) { perror("asset_ctl: timer_create"); return 1; }
     struct itimerspec its = { { 0, (long)QS_ASSET_TICK_NS }, { 0, (long)QS_ASSET_TICK_NS } };
 
+    /* ---- drop root: channel, name, timer, link and log threads are set up; the snapshot comes after */
+    if (qs_drop_root("asset_ctl", (uid_t)g_run_uid, (gid_t)g_run_gid) != 0) return 1;
+
     qs_asset_snap_t prev;
     memset(&prev, 0, sizeof prev);
     int had = snap_open(id, &prev);
@@ -541,12 +557,12 @@ int main(int argc, char **argv)
                  qs_asset_pos_km(&g_a), qs_asset_speed_kmh(&g_a), (unsigned long long)g_a.t_cmd_ns,
                  (unsigned long long)g_a.t_safe_ns);
     log_text("asset: start id=%s kind=%s index=%d name=%s station_km=%.3f pos_km=%.3f dir=%d speed_kmh=%.1f cruise_kmh=%.1f"
-             " line=%s policy=%s prio=%d sched=%s chan=fixed_priority tick_ms=%llu wd_ms=%llu svc_uid=%ld resumed=%d%s%s%s"
+             " line=%s policy=%s prio=%d sched=%s chan=fixed_priority tick_ms=%llu wd_ms=%llu uid=%d gid=%d svc_uid=%ld det_uid=%ld resumed=%d%s%s%s"
              " state=%s",
              c.id, qs_asset_kind_name(c.kind), c.index, name, c.station_km, qs_asset_pos_km(&g_a), c.dir,
              qs_asset_speed_kmh(&g_a), g_a.pol.train_cruise_kmh, line_ok ? line_path : "-", pol_src, got.sched_priority,
              policy_got == SCHED_FIFO ? "FIFO" : "other", (unsigned long long)(QS_ASSET_TICK_NS / 1000000ull),
-             (unsigned long long)(QS_WD_TIMEOUT_NS / 1000000ull), g_svc_uid, resumed, resumed ? "" : " (",
+             (unsigned long long)(QS_WD_TIMEOUT_NS / 1000000ull), (int)getuid(), (int)getgid(), g_uids.service, g_uids.detector, resumed, resumed ? "" : " (",
              resumed ? "" : resume_why, resumed ? "" : ")", qs_asset_state_str(&g_a));
     report(wall);
     uint64_t next_status = mono + STATUS_NS, next_stats = mono + STATS_NS;
