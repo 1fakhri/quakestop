@@ -271,6 +271,10 @@ export function procRow(p: ProcessLine, conf?: ProcConf): ProcRow {
   } else if (p.state === "restarting") {
     kind = "fault";
     label = `Restarting${backoff}`;
+  } else if (p.state === "stalled") {
+    // security gate 1 M4: an asset alive but silent for over 1 s; the supervisor restarts it 2 s later
+    kind = "fault";
+    label = "Stalled · silent over 1 s";
   } else if (p.state === "backoff") {
     kind = "fault";
     label = `Backoff${backoff}`;

@@ -17,6 +17,7 @@ import type { EventWaves, StoredEvent } from "@/lib/types";
 import { EventTimeline } from "../EventTimeline";
 import { BudgetBar } from "../BudgetBar";
 import { Button, Loading, Panel, Skel } from "../ui";
+import { ConfirmButton } from "../Confirm";
 import { HistoryPill, StatusPill, iconWeight } from "../Status";
 
 type Load<T> = { k: "loading" } | { k: "ok"; data: T } | { k: "notfound" } | { k: "error"; error: string };
@@ -201,10 +202,10 @@ function Review({ ev, waves, onRetryWaves, phase, onReplay }: {
           </div>
         </div>
         <div className="flex w-full flex-col items-start gap-1 sm:ml-auto sm:w-auto sm:items-end">
-          <Button variant="primary" onClick={doReplay} disabled={!!blocked || replay.busy} aria-describedby={blocked ? "replay-why" : undefined}>
+          <ConfirmButton variant="primary" testId="replay-event" disabled={!!blocked || replay.busy} question="Replay this recording on the target?" confirmLabel="Replay" onConfirm={doReplay}>
             <PlayIcon size={14} weight={iconWeight(14)} aria-hidden />
             Replay this event
-          </Button>
+          </ConfirmButton>
           {blocked && <p id="replay-why" className="text-body text-ink-2">{blocked}</p>}
           {replay.error && <p role="alert" className="text-body text-ink">{replay.error}</p>}
         </div>

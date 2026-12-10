@@ -16,7 +16,7 @@ class TestStore extends ConsoleStore {
   start() {}
   dispose() {}
 }
-const cfg = { bridgePort: 4311, consoleKey: "k", statusdAddr: "127.0.0.1:5544" };
+const cfg = { bridgePort: 4311, statusdAddr: "127.0.0.1:5544" };
 const hello: Hello = {
   type: "hello", seq: 0, t: "1", version: 1, boot_id: "b", mode: "dense",
   stations: [{ id: "CI.SRT", net: "CI", sta: "SRT" }, { id: "CI.WBM", net: "CI", sta: "WBM" }],
@@ -38,7 +38,7 @@ const procs: ProcsInfo = {
   ],
 };
 function withStore(state: ConsoleState, ui: React.ReactNode, cmdResult: { ok: boolean; status: number; error?: string; detail?: string } = { ok: true, status: 200 }, events: Record<string, StoredEvent> = {}) {
-  const store = new TestStore({ bridgePort: 4311, consoleKey: "k" });
+  const store = new TestStore({ bridgePort: 4311 });
   store.state = state;
   const cmd = vi.spyOn(store, "command").mockResolvedValue(cmdResult);
   vi.spyOn(store, "getJson").mockImplementation(async (path: string) => {
@@ -96,6 +96,9 @@ describe("drill buttons", () => {
     const { cmd } = withStore(live(), <ProcessesScreen procs={procs} />, { ok: false, status: 409, error: "E_BUSY", detail: "a replay or drill is running" });
     fireEvent.click(screen.getByRole("button", { name: /run drill/i }));
     fireEvent.click(await screen.findByRole("button", { name: /^CPU hog/ }));
+    // M3: picking only arms the drill; nothing is sent until the confirm step
+    expect(cmd).not.toHaveBeenCalled();
+    fireEvent.click(within(await screen.findByTestId("drill-confirm")).getByRole("button", { name: "Run drill" }));
     await waitFor(() => expect(cmd).toHaveBeenCalledWith("drill", ["cpu_hog"]));
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent(/the target is busy/i);

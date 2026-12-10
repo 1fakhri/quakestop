@@ -8,6 +8,7 @@ import type { DrillName, DrillView } from "@/lib/types";
 import { DRILLS, DRILL_LABEL, faultRows, logResult, progressOf, type Comparison, type FaultRow, type StepState } from "@/lib/drills";
 import { fmtWhen } from "@/lib/validation";
 import { Button, Kbd } from "./ui";
+import { ConfirmButton } from "./Confirm";
 import { StatusIcon, iconWeight } from "./Status";
 
 export type CmdResult = { ok: boolean; status: number; error?: string; detail?: string };
@@ -46,18 +47,21 @@ export function DrillPicker({ blocked, drillEvent, durationS, onRun }: { blocked
     return () => window.removeEventListener("qs:open-drill", onOpen);
   }, [blocked]);
 
+  // M3: picking a drill only arms it; the confirm step runs it
+  const [armed, setArmed] = useState<DrillName | null>(null);
   const pick = async (name: DrillName) => {
     setBusy(name);
     setError(null);
     const r = await onRun(name);
     setBusy(null);
     setOpen(false);
+    setArmed(null);
     if (!r.ok) setError(refusal(r));
   };
 
   return (
     <div className="flex flex-col items-start gap-1 sm:items-end">
-      <Popover.Root open={open} onOpenChange={setOpen}>
+      <Popover.Root open={open} onOpenChange={(o) => { setOpen(o); if (!o) setArmed(null); }}>
         <Popover.Trigger asChild>
           <Button variant="primary" disabled={!!blocked} aria-keyshortcuts="D" aria-describedby={blocked ? "drill-why" : undefined}>
             Run drill
@@ -73,12 +77,26 @@ export function DrillPicker({ blocked, drillEvent, durationS, onRun }: { blocked
             <p className="px-4 pt-3 text-body text-ink-2">
               Replays <span className="font-mono text-ink">{drillEvent}</span> with the fault, after a clean baseline replay of it (reused when the last clean one is recent). Each replay runs <span className="font-mono text-ink">{durationS} s</span>.
             </p>
+            {armed ? (
+              <div data-testid="drill-confirm" className="flex flex-col gap-3 px-4 py-3">
+                <p className="text-body font-medium text-ink">{armed === "all" ? "Run all four faults as one drill on the target?" : `Run the ${DRILLS.find((d) => d.id === armed)?.label.toLowerCase()} drill on the target?`}</p>
+                <p className="text-body text-ink-2">{DRILLS.find((d) => d.id === armed)?.fault} The supervisor injects it for real and judges the result.</p>
+                <div className="flex items-center gap-2">
+                  <Button variant="primary" onClick={() => void pick(armed)} disabled={busy !== null} autoFocus>
+                    {busy ? "Starting…" : "Run drill"}
+                  </Button>
+                  <Button variant="ghost" onClick={() => setArmed(null)} disabled={busy !== null}>
+                    Back
+                  </Button>
+                </div>
+              </div>
+            ) : (
             <ul className="py-2">
               {DRILLS.map((d) => (
                 <li key={d.id}>
                   <button
                     type="button"
-                    onClick={() => void pick(d.id)}
+                    onClick={() => setArmed(d.id)}
                     disabled={busy !== null}
                     className="flex w-full items-start gap-3 px-4 py-2 text-left hover:bg-white/5 focus-visible:bg-white/5 disabled:text-ink-off"
                   >
@@ -91,6 +109,7 @@ export function DrillPicker({ blocked, drillEvent, durationS, onRun }: { blocked
                 </li>
               ))}
             </ul>
+            )}
           </Popover.Content>
         </Popover.Portal>
       </Popover.Root>
@@ -140,10 +159,10 @@ export function DrillProgress({ drill: d, nowT, onStop, readOnly }: { drill: Dri
         {!readOnly && onStop && (
           // read-only at phone width, like the picker
           <span className="hidden md:ml-auto md:block">
-            <Button size="sm" onClick={onStop}>
+            <ConfirmButton testId="stop-drill" question="Stop the drill? It ends without a verdict." confirmLabel="Stop drill" onConfirm={onStop}>
               <StopIcon size={12} weight={iconWeight(12)} aria-hidden />
               Stop drill
-            </Button>
+            </ConfirmButton>
           </span>
         )}
       </div>

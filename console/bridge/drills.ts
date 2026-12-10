@@ -11,7 +11,7 @@ import { DRILLS } from "./validate.ts";
 export const PROC_NAME_RE = /^[A-Za-z0-9_.-]{1,31}$/;
 const NS_RE = /^\d{1,20}$/;
 const POLICIES = ["FIFO", "RR", "OTHER"] as const;
-const PROC_STATES = ["running", "dead", "restarting", "backoff"] as const;
+const PROC_STATES = ["running", "dead", "restarting", "backoff", "stalled"] as const;
 /** qs_drill_status_t.detail: 63 printable ASCII characters at most. */
 const DETAIL_RE = /^[\x20-\x7e]{0,63}$/;
 const BACKOFF_MAX_MS = 600_000;

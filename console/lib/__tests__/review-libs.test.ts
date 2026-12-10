@@ -80,7 +80,7 @@ describe("settings form rules (bridge/validate.ts ranges + statusd's cross-key r
     expect(e.event_close_s).toMatch(/enter a value/i);
   });
   it("applies the cross-key rules on the field the operator has to change", () => {
-    const e = validateForm({ ...formFrom(active), sta_s: "1", lta_s: "4", detrig_ratio: "6", mmi_stop: "2", vote_k: "4" }, { stations: 3 });
+    const e = validateForm({ ...formFrom(active), sta_s: "1", lta_s: "4", detrig_ratio: "6", mmi_slow: "5", mmi_stop: "4", vote_k: "4" }, { stations: 3 });
     expect(e.lta_s).toMatch(/5 × STA/);
     expect(e.detrig_ratio).toMatch(/below the trigger ratio/i);
     expect(e.mmi_stop).toMatch(/slow threshold/i);

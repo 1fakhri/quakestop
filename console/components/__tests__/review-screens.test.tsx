@@ -17,7 +17,7 @@ class TestStore extends ConsoleStore {
   start() {}
   dispose() {}
 }
-const cfg = { bridgePort: 4311, consoleKey: "k", statusdAddr: "127.0.0.1:5544" };
+const cfg = { bridgePort: 4311, statusdAddr: "127.0.0.1:5544" };
 const hello: Hello = {
   type: "hello", seq: 0, t: "1", version: 1, boot_id: "b", mode: "dense",
   stations: [{ id: "CI.SRT", net: "CI", sta: "SRT" }, { id: "CI.WBM", net: "CI", sta: "WBM" }, { id: "CI.LRL", net: "CI", sta: "LRL" }],
@@ -35,7 +35,7 @@ const live = (extra: Partial<ConsoleState> = {}): ConsoleState => ({
   ...extra,
 });
 function withStore(state: ConsoleState, ui: React.ReactNode, getJson?: (path: string) => unknown) {
-  const store = new TestStore({ bridgePort: 4311, consoleKey: "k" });
+  const store = new TestStore({ bridgePort: 4311 });
   store.state = state;
   const gj = vi.spyOn(store, "getJson").mockImplementation(async (path: string) => {
     const r = getJson?.(path);
@@ -54,6 +54,13 @@ function withStore(state: ConsoleState, ui: React.ReactNode, getJson?: (path: st
 const ACTIVE = { sta_s: 0.200000003, lta_s: 10, trigger_ratio: 5, detrig_ratio: 2, vote_k: 2, vote_window_s: 3, mmi_slow: 3, mmi_stop: 4, event_close_s: 20, spike_veto: false, glitch_veto: true };
 const info = (extra: Partial<SettingsInfo> = {}): SettingsInfo => ({ values: ACTIVE, rev: 3, hash: "a".repeat(64), n: 1, ...extra });
 
+/** Save and apply, then the confirm step's Apply (M3) when the form is valid */
+const save = () => {
+  fireEvent.click(screen.getByRole("button", { name: /save and apply/i }));
+  const apply = screen.queryByRole("button", { name: "Apply" });
+  if (apply) fireEvent.click(apply);
+};
+
 describe("SettingsForm", () => {
   it("shows inline errors for out-of-range values and does not submit", async () => {
     const onSave = vi.fn();
@@ -61,7 +68,7 @@ describe("SettingsForm", () => {
     const sta = screen.getByLabelText(/short-term window/i);
     fireEvent.change(sta, { target: { value: "5" } });
     fireEvent.change(screen.getByLabelText(/stations that must agree/i), { target: { value: "4" } });
-    fireEvent.click(screen.getByRole("button", { name: /save and apply/i }));
+    save();
     expect(await screen.findByText("Must be between 0.05 and 2 s.")).toBeInTheDocument();
     expect(screen.getByText(/at most the number of stations \(3 stations\)/i)).toBeInTheDocument();
     expect(sta).toHaveAttribute("aria-invalid", "true");
@@ -72,7 +79,7 @@ describe("SettingsForm", () => {
     const onSave = vi.fn().mockResolvedValue({ ok: true, status: 200 });
     const { rerender } = render(<SettingsForm info={info()} stations={3} onSave={onSave} onValidate={vi.fn()} />);
     fireEvent.change(screen.getByLabelText(/^trigger ratio/i), { target: { value: "6" } });
-    fireEvent.click(screen.getByRole("button", { name: /save and apply/i }));
+    save();
     await waitFor(() => expect(onSave).toHaveBeenCalledWith({ trigger_ratio: 6 }));
     expect(await screen.findByText(/waiting for the detector/i)).toBeInTheDocument();
     // statusd re-emits the old settings with rejected_rev
@@ -89,7 +96,7 @@ describe("SettingsForm", () => {
     const onValidate = vi.fn().mockResolvedValue({ ok: true, status: 202 });
     const { rerender } = render(<SettingsForm info={info()} stations={3} onSave={onSave} onValidate={onValidate} fullRun={{ events: 75, durationMs: 75 * 150_000 }} />);
     fireEvent.change(screen.getByLabelText(/^trigger ratio/i), { target: { value: "6" } });
-    fireEvent.click(screen.getByRole("button", { name: /save and apply/i }));
+    save();
     await waitFor(() => expect(onSave).toHaveBeenCalled());
     rerender(<SettingsForm info={info({ n: 2, rev: 4, values: { ...ACTIVE, trigger_ratio: 6 }, hash: "3f2a9c1e0b7d".padEnd(64, "0") })} stations={3} onSave={onSave} onValidate={onValidate} fullRun={{ events: 75, durationMs: 75 * 150_000 }} />);
     const ok = await screen.findByTestId("settings-applied");
@@ -104,7 +111,7 @@ describe("SettingsForm", () => {
     const props = { stations: 3, onSave, onValidate: vi.fn() };
     const { rerender } = render(<SettingsForm info={info()} {...props} />);
     fireEvent.change(screen.getByLabelText(/^trigger ratio/i), { target: { value: "6" } });
-    fireEvent.click(screen.getByRole("button", { name: /save and apply/i }));
+    save();
     expect(await screen.findByText(/waiting for the detector/i)).toBeInTheDocument();
     // another tab saved lta_s: a new revision that does not carry this patch
     rerender(<SettingsForm info={info({ n: 2, rev: 4, values: { ...ACTIVE, lta_s: 12 } })} {...props} />);
@@ -129,7 +136,7 @@ describe("SettingsForm", () => {
     const props = { stations: 3, onSave, onValidate: vi.fn() };
     const { rerender } = render(<SettingsForm info={info()} {...props} />);
     fireEvent.change(screen.getByLabelText(/^trigger ratio/i), { target: { value: "6" } });
-    fireEvent.click(screen.getByRole("button", { name: /save and apply/i }));
+    save();
     expect(await screen.findByText(/waiting for the detector/i)).toBeInTheDocument();
     rerender(<SettingsForm info={info({ n: 2, rejectedRev: 3 })} {...props} />);
     expect(screen.queryByRole("alert")).toBeNull();
@@ -139,7 +146,7 @@ describe("SettingsForm", () => {
     const onSave = vi.fn().mockResolvedValue({ ok: true, status: 200 });
     render(<SettingsForm info={info()} stations={3} onSave={onSave} onValidate={vi.fn()} confirmMs={30} />);
     fireEvent.change(screen.getByLabelText(/^trigger ratio/i), { target: { value: "6" } });
-    fireEvent.click(screen.getByRole("button", { name: /save and apply/i }));
+    save();
     expect(await screen.findByText(/waiting for the detector/i)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /save and apply/i })).toBeDisabled();
     expect(await screen.findByText(/no confirmation yet/i)).toBeInTheDocument();
@@ -338,6 +345,9 @@ describe("Event review screen", () => {
     expect(screen.getByTestId("cmd-D-CEN")).toHaveTextContent(/protection degraded/i);
     expect(screen.getByTestId("cmd-T1")).toHaveTextContent(/confirmed/i);
     fireEvent.click(screen.getByRole("button", { name: /replay this event/i }));
+    // M3: the first press only asks; the confirm sends
+    expect(cmd).not.toHaveBeenCalledWith("replay", expect.anything());
+    fireEvent.click(within(screen.getByTestId("replay-event-confirm")).getByRole("button", { name: "Replay" }));
     await waitFor(() => expect(cmd).toHaveBeenCalledWith("replay", [stopEvent.corpus_id]));
   });
 
@@ -373,7 +383,7 @@ describe("Event review screen", () => {
   });
 
   it("shows an error with a retry when the bridge fails", async () => {
-    const store = new TestStore({ bridgePort: 4311, consoleKey: "k" });
+    const store = new TestStore({ bridgePort: 4311 });
     store.state = live({ events: [] });
     const gj = vi.spyOn(store, "getJson").mockResolvedValue({ ok: false, status: 500, error: "HTTP 500" });
     render(

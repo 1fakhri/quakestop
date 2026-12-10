@@ -18,7 +18,8 @@ import { DecisionPanel } from "../DecisionPanel";
 import { CommandSummary } from "../AssetTable";
 import { EmptyTarget } from "../EmptyTarget";
 import { ReplayPicker } from "../ReplayPicker";
-import { Button, Loading, Panel, Skel } from "../ui";
+import { Loading, Panel, Skel } from "../ui";
+import { ConfirmButton } from "../Confirm";
 import { iconWeight } from "../Status";
 
 export function LineScreen() {
@@ -66,10 +67,10 @@ export function LineScreen() {
       </div>
       <div className="ml-auto flex items-center gap-2">
         {replaying && phase === "live" && (
-          <Button onClick={() => void store.command("stop")}>
+          <ConfirmButton testId="stop-replay" question="Stop the replay? The event ends where it is." confirmLabel="Stop replay" onConfirm={() => store.command("stop")}>
             <StopIcon size={14} weight={iconWeight(14)} aria-hidden />
             Stop replay
-          </Button>
+          </ConfirmButton>
         )}
         <ReplayPicker corpus={s.corpus} loaded={s.corpusLoaded} error={s.corpusError} onRetry={() => store.retryHistory()} disabled={phase !== "live" || replaying} onReplay={onReplay}
           reason={phase !== "live" ? "Needs a connected target" : replaying ? "A replay is running" : undefined} />
@@ -166,6 +167,7 @@ export function LineScreen() {
           </Panel>
           <Panel className="order-6 md:order-none" title="Command log" stamp={stamp} bodyClassName={bodyCls}>
             <CommandSummary assets={assets} live={live} stale={stale} eventHref={lastEv ? `/events/${encodeURIComponent(lastEv)}` : live ? undefined : "/events"} />
+            {!stale && live?.phase !== "running" && assets.some((x) => assetStatus(x.state) === "safe") && <ResetNote />}
           </Panel>
         </div>
       </div>
@@ -195,5 +197,19 @@ function LineSkeleton() {
         </div>
       </div>
     </Loading>
+  );
+}
+
+/**
+ * H2a (security gate 1): no reset is sent from the console. A forced reset is root-only and target-local; assets
+ * accept it only when the detector is lost. This replaces any reset control with the command to run.
+ */
+function ResetNote() {
+  return (
+    <p data-testid="reset-note" className="mt-3 border-t border-divider pt-3 text-body text-ink-2">
+      Assets hold their safe state until a reset, and resets are not sent from this console. On the target, as root:{" "}
+      <code className="whitespace-nowrap font-mono text-ink">/data/quakestop/bin/qsctl reset</code>; a forced reset (
+      <code className="whitespace-nowrap font-mono text-ink">qsctl reset force</code>) is accepted only when the detector is lost.
+    </p>
   );
 }

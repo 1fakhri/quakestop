@@ -37,7 +37,7 @@ type Phase =
   | { k: "sending" }
   // fromRev: the revision active when the save was sent; patch: what it asked for. Only a later revision that
   // carries the patch is "applied", only a later rejected_rev is "rejected"; a hello means "reconnected, check".
-  | { k: "pending"; fromN: number; fromRev?: number; patch: Record<string, number | boolean>; slow: boolean; reconnected: boolean; detail?: string }
+  | { k: "pending"; fromN: number; fromRev?: number; patch: Record<string, number | boolean>; slow: boolean; reconnected: boolean; detail?: string; deferredRev?: number }
   | { k: "applied"; rev?: number; hash: string }
   | { k: "rejected"; rev?: number; keptRev?: number; detail?: string }
   | { k: "refused"; message: string };
@@ -48,7 +48,7 @@ function refusal(r: CmdResult): string {
   if (r.error === "E_ARG") return "The target refused these settings (E_ARG): statusd checks the same ranges and rules, and one of them failed. Nothing was changed.";
   if (r.error === "E_BUSY") return `The target is busy${r.detail ? ` (${r.detail})` : ": a replay or drill is running"}. Save again when it ends. Nothing was changed.`;
   if (r.status === 503 || r.status === 0) return "The QNX target is not connected. Nothing was changed.";
-  if (r.status === 401) return "The bridge refused the console key. Reload the console.";
+  if (r.status === 401) return "The bridge session ended (the bridge restarted). Open the link run-quakestop.sh printed.";
   return `The save failed (${r.error ?? `HTTP ${r.status}`}). Nothing was changed.`;
 }
 
@@ -86,18 +86,20 @@ export function SettingsForm({ info, stations, blocked, onSave, onValidate, full
   }, [info]);
 
   useEffect(() => {
-    if (phase.k !== "pending" || phase.slow) return;
+    if (phase.k !== "pending" || phase.slow || phase.deferredRev !== undefined) return;
     const id = setTimeout(() => setPhase((p) => (p.k === "pending" ? { ...p, slow: true } : p)), confirmMs);
     return () => clearTimeout(id);
   }, [phase, confirmMs]);
 
   const set = (k: string, v: string | boolean) => {
     setValues((prev) => ({ ...prev, [k]: v }));
+    setConfirming(false);
     if (phase.k === "applied" || phase.k === "refused" || phase.k === "rejected") setPhase({ k: "idle" });
   };
   const showErr = (k: string) => (attempted || touched[k]) && errors[k];
   // waiting blocks a second save only until the slow timeout or a reconnect; then retry or stop waiting
-  const busy = phase.k === "sending" || (phase.k === "pending" && !phase.slow && !phase.reconnected);
+  const [confirming, setConfirming] = useState(false);
+  const busy = phase.k === "sending" || (phase.k === "pending" && !phase.slow && !phase.reconnected && phase.deferredRev === undefined);
   const canSave = dirty && !blocked && !busy;
   // invalid values: the button looks disabled but stays focusable; pressing it moves focus to the first error (M23)
   const invalid = canSave && Object.keys(errors).length > 0;
@@ -112,6 +114,13 @@ export function SettingsForm({ info, stations, blocked, onSave, onValidate, full
       return;
     }
     if (!canSave) return;
+    // M3: Save and apply only arms the save; the confirm step in the footer sends it
+    setConfirming(true);
+  };
+
+  const send = async () => {
+    setConfirming(false);
+    if (!canSave || Object.keys(errors).length > 0) return;
     // captured before the reply: the settings line can arrive first
     const fromN = info?.n ?? 0;
     const fromRev = info?.rev ?? targetRev;
@@ -139,7 +148,12 @@ export function SettingsForm({ info, stations, blocked, onSave, onValidate, full
       setPhase({ k: "rejected", rev: info.rejectedRev, keptRev: info.rev, detail: info.detail });
       return;
     }
-    if (info.rejectedRev === undefined && later(info.rev) && carriesPatch(info.values, phase.patch)) {
+    // H2b: a valid revision held until the open event closes: saved, not yet applied (the plain line follows)
+    if (info.rejectedRev === undefined && later(info.deferredRev) && phase.deferredRev === undefined) {
+      setPhase({ ...phase, deferredRev: info.deferredRev });
+      return;
+    }
+    if (info.rejectedRev === undefined && info.deferredRev === undefined && later(info.rev) && carriesPatch(info.values, phase.patch)) {
       setPhase({ k: "applied", rev: info.rev, hash: info.hash });
       setValues(formFrom(info.values));
       setTouched({});
@@ -220,6 +234,19 @@ export function SettingsForm({ info, stations, blocked, onSave, onValidate, full
               "No changes. The form shows the settings active on the target."
             )}
           </p>
+          {confirming && canSave ? (
+            <div data-testid="settings-confirm" role="group" aria-label="Confirm the save" className="flex flex-wrap items-center justify-end gap-2">
+              <span className="text-body text-ink">
+                Apply {changed.length === 1 ? "this change" : `these ${changed.length} changes`} to the detector on the target?
+              </span>
+              <Button variant="primary" onClick={() => void send()} autoFocus>
+                Apply
+              </Button>
+              <Button variant="ghost" onClick={() => setConfirming(false)}>
+                Back
+              </Button>
+            </div>
+          ) : (
           <div className="flex items-center justify-end gap-2">
             {dirty && !busy && (
               <Button variant="ghost" onClick={discard}>
@@ -239,6 +266,7 @@ export function SettingsForm({ info, stations, blocked, onSave, onValidate, full
               Save and apply
             </Button>
           </div>
+          )}
         </div>
       </div>
     </form>
@@ -258,6 +286,21 @@ function Outcome({
   onRun: () => void;
   onStopWaiting: () => void;
 }) {
+  if (phase.k === "pending" && phase.deferredRev !== undefined) {
+    return (
+      <div data-testid="settings-deferred" role="status" className="mb-3 flex items-start gap-2 rounded-panel border border-hairline bg-raised px-4 py-3 text-body">
+        <CircleNotchIcon size={16} weight={iconWeight(16)} className="mt-px shrink-0 text-ink-2" aria-hidden />
+        <div className="min-w-0 flex-1">
+          <p className="text-em font-medium text-ink">
+            Saved · applies after the current event closes
+          </p>
+          <p className="mt-0.5 text-ink-2">
+            The detector holds revision <span className="font-mono text-ink">{phase.deferredRev}</span> while an event is open, so a decision in progress keeps the settings it started with. The active values stay as shown until then.
+          </p>
+        </div>
+      </div>
+    );
+  }
   if (phase.k === "sending" || phase.k === "pending") {
     const pending = phase.k === "pending";
     const reconnected = pending && phase.reconnected;

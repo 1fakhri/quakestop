@@ -33,6 +33,8 @@ function describe(e: CorpusEvent): string {
 export function ReplayPicker({ corpus, loaded, error: loadError, onRetry, disabled, reason, onReplay }: ReplayPickerProps) {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
+  // M3: picking a recording only arms it; the confirm step below sends the replay
+  const [armed, setArmed] = useState<CorpusEvent | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -53,12 +55,15 @@ export function ReplayPicker({ corpus, loaded, error: loadError, onRetry, disabl
     setError(null);
     const r = await onReplay(id);
     setBusy(null);
-    if (r.ok) setOpen(false);
+    if (r.ok) {
+      setOpen(false);
+      setArmed(null);
+    }
     else setError(r.status === 503 ? "The target is not connected." : r.status === 0 ? "The bridge is not reachable." : ERR[r.error ?? ""] ?? `Refused (${r.error ?? r.status}).`);
   };
 
   return (
-    <Popover.Root open={open} onOpenChange={(o) => { setOpen(o); if (!o) setError(null); }}>
+    <Popover.Root open={open} onOpenChange={(o) => { setOpen(o); if (!o) { setError(null); setArmed(null); } }}>
       {disabled && reason && <span data-testid="replay-reason" className="hidden text-body text-ink-2 sm:inline">{reason}</span>}
       <Popover.Trigger asChild>
         <Button variant="primary" disabled={disabled} aria-keyshortcuts="R" aria-describedby={disabled && reason ? "replay-reason" : undefined}>
@@ -99,10 +104,28 @@ export function ReplayPicker({ corpus, loaded, error: loadError, onRetry, disabl
               </div>
             ) : corpus.length === 0 ? (
               <p className="px-4 py-3 text-body text-ink-2">No recordings found. Build the corpus first (corpus/README).</p>
+            ) : armed ? (
+              <div data-testid="replay-confirm" className="flex flex-col gap-3 px-4 py-3">
+                <div>
+                  <p className="text-body font-medium text-ink">Replay {describe(armed) || armed.id} on the target?</p>
+                  <p className="font-mono text-[12px] leading-4 text-ink-3">{armed.id}</p>
+                  <p className="mt-2 text-body text-ink-2">
+                    The recording plays at real speed{armed.duration_s ? <> (<span className="font-mono">{Math.round(armed.duration_s)} s</span>)</> : null}. If the detector decides, every asset on the line takes the command.
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <Button variant="primary" onClick={() => void pick(armed.id)} disabled={busy !== null} autoFocus>
+                    {busy ? "Starting…" : "Replay"}
+                  </Button>
+                  <Button variant="ghost" onClick={() => setArmed(null)} disabled={busy !== null}>
+                    Back
+                  </Button>
+                </div>
+              </div>
             ) : (
               <>
-                {heroes.length > 0 && <Group title="Hero events" items={heroes} busy={busy} onPick={pick} />}
-                {rest.length > 0 && <Group title="Validation set" items={rest} busy={busy} onPick={pick} />}
+                {heroes.length > 0 && <Group title="Hero events" items={heroes} busy={busy} onPick={(id) => setArmed(corpus.find((c) => c.id === id) ?? null)} />}
+                {rest.length > 0 && <Group title="Validation set" items={rest} busy={busy} onPick={(id) => setArmed(corpus.find((c) => c.id === id) ?? null)} />}
               </>
             )}
           </div>

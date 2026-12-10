@@ -46,7 +46,7 @@ export const GROUPS: FieldGroup[] = [
     note: "Estimated intensity at the line (on-site τc–Pd estimate, Worden et al. 2012 MMI).",
     fields: [
       { key: "mmi_slow", label: "Slow trains at MMI", step: 0.5, helper: "Level 1: trains slow to the slow-order speed." },
-      { key: "mmi_stop", label: "Stop the line at MMI", step: 0.5, helper: "Level 2: every asset goes to its safe state. At least the slow threshold." },
+      { key: "mmi_stop", label: "Stop the line at MMI", step: 0.5, helper: "Level 2: every asset goes to its safe state. Above the slow threshold." },
     ],
   },
   {
@@ -116,7 +116,7 @@ export function validateForm(v: FormValues, ctx: { stations: number }): Record<s
   if (num.sta_s !== undefined && num.lta_s !== undefined && num.lta_s < 5 * num.sta_s) err.lta_s = `Must be at least 5 × STA (${trimNum(5 * num.sta_s)} s).`;
   if (num.trigger_ratio !== undefined && num.detrig_ratio !== undefined && num.detrig_ratio >= num.trigger_ratio)
     err.detrig_ratio = `Must be below the trigger ratio (${trimNum(num.trigger_ratio)}).`;
-  if (num.mmi_slow !== undefined && num.mmi_stop !== undefined && num.mmi_stop < num.mmi_slow) err.mmi_stop = `Must be at least the slow threshold (MMI ${trimNum(num.mmi_slow)}).`;
+  if (num.mmi_slow !== undefined && num.mmi_stop !== undefined && num.mmi_stop <= num.mmi_slow) err.mmi_stop = `Must be above the slow threshold (MMI ${trimNum(num.mmi_slow)}).`;
   if (num.vote_k !== undefined && ctx.stations > 0 && num.vote_k > ctx.stations)
     err.vote_k = `At most the number of stations (${ctx.stations} stations).`;
   return err;

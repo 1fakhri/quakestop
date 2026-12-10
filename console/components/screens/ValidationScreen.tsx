@@ -11,6 +11,7 @@ import { shortHash } from "@/lib/settings";
 import type { CorpusEvent, SetEventView, ValidationRunView } from "@/lib/types";
 import { ValidationSummary, type PlannedCounts } from "../ValidationSummary";
 import { FirstRun } from "../EmptyTarget";
+import { ConfirmButton } from "../Confirm";
 import { ValidationTable } from "../ValidationTable";
 import { Button, Loading, Panel, Skel } from "../ui";
 import { StatusIcon, iconWeight } from "../Status";
@@ -164,18 +165,22 @@ function Progress({ run, rows, now, onStop, canStop }: { run: ValidationRunView;
             replaying <span className="font-mono text-ink">{run.current}</span>
           </p>
         )}
-        <Button
-          className="sm:ml-auto"
-          disabled={!canStop || stopping}
-          onClick={async () => {
-            setStopping(true);
-            const r = await onStop();
-            if (!r.ok) setStopping(false);
-          }}
-        >
-          <StopIcon size={14} weight={iconWeight(14)} aria-hidden />
-          {stopping ? "Stopping…" : "Stop run"}
-        </Button>
+        <span className="sm:ml-auto">
+          <ConfirmButton
+            testId="stop-run"
+            disabled={!canStop || stopping}
+            question="Stop the run? The event in progress is left unscored."
+            confirmLabel="Stop run"
+            onConfirm={async () => {
+              setStopping(true);
+              const r = await onStop();
+              if (!r.ok) setStopping(false);
+            }}
+          >
+            <StopIcon size={14} weight={iconWeight(14)} aria-hidden />
+            {stopping ? "Stopping…" : "Stop run"}
+          </ConfirmButton>
+        </span>
       </div>
       <div className="mt-2 h-1 w-full overflow-hidden rounded-full bg-white/[0.08]" role="progressbar" aria-valuemin={0} aria-valuemax={run.planned} aria-valuenow={n} aria-label="Events scored">
         <div className="h-full rounded-full bg-ink transition-[width] duration-200" style={{ width: `${pct}%` }} />

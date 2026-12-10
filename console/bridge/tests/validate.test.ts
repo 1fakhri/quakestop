@@ -52,16 +52,17 @@ describe("validateCommand", () => {
     expect(ok("settings", [{ "bad key!": 1 }])).toBe(false);
     expect(ok("settings", [{ vote_k: 1 }, { vote_k: 2 }])).toBe(false);
   });
-  it("reset takes no args or exactly [\"force\"]", () => {
+  it("reset takes no args; a forced reset is refused as target-local (H2a)", () => {
     expect(ok("reset", [])).toBe(true);
-    expect(ok("reset", ["force"])).toBe(true);
+    expect(validateCommand("reset", ["force"])).toEqual({ ok: false, error: "E_ARG", detail: "force reset is target-local (qsctl)" });
     expect(ok("reset", ["FORCE"])).toBe(false);
     expect(ok("reset", ["force", "force"])).toBe(false);
     expect(ok("reset", [1])).toBe(false);
   });
   it("validate is the bridge's: never forwarded to statusd", () => {
     expect(validateStatusdCommand("validate", ["validation"])).toEqual({ ok: false, error: "E_CMD" });
-    expect(validateStatusdCommand("reset", ["force"]).ok).toBe(true);
+    expect(validateStatusdCommand("reset", ["force"]).ok).toBe(false);
+    expect(validateStatusdCommand("reset", []).ok).toBe(true);
     expect(validateStatusdCommand("replay", ["a"]).ok).toBe(true);
   });
   it("settings: statusd's keys with the detector's ranges, nothing else", () => {
@@ -69,8 +70,8 @@ describe("validateCommand", () => {
       ["detrig_ratio", "event_close_s", "glitch_veto", "lta_s", "mmi_slow", "mmi_stop", "spike_veto", "sta_s", "trigger_ratio", "vote_k", "vote_window_s"],
     );
     const edges: [string, number, number][] = [
-      ["sta_s", 0.05, 2], ["lta_s", 2, 120], ["trigger_ratio", 1.5, 50], ["detrig_ratio", 1, 50], ["vote_k", 1, 32],
-      ["vote_window_s", 0.5, 30], ["mmi_slow", 1, 10], ["mmi_stop", 1, 12], ["event_close_s", 5, 600],
+      ["sta_s", 0.05, 2], ["lta_s", 2, 120], ["trigger_ratio", 2, 10], ["detrig_ratio", 1, 10], ["vote_k", 1, 32],
+      ["vote_window_s", 0.5, 30], ["mmi_slow", 3, 6], ["mmi_stop", 4, 7], ["event_close_s", 5, 600],
     ];
     for (const [k, lo, hi] of edges) {
       expect(ok("settings", [{ [k]: lo }])).toBe(true);
@@ -88,6 +89,19 @@ describe("validateCommand", () => {
     expect(ok("settings", [{ mode: 1 }])).toBe(false);               // not a setting
     expect(ok("settings", [{ trig_ratio: 5 }])).toBe(false);         // the conf key, not the wire key
     expect(ok("settings", [{ vote_k: 2, sta_s: 0.2, lta_s: 10, trigger_ratio: 5, mmi_stop: 4 }])).toBe(true);
+  });
+  it("H2b: no setting can disable or force a stop", () => {
+    expect(ok("settings", [{ mmi_stop: 12 }])).toBe(false);      // would disable stops
+    expect(ok("settings", [{ mmi_stop: 1 }])).toBe(false);       // would force them
+    expect(ok("settings", [{ trigger_ratio: 50 }])).toBe(false);
+    expect(ok("settings", [{ trigger_ratio: 1.5 }])).toBe(false);
+    expect(ok("settings", [{ mmi_slow: 7 }])).toBe(false);
+    // cross-key rules a patch carries both sides of
+    expect(ok("settings", [{ mmi_slow: 5, mmi_stop: 5 }])).toBe(false); // stop must be above slow
+    expect(ok("settings", [{ mmi_slow: 4.5, mmi_stop: 5 }])).toBe(true);
+    expect(ok("settings", [{ trigger_ratio: 4, detrig_ratio: 4 }])).toBe(false);
+    expect(ok("settings", [{ trigger_ratio: 4, detrig_ratio: 2 }])).toBe(true);
+    expect(ok("settings", [{ sta_s: 1, lta_s: 4 }])).toBe(false);
   });
   it("rejects oversized serialised lines with E_SIZE", () => {
     expect(validateCommand("settings", [{ k: 1 }], "x".repeat(MAX_LINE + 1))).toEqual({ ok: false, error: "E_SIZE" });

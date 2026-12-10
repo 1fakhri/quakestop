@@ -14,19 +14,20 @@ export const VALIDATION_CLASSES = ["local_stop", "local_no_stop", "teleseism", "
 export type ValidationClass = (typeof VALIDATION_CLASSES)[number];
 
 // Settings schema: exactly statusd's (target/statusd/cmd.c), whose per-key ranges are the detector's
-// (qs_det_settings_validate). Cross-key rules (lta_s >= 5 * sta_s, detrig_ratio < trigger_ratio,
-// mmi_stop >= mmi_slow, vote_k <= stations) are statusd's: it merges the patch into the active
-// settings and answers E_ARG.
+// (qs_det_settings_validate), tightened at security gate 1 (H2b) so no setting can disable or force a stop.
+// Cross-key rules (lta_s >= 5 * sta_s, detrig_ratio < trigger_ratio, mmi_stop > mmi_slow, vote_k <= stations)
+// are statusd's: it merges the patch into the active settings and answers E_ARG. The bridge also checks the ones
+// a patch carries both sides of (crossKeyOk), and vote_k against the target's station count (server.ts).
 type Kind = "num" | "int" | "bool";
 export const SETTINGS_SCHEMA: Record<string, { kind: Kind; range: [number, number] }> = {
   sta_s: { kind: "num", range: [0.05, 2] },
   lta_s: { kind: "num", range: [2, 120] },
-  trigger_ratio: { kind: "num", range: [1.5, 50] },
-  detrig_ratio: { kind: "num", range: [1, 50] },
+  trigger_ratio: { kind: "num", range: [2, 10] },
+  detrig_ratio: { kind: "num", range: [1, 10] },
   vote_k: { kind: "int", range: [1, 32] },
   vote_window_s: { kind: "num", range: [0.5, 30] },
-  mmi_slow: { kind: "num", range: [1, 10] },
-  mmi_stop: { kind: "num", range: [1, 12] },
+  mmi_slow: { kind: "num", range: [3, 6] },
+  mmi_stop: { kind: "num", range: [4, 7] },
   event_close_s: { kind: "num", range: [5, 600] },
   spike_veto: { kind: "bool", range: [0, 1] },
   glitch_veto: { kind: "bool", range: [0, 1] },
@@ -35,8 +36,20 @@ export const SETTINGS_RANGES: Record<string, [number, number]> = Object.fromEntr
   Object.entries(SETTINGS_SCHEMA).map(([k, v]) => [k, v.range]),
 );
 
-export type Validated = { ok: true; cmd: string; args: unknown[] } | { ok: false; error: ErrorCode };
+export type Validated = { ok: true; cmd: string; args: unknown[] } | { ok: false; error: ErrorCode; detail?: string };
 const bad = (error: ErrorCode): Validated => ({ ok: false, error });
+/** H2a: a forced reset is root-only, from qsctl on the target; neither statusd TCP nor the bridge takes it. */
+export const FORCE_RESET_DETAIL = "force reset is target-local (qsctl)";
+
+/** The cross-key rules a patch carries both sides of (statusd re-checks them on the merged settings). */
+export function crossKeyOk(v: Record<string, unknown>): boolean {
+  const n = (k: string) => (typeof v[k] === "number" ? (v[k] as number) : undefined);
+  const sta = n("sta_s"), lta = n("lta_s"), trig = n("trigger_ratio"), detrig = n("detrig_ratio"), slow = n("mmi_slow"), stop = n("mmi_stop");
+  if (sta !== undefined && lta !== undefined && lta < 5 * sta) return false;
+  if (trig !== undefined && detrig !== undefined && !(detrig < trig)) return false;
+  if (slow !== undefined && stop !== undefined && !(stop > slow)) return false;
+  return true;
+}
 
 function validSettings(v: unknown): boolean {
   if (typeof v !== "object" || v === null || Array.isArray(v)) return false;
@@ -54,7 +67,7 @@ function validSettings(v: unknown): boolean {
     if (kind === "int" && !Number.isInteger(x)) return false;
     if (x < range[0] || x > range[1]) return false;
   }
-  return true;
+  return crossKeyOk(v as Record<string, unknown>);
 }
 
 /** `rawLine` (optional) is the serialised request, checked against the 16 KB cap. */
@@ -66,7 +79,8 @@ export function validateCommand(cmd: unknown, args: unknown, rawLine?: string): 
     case "stop":
       return args.length === 0 ? { ok: true, cmd, args } : bad("E_ARG");
     case "reset":
-      return args.length === 0 || (args.length === 1 && args[0] === "force") ? { ok: true, cmd, args } : bad("E_ARG");
+      if (args.length === 1 && args[0] === "force") return { ok: false, error: "E_ARG", detail: FORCE_RESET_DETAIL };
+      return args.length === 0 ? { ok: true, cmd, args } : bad("E_ARG");
     case "replay":
       return args.length === 1 && typeof args[0] === "string" && ID_RE.test(args[0]) ? { ok: true, cmd, args } : bad("E_ARG");
     case "validate": {
