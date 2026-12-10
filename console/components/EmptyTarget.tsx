@@ -4,6 +4,7 @@ import { useState } from "react";
 import { ArrowClockwiseIcon, CheckIcon, CopyIcon } from "@phosphor-icons/react";
 import { StatusIcon, iconWeight } from "./Status";
 import { Button } from "./ui";
+import { useConsole, useConsoleStore } from "./ConsoleProvider";
 
 export interface EmptyTargetProps {
   statusdAddr: string;
@@ -13,7 +14,23 @@ export interface EmptyTargetProps {
   onCheckAgain: () => void;
 }
 
-export function EmptyTarget({ statusdAddr, bridgeAddr, bridgeUp, authFailed, onCheckAgain }: EmptyTargetProps) {
+/** The one first-run treatment every screen shows when no target was seen this session (UI gate 1 minor). */
+export function FirstRun({ what }: { what?: string }) {
+  const s = useConsole();
+  const { store, config } = useConsoleStore();
+  return (
+    <EmptyTarget
+      statusdAddr={config.statusdAddr}
+      bridgeAddr={`127.0.0.1:${config.bridgePort}`}
+      bridgeUp={s.bridge === "open"}
+      authFailed={s.conn?.status === "auth_failed"}
+      onCheckAgain={() => store.retryNow()}
+      what={what}
+    />
+  );
+}
+
+export function EmptyTarget({ statusdAddr, bridgeAddr, bridgeUp, authFailed, onCheckAgain, what }: EmptyTargetProps & { what?: string }) {
   const [checking, setChecking] = useState(false);
   return (
     <section aria-labelledby="empty-title" className="max-w-[680px] rounded-panel border border-hairline bg-panel p-6">
@@ -21,6 +38,7 @@ export function EmptyTarget({ statusdAddr, bridgeAddr, bridgeUp, authFailed, onC
       <h2 id="empty-title" className="mt-2 text-title font-medium text-ink">No QNX target connected</h2>
       <p className="mt-2 max-w-[60ch] text-em text-ink-2">
         The console only shows what the QNX target reports. Start the target and this screen fills in on its own.
+        {what && <> {what}</>}
       </p>
 
       <ol className="mt-6 flex flex-col divide-y divide-divider border-y border-divider">
@@ -57,7 +75,7 @@ function Step({ n, title, detail, command, status }: { n: number; title: string;
       <div className="min-w-0">
         <p className="text-body font-medium text-ink">{title}</p>
         <p className="mt-0.5 text-body text-ink-2">{detail}</p>
-        <div className="mt-2 flex max-w-full items-center gap-2 rounded-control border border-hairline bg-page py-1 pl-3 pr-1">
+        <div className="mt-2 flex max-w-full items-center gap-2 rounded-control border border-control-border bg-page py-1 pl-3 pr-1">
           <code className="min-w-0 flex-1 truncate font-mono text-body text-ink">{command}</code>
           <button
             type="button"
@@ -68,7 +86,7 @@ function Step({ n, title, detail, command, status }: { n: number; title: string;
               });
             }}
             aria-label={`Copy ${command}`}
-            className="grid h-7 w-7 place-items-center rounded-control text-ink-3 hover:bg-white/5 hover:text-ink"
+            className="grid h-7 w-7 place-items-center rounded-control text-ink-2 hover:bg-white/5 hover:text-ink"
           >
             {copied ? <CheckIcon size={14} weight={iconWeight(14)} aria-hidden /> : <CopyIcon size={14} weight={iconWeight(14)} aria-hidden />}
           </button>

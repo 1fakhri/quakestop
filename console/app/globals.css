@@ -13,9 +13,14 @@
   --color-hairline: rgba(255, 255, 255, 0.08);
   --color-divider: rgba(255, 255, 255, 0.06);
   --color-ink: #ededee;
-  --color-ink-2: #9a9ca3;
-  --color-ink-3: #82858e;
+  --color-ink-2: #a9abb2;
+  --color-ink-3: #8e919a;
   --color-ink-off: #5a5e67;
+  /* inputs, checkboxes, secondary buttons, segmented controls (>= 3:1, WCAG 1.4.11); panel hairlines are exempt */
+  --color-control-border: #6b6f78;
+  --color-control-off: #3a3d42;
+  --color-btn: #2a2d32;
+  --color-btn-hover: #33373d;
   --color-warning: #fbb315;
   --color-critical: #dc3c3d;
   --color-good: #0aac23;
@@ -78,6 +83,15 @@
   }
 }
 
+/* stale (last-known) content: ink-2 on a diagonal hatch, never opacity (UI gate 1, B1) */
+@utility stale-hatch {
+  background-image: repeating-linear-gradient(135deg, rgba(255, 255, 255, 0.035) 0 1px, transparent 1px 6px);
+}
+/* hatched 4 px top border: the console is not in live mode (replay or drill) */
+@utility mode-hatch {
+  background-image: repeating-linear-gradient(135deg, #a9abb2 0 3px, transparent 3px 7px);
+}
+
 /* micro labels: uppercase, tracked */
 @utility label-micro {
   font-size: 11px;
@@ -86,6 +100,16 @@
   text-transform: uppercase;
   color: var(--color-ink-3);
   font-weight: 500;
+}
+
+/* 1 Hz heartbeat on a running process's dot: data (the supervisor's tick), not decoration */
+@keyframes qs-heartbeat {
+  0%, 100% { opacity: 1; }
+  12% { opacity: 0.35; }
+  30% { opacity: 1; }
+}
+.qs-heartbeat {
+  animation: qs-heartbeat 1s steps(1, end) infinite;
 }
 
 @media (prefers-reduced-motion: reduce) {

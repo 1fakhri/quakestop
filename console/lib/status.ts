@@ -55,6 +55,7 @@ export const STATUS_LABEL: Record<StatusKind, string> = {
   safe: "Safe state",
   fault: "Fault",
   degraded: "Protection degraded",
+  unknown: "Unknown",
 };
 
 export const LEVEL_LABEL: Record<Level, string> = { 0: "No action", 1: "Slow", 2: "Stop" };

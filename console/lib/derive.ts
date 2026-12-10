@@ -1,8 +1,10 @@
 // Selectors: what the screens show, derived from ConsoleState.
 import type { ConsoleState } from "./ws";
-import type { AssetView, LineStation, StatusKind } from "./types";
+import type { AssetView, CorpusEvent, LineStation, StatusKind } from "./types";
 import { assetStatus, SAFE_STATES } from "./status";
-import { fmtRel, nsDiffS, nsToMs } from "./format";
+import { fmtClock, fmtRel, nsDiffS, nsToMs } from "./format";
+import type { ProcsInfo } from "./procs";
+import { procRow } from "./drills";
 import type { TargetInfo } from "@/components/StatusStrip";
 
 export type Phase = "loading" | "first-run" | "live" | "stale";
@@ -26,7 +28,9 @@ export function targetInfo(s: ConsoleState, addr: string): TargetInfo {
   if (c.status === "connected") {
     const tMs = nsToMs(s.state?.t);
     const lag = tMs !== undefined && s.stateAt !== undefined ? Math.max(0, s.stateAt - tMs) : undefined;
-    return { addr, status: "connected", lagMs: lag, connectedAt: s.connSince };
+    // uptime is hidden until the first heartbeat (a state line) after this connect (M4)
+    const beat = s.stateAt !== undefined && s.connSince !== undefined && s.stateAt >= s.connSince;
+    return { addr, status: "connected", lagMs: lag, connectedAt: beat ? s.connSince : undefined };
   }
   if (c.status === "disconnected" && !s.everConnected) return { addr, status: "connecting" };
   return {
@@ -49,21 +53,102 @@ export function commandedCounts(s: ConsoleState): { total: number; safe: number 
   return { total: ids.length, safe };
 }
 
-export function systemOf(s: ConsoleState): { kind: StatusKind; label: string } {
-  if (!s.everConnected) return { kind: "normal", label: "No target" };
+export interface SystemView {
+  kind: StatusKind;
+  label: string;
+  /** the pill links here (process faults link to Processes & drills) */
+  href?: string;
+  /** while stale: what the line showed last, and when */
+  lastKnown?: { kind: StatusKind; label: string; at?: number };
+}
+
+/** Supervisor processes in a fault state (dead, crash-restarting, backoff, restart storm). Run-once processes
+ *  (replayer, CPU hog) that are not running are idle, not faulted; that needs the shipped procs.conf. */
+export function processFaults(s: ConsoleState, procs?: ProcsInfo): string[] {
+  const conf = new Map((procs?.procs ?? []).map((c) => [c.name, c]));
+  return Object.values(s.processes)
+    .filter((p) => procRow(p, conf.get(p.name) ?? inferConf(p.name)).kind === "fault")
+    .map((p) => p.name)
+    .sort();
+}
+
+/** A process row (state kind + label) with the shipped procs.conf, or the run-once roles by name without it. */
+export function procView(p: Parameters<typeof procRow>[0], procs?: ProcsInfo) {
+  return procRow(p, procs?.procs.find((c) => c.name === p.name) ?? inferConf(p.name));
+}
+
+/** Without procs.conf: the run-once roles by their shipped names. */
+function inferConf(name: string) {
+  if (/^(qs_)?replayer$/.test(name)) return { name, role: "replayer", restart: "never" as const, optional: false };
+  if (/^(qs_)?hog$/.test(name)) return { name, role: "hog", restart: "never" as const, optional: false };
+  return undefined;
+}
+
+/** Asset ids whose controller process is faulted (B3: the twin marks that asset serious). */
+export function faultedAssets(s: ConsoleState, procs?: ProcsInfo): Set<string> {
+  const conf = new Map((procs?.procs ?? []).map((c) => [c.name, c]));
+  const out = new Set<string>();
+  for (const name of processFaults(s, procs)) {
+    const c = conf.get(name);
+    const id = c?.asset ?? (c && c.role !== "asset" ? undefined : /^asset[-_](.+)$/.exec(name)?.[1]);
+    if (id) out.add(id);
+  }
+  return out;
+}
+
+/** What the line is doing, from live data only (no staleness applied). */
+function liveSystem(s: ConsoleState, procs?: ProcsInfo): SystemView {
   const assets = assetList(s);
   if (assets.some((a) => assetStatus(a.state) === "fault" && a.state !== "unknown")) return { kind: "fault", label: "Fault" };
   if (assets.some((a) => assetStatus(a.state) === "degraded")) return { kind: "degraded", label: "Protection degraded" };
   const level = Math.max(s.state?.level ?? 0, s.live?.phase === "running" ? s.live.decision?.level ?? 0 : 0);
   const c = commandedCounts(s);
+  let safeNow = false;
   if (level >= 1 || (s.live?.decision?.level ?? 0) >= 1) {
-    if (c.total > 0 && c.safe === c.total) return { kind: "safe", label: "Safe state" };
-    if (level >= 1) return { kind: "decision", label: level === 2 ? "Decision · stop" : "Decision · slow" };
+    if (c.total > 0 && c.safe === c.total) safeNow = true;
+    else if (level >= 1) return { kind: "decision", label: level === 2 ? "Decision · stop" : "Decision · slow" };
   }
-  if (s.state?.detecting || (s.live?.phase === "running" && s.live.triggers.length > 0)) return { kind: "detecting", label: "Detecting" };
+  if (!safeNow && (s.state?.detecting || (s.live?.phase === "running" && s.live.triggers.length > 0))) return { kind: "detecting", label: "Detecting" };
+  const faults = processFaults(s, procs);
+  if (faults.length) return { kind: "fault", label: `Fault · ${faults.length} ${faults.length === 1 ? "process" : "processes"}`, href: "/processes" };
   // after a reload no event is in this session, but the line may still hold its safe state
-  if (assets.some((a) => assetStatus(a.state) === "safe")) return { kind: "safe", label: "Safe state" };
+  if (safeNow || assets.some((a) => assetStatus(a.state) === "safe")) return { kind: "safe", label: "Safe state" };
   return { kind: "normal", label: "Normal" };
+}
+
+/**
+ * The strip pill. Stale data is never green or safe (B1): once the target is lost the pill reads
+ * "Unknown · last known: <state> <time>".
+ */
+export function systemOf(s: ConsoleState, procs?: ProcsInfo): SystemView {
+  if (!s.everConnected) return { kind: "unknown", label: "No target" };
+  const sys = liveSystem(s, procs);
+  if (phaseOf(s) !== "stale") return sys;
+  const at = s.lastDataAt;
+  return {
+    kind: "unknown",
+    label: `Unknown · last known: ${sys.label.toLowerCase()}${at !== undefined ? ` ${fmtClock(at)}` : ""}`,
+    lastKnown: { kind: sys.kind, label: sys.label, at },
+  };
+}
+
+export type ConsoleMode = "live" | "replay" | "drill";
+
+/** B2: a drill (which runs replays) outranks a replay; anything else is live. */
+export function modeOf(s: ConsoleState): ConsoleMode {
+  if (s.drills.some((d) => d.status === "running")) return "drill";
+  if (s.replaying || (s.live?.phase === "running" && !!s.live.corpus_id)) return "replay";
+  return "live";
+}
+
+/** M13: a recorded event's human title from the corpus manifest (magnitude, site, date); the id stays secondary. */
+export function corpusTitle(corpusId: string | undefined, corpus: CorpusEvent[]): { title: string; short: string } | undefined {
+  if (!corpusId) return undefined;
+  const c = corpus.find((x) => x.id === corpusId);
+  if (!c || c.mag === undefined || !c.site) return undefined;
+  const short = `M${c.mag.toFixed(1)} ${c.site}`;
+  const date = c.origin_time && /^\d{4}-\d{2}-\d{2}/.test(c.origin_time) ? c.origin_time.slice(0, 10) : undefined;
+  return { title: date ? `${short} · ${date}` : short, short };
 }
 
 /** Metro stations: hello.line if statusd sends it, else derived from the assets' station ids (evenly spaced). */
@@ -82,7 +167,7 @@ export function eventClock(s: ConsoleState): string | undefined {
   if (!live) return undefined;
   const origin = live.triggers[0]?.t_trigger ?? live.started_wall_ns;
   if (live.phase === "ended") return undefined;
-  return fmtRel(nsDiffS(origin, s.state?.t), 1);
+  return fmtRel(nsDiffS(origin, s.state?.t), 2);
 }
 
 export const isDevFixture = (s: ConsoleState) => s.hello?.source === "dev-fixture";

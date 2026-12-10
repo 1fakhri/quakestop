@@ -68,14 +68,14 @@ export function fmtClock(ms: number | undefined | null): string {
   return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
 }
 
+/** Uptime at a glance: "47 s", "12 m", "2 h 05 m" (M4). */
 export function fmtUptime(ms: number | undefined | null): string {
   if (!finite(ms) || ms < 0) return "–";
   const s = Math.floor(ms / 1000);
-  const h = Math.floor(s / 3600);
-  const m = Math.floor((s % 3600) / 60);
-  const sec = s % 60;
-  const p = (n: number) => String(n).padStart(2, "0");
-  return h > 0 ? `${h} h ${p(m)} m` : `${m} m ${p(sec)} s`;
+  if (s < 60) return `${s} s`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m} m`;
+  return `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, "0")} m`;
 }
 
 /** Nearest-rank percentile (p in 0..100) of a non-empty list. */

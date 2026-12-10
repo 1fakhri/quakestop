@@ -3,7 +3,7 @@
 import { useEffect, type ReactNode } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { NAV } from "@/lib/nav";
-import { eventClock, isDevFixture, systemOf, targetInfo } from "@/lib/derive";
+import { corpusTitle, eventClock, isDevFixture, modeOf, systemOf, targetInfo } from "@/lib/derive";
 import { useConsole, useConsoleStore } from "./ConsoleProvider";
 import { Rail } from "./Rail";
 import { StatusStrip } from "./StatusStrip";
@@ -50,8 +50,9 @@ export function Shell({ children }: { children: ReactNode }) {
     return () => window.removeEventListener("keydown", onKey);
   }, [router, path]);
 
-  const sys = systemOf(s);
+  const sys = systemOf(s, config.procs);
   const ev = eventClock(s);
+  const evName = ev ? corpusTitle(s.live?.corpus_id, s.corpus)?.short ?? s.live?.corpus_id ?? s.live?.event_id : undefined;
   return (
     <div className="flex min-h-[100dvh]">
       <Rail />
@@ -60,10 +61,12 @@ export function Shell({ children }: { children: ReactNode }) {
           <StatusStrip
             system={sys.kind}
             systemLabel={sys.label}
+            systemHref={sys.href}
+            consoleMode={modeOf(s)}
             mode={s.hello?.mode}
             target={targetInfo(s, config.statusdAddr)}
             eventClock={ev}
-            eventId={ev ? s.live?.corpus_id ?? s.live?.event_id : undefined}
+            eventName={evName}
             devFixture={isDevFixture(s) && s.conn?.status === "connected"}
           />
         </div>

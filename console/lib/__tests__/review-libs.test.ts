@@ -55,7 +55,7 @@ describe("protection_degraded", () => {
   });
   it("shows on the system pill", () => {
     const s: ConsoleState = {
-      ...initialState, everConnected: true, assetOrder: ["T1", "T2"],
+      ...initialState, everConnected: true, bridge: "open", conn: { status: "connected" }, hello: { type: "hello", seq: 0, t: "1", version: 1, boot_id: "b", mode: "dense", stations: [], assets: [] }, assetOrder: ["T1", "T2"],
       assets: { T1: { id: "T1", kind: "train", state: "protection_degraded", at: 0 }, T2: { id: "T2", kind: "train", state: "running", at: 0 } },
     };
     expect(systemOf(s)).toEqual({ kind: "degraded", label: "Protection degraded" });

@@ -1,5 +1,6 @@
 import { connection } from "next/server";
 import { readConsoleConfig } from "@/lib/server-config";
+import { readShippedProcs } from "@/lib/procs-server";
 import { ConsoleProvider } from "@/components/ConsoleProvider";
 import { Shell } from "@/components/Shell";
 
@@ -18,7 +19,7 @@ export default async function ConsoleLayout({ children }: { children: React.Reac
     );
   }
   return (
-    <ConsoleProvider config={{ bridgePort: cfg.bridgePort, consoleKey: cfg.consoleKey, statusdAddr: cfg.statusdAddr }}>
+    <ConsoleProvider config={{ bridgePort: cfg.bridgePort, consoleKey: cfg.consoleKey, statusdAddr: cfg.statusdAddr, procs: readShippedProcs() }}>
       <Shell>{children}</Shell>
     </ConsoleProvider>
   );

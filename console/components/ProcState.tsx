@@ -1,0 +1,30 @@
+"use client";
+// Process state marks (M26): running = a filled 6 px dot that ticks with the 1 Hz heartbeat; expected not running
+// (run-once processes between runs, optional binaries not installed) = a dashed circle; faults = the status icon.
+import type { StatusKind } from "@/lib/types";
+import { StatusIcon, STATUS_TINT } from "./Status";
+
+export type ProcMark = "running" | "idle" | "fault" | "planned";
+
+export function markOf(kind: StatusKind, label: string): ProcMark {
+  if (kind !== "normal") return "fault";
+  if (label.startsWith("Running")) return "running";
+  if (label.startsWith("Restarting")) return "planned";
+  return "idle";
+}
+
+export function ProcStatePill({ kind, label, stale = false }: { kind: StatusKind; label: string; stale?: boolean }) {
+  const mark = markOf(kind, label);
+  return (
+    <span data-status={kind} data-mark={mark} className={`inline-flex min-h-5 items-center gap-1.5 rounded-full ${mark === "fault" && !stale ? `px-2 ${STATUS_TINT[kind]} text-ink` : "text-ink-2"}`}>
+      {mark === "running" ? (
+        <span aria-hidden className={`h-1.5 w-1.5 shrink-0 rounded-full bg-ink-2 ${stale ? "" : "qs-heartbeat"}`} />
+      ) : mark === "fault" ? (
+        stale ? null : <StatusIcon kind={kind} size={12} />
+      ) : (
+        <span aria-hidden className="h-2 w-2 shrink-0 rounded-full border border-dashed border-ink-2" />
+      )}
+      <span>{label}</span>
+    </span>
+  );
+}

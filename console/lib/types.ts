@@ -3,7 +3,8 @@ export type Level = 0 | 1 | 2;
 export type AssetKind = "train" | "elevator" | "escalator" | "doors";
 /** ISA-101 status classes: color means state. */
 /** "degraded": an asset's watchdog tripped (`protection_degraded`): fault family, its own icon and label. */
-export type StatusKind = "normal" | "detecting" | "decision" | "safe" | "fault" | "degraded";
+/** "unknown": the data is stale (target lost): never shown green or safe (UI gate 1, B1). */
+export type StatusKind = "normal" | "detecting" | "decision" | "safe" | "fault" | "degraded" | "unknown";
 
 export interface WireLine {
   type: string;
