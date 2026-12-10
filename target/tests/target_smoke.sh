@@ -296,7 +296,7 @@ det_case() {
     "$BIN/qs_probe" listen qs/statusd $lis >"$TMP/$label.stat" 2>&1 & st_pid=$!; bg $st_pid
     "$BIN/qs_probe" listen qs/forecaster $lis >"$TMP/$label.fcst" 2>&1 & fc_pid=$!; bg $fc_pid
     "$BIN/qs_probe" listen qs/asset/probe 12 >"$TMP/$label.asset" 2>&1 & as_pid=$!; bg $as_pid
-    "$BIN/detector" -c "$CONF" -w "$WUID" -a probe $STS >"$TMP/$label.det" 2>&1 & det_pid=$!; bg $det_pid
+    "$BIN/detector" -c "$CONF" -w "$WUID" -G "${QS_SERVICE_GID:-1002}" -a probe $STS >"$TMP/$label.det" 2>&1 & det_pid=$!; bg $det_pid
     sleep 1
     kill -0 $det_pid 2>/dev/null || { bad "$label: detector died at start"; sed 's/^/       /' "$TMP/$label.det"; return 1; }
     $hook pre
@@ -375,9 +375,9 @@ section2() {
         [ "$(f2 esc_rej_r3 $S)" -ge 1 ] 2>/dev/null && grep -q 'kind=esc_rejected.*reason=3' "$TMP/A.det" \
             && ok "A: lower-level escalate after the stop ignored and logged (reason not higher)" || bad "A: lower escalate not rejected/logged"
         [ "$(f2 esc_acc $S)" = 0 ] && ok "A: no escalation accepted" || bad "A: an escalation was accepted"
-        grep -q "detector: start .* uid=1003 gid=1002 " "$TMP/A.det" \
-            && ok "A: detector dropped root after setup (uid 1003, gid 1002) and still reads settings + stations" \
-            || bad "A: detector start line has no uid=1003 gid=1002: $(grep 'detector: start' "$TMP/A.det")"
+        grep -q "detector: start .* uid=1003 gid=${QS_SERVICE_GID:-1002} " "$TMP/A.det" \
+            && ok "A: detector dropped root after setup (uid 1003, gid ${QS_SERVICE_GID:-1002}) and still reads settings + stations" \
+            || bad "A: detector start line has no uid=1003 gid=${QS_SERVICE_GID:-1002}: $(grep 'detector: start' "$TMP/A.det")"
         if grep -q FAIL "$TMP/A.uidpulse"; then bad "A: could not send pulses as uid $WUID: $(cat "$TMP/A.uidpulse")"
         elif [ "$(f2 pulse_dropped $S)" -ge 2 ] 2>/dev/null && grep -q 'kind=pulse_dropped' "$TMP/A.det" \
             && [ "$(f2 drop_euid $S)" = "$WUID" ] && [ "$(f2 drop_err $S)" = 0 ] \
@@ -501,7 +501,7 @@ case_F() {
 #     (root) while the event is on is refused (reset_refused, the asset stays in its safe state)
 #   5 after the detector closes the event: QS_PC_RESET (root) returns every asset to normal; a
 #     QS_PC_DECISION 2 and a QS_PC_RESET sent as the writer uid are dropped by the sender check, and
-#     so is a DECISION 2 sent as uid 1002 on a connection opened while still root (qs_probe
+#     so is a DECISION 2 sent as the service uid on a connection opened while still root (qs_probe
 #     --connect-first): the receiver judges the uid at send time, not at connect time
 # --------------------------------------------------------------------------------------------
 avar() { echo "$1" | sed 's/[^A-Za-z0-9_]/_/g'; }                 # asset id -> shell variable suffix
@@ -650,8 +650,8 @@ section3() {
     else bad "5: non-root reset not dropped"; sed 's/^/       /' "$TMP/s3.uid"; fi
     for a in $ASSETS; do "$BIN/qs_probe" pulse "qs/asset/$a" 8 0 >/dev/null 2>&1; done
     "$BIN/qs_probe" pulse "qs/asset/$T1" 2 2 "$WUID" >>"$TMP/s3.uid" 2>&1        # DECISION 2 as non-root: dropped
-    # connected as root, then setuid(1002) before sending: judged by the uid at send time, so dropped
-    "$BIN/qs_probe" pulse "qs/asset/$T1" 2 2 1002 --connect-first >"$TMP/s3.cf" 2>&1
+    # connected as root, then setuid(the service uid) before sending: judged by the uid at send time, so dropped
+    "$BIN/qs_probe" pulse "qs/asset/$T1" 2 2 "${QS_SERVICE_UID:-1002}" --connect-first >"$TMP/s3.cf" 2>&1
     sleep 2
     s3_mark
     for a in $ASSETS; do
@@ -661,9 +661,9 @@ section3() {
     done
     grep -q "pulse_dropped id=$T1 code=2 .*euid=$WUID" "$TMP/s3.$T1.log" && is_normal "$(af 5 "$T1" state)" \
         && ok "5: QS_PC_DECISION 2 from uid $WUID dropped ($T1 kept running)" || bad "5: non-root DECISION not dropped"
-    if grep -q "connected_as=0" "$TMP/s3.cf" && grep -q "pulse_dropped id=$T1 code=2 .*euid=1002" "$TMP/s3.$T1.log" \
+    if grep -q "connected_as=0" "$TMP/s3.cf" && grep -q "pulse_dropped id=$T1 code=2 .*euid=${QS_SERVICE_UID:-1002}" "$TMP/s3.$T1.log" \
         && is_normal "$(af 5 "$T1" state)"; then
-        ok "5: DECISION on a connection opened as root, sent after setuid(1002): dropped as euid 1002 (ConnectClientInfo reads the uid at send time)"
+        ok "5: DECISION on a connection opened as root, sent after setuid(${QS_SERVICE_UID:-1002}): dropped as euid ${QS_SERVICE_UID:-1002} (ConnectClientInfo reads the uid at send time)"
     else bad "5: connect-as-root-then-setuid DECISION not judged by the sender's current uid: $(cat "$TMP/s3.cf")"
         grep "pulse_dropped" "$TMP/s3.$T1.log" | sed 's/^/       /'; fi
 

@@ -98,8 +98,8 @@ done
 PROCS="$HERE/target/conf/procs.conf"
 procs_arg() { # procs_arg <role> <flag> <value>: does EVERY line of that role carry "<flag> <value>"?
   local lines
-  lines=$(grep -E "^proc .*role=$1( |\$)" "$PROCS") || return 1
-  ! printf '%s\n' "$lines" | grep -Evq -- " $2 $3( |\$)"
+  lines=$(grep -E "^proc[[:space:]].*role=$1([[:space:]]|\$)" "$PROCS") || return 1
+  ! printf '%s\n' "$lines" | grep -Evq -- "[[:space:]]$2[[:space:]]+$3([[:space:]]|\$)"
 }
 # the detector (SETTINGS) and the assets (RESET) take those pulses only from their -u: it must be statusd's uid
 for chk in "statusd -u $SUID" "statusd -g $SGID" "detector -G $SGID" "forecaster -g $SGID" "detector -u $SUID" "asset -u $SUID"; do

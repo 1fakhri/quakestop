@@ -12,7 +12,7 @@
  *   detector    QS_PC_ESCALATE: root or the forecaster uid. QS_PC_SETTINGS: root or the service uid.
  *               QS_PC_TICK: root or the writer uid (the replayer's 100 ms record-time tick; the
  *               detector has no tick timer of its own on this channel). A TICK whose sender has
- *               already exited (ConnectClientInfo fails) is dropped without a note (detector.c).
+ *               already exited (ConnectClientInfo fails with ESRCH) is dropped without a note (detector.c).
  *   forecaster  QS_PC_TRIGGER, QS_PC_DECISION: the detector uid only (not root).
  *   statusd     connect / any message: one of root, writer, service, detector, station, asset,
  *               forecaster. Per status type: DECISION, TRIGGER, DETNOTE root|detector; ASSET

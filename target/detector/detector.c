@@ -420,10 +420,11 @@ static void *control_thread(void *arg)
             int cerr;
             if ((msg.pulse.code == QS_PC_ESCALATE || msg.pulse.code == QS_PC_SETTINGS || msg.pulse.code == QS_PC_TICK) &&
                 !pulse_sender_ok(&msg.pulse, &euid, &cerr)) {
-                /* A TICK whose sender is already gone (the replayer exits right after its last tick,
-                 * so ConnectClientInfo fails) is dropped silently: a dead sender cannot be a forger and
-                 * a tick carries no command. Any other refusal is logged and noted. */
-                if (msg.pulse.code == QS_PC_TICK && cerr != 0) { atomic_fetch_add(&g_tick_gone, 1); continue; }
+                /* A TICK whose sender is already gone (the replayer exits right after its last tick, so
+                 * ConnectClientInfo fails with ESRCH) is dropped silently: a dead sender cannot be a
+                 * forger and a tick carries no command. Any other refusal, including any other
+                 * ConnectClientInfo errno, is logged and noted with the errno. */
+                if (msg.pulse.code == QS_PC_TICK && cerr == ESRCH) { atomic_fetch_add(&g_tick_gone, 1); continue; }
                 pulse_dropped(&msg.pulse, euid, cerr);
                 continue;
             }
