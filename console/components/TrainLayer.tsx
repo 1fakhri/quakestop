@@ -15,6 +15,8 @@ export interface TrainGeometry {
   /** lane offsets (px, cross-axis) for dir +1 and dir -1 */
   laneFwd: number;
   laneBack: number;
+  /** the track's cross-axis coordinate (px): each chip's stem ends on it, at the train's position (M7) */
+  track: number;
 }
 
 export interface TrainLayerProps {
@@ -99,13 +101,22 @@ function TrainLayerImpl({ trains, geometry, stale = false, compact = false }: Tr
   // new data: restart the loop if it went idle
   useEffect(() => kickRef.current());
 
+  const horiz = geometry.orientation === "horizontal";
   return (
     <div ref={host} className="pointer-events-none absolute inset-0">
       {trains.map((t) => {
-        const status = assetStatus(t.state);
+        const live = assetStatus(t.state);
+        const status = stale ? "unknown" : live;
         const fwd = (t.dir ?? 1) >= 0;
-        const Arrow = geometry.orientation === "horizontal" ? (fwd ? ArrowRightIcon : ArrowLeftIcon) : fwd ? ArrowDownIcon : ArrowUpIcon;
+        const Arrow = horiz ? (fwd ? ArrowRightIcon : ArrowLeftIcon) : fwd ? ArrowDownIcon : ArrowUpIcon;
         const label = assetLabel(t.state).split(" · ")[0];
+        const w = compact ? CHIP.cw : CHIP.w;
+        const lane = fwd ? geometry.laneFwd : geometry.laneBack;
+        // stem from the chip's near edge to the track; the marker sits on the track at the train's position
+        const half = horiz ? CHIP.h / 2 : w / 2;
+        const before = lane < geometry.track; // chip above (horizontal) / left of (vertical) the track
+        const stem = Math.max(0, Math.abs(geometry.track - lane) - half);
+        const quiet = status === "normal";
         return (
           <div
             key={t.id}
@@ -116,19 +127,55 @@ function TrainLayerImpl({ trains, geometry, stale = false, compact = false }: Tr
             data-testid={`train-${t.id}`}
             data-status={status}
             role="img"
-            aria-label={`Train ${t.id}, ${assetLabel(t.state)}, ${Math.round(t.speed_kmh ?? 0)} km/h`}
-            className={`pointer-events-auto absolute left-0 top-0 flex flex-col justify-center rounded-control border bg-raised px-2 will-change-transform ${STATUS_BORDER[status]} ${status === "normal" ? "" : STATUS_TINT[status]}`}
-            style={{ width: compact ? CHIP.cw : CHIP.w, height: CHIP.h, visibility: "hidden" }}
+            aria-label={`Train ${t.id}, ${stale ? `last known ${label}` : assetLabel(t.state)}, ${Math.round(t.speed_kmh ?? 0)} km/h`}
+            className={`pointer-events-auto absolute left-0 top-0 flex flex-col justify-center rounded-control border bg-raised px-2 will-change-transform ${quiet ? "border-control-border" : STATUS_BORDER[status]} ${quiet || stale ? "" : STATUS_TINT[status]}`}
+            style={{ width: w, height: CHIP.h, visibility: "hidden" }}
           >
-            <div className="flex items-center gap-1 text-micro leading-[14px] text-ink">
-              <StatusIcon kind={status} size={12} />
-              {compact ? <span className="font-mono">{t.id}</span> : <span className="truncate">{label}</span>}
-              <Arrow size={11} weight={iconWeight(11)} className="ml-auto shrink-0 text-ink-3" aria-hidden />
-            </div>
-            <div className="flex items-baseline gap-1.5 whitespace-nowrap">
-              {!compact && <span className="font-mono text-micro text-ink-3">{t.id}</span>}
-              <span className="font-mono text-body text-ink">{`${Math.round(t.speed_kmh ?? 0)} km/h`}</span>
-            </div>
+            <span
+              aria-hidden
+              className="absolute bg-ink-2"
+              style={
+                horiz
+                  ? { left: "50%", width: 1, height: stem, ...(before ? { top: "100%" } : { bottom: "100%" }) }
+                  : { top: "50%", height: 1, width: stem, ...(before ? { left: "100%" } : { right: "100%" }) }
+              }
+            />
+            <span
+              aria-hidden
+              className={`absolute h-2 w-2 rotate-45 border ${quiet || stale ? "border-ink-2 bg-panel" : `${STATUS_BORDER[status]} bg-raised`}`}
+              style={
+                horiz
+                  ? { left: "calc(50% - 4px)", ...(before ? { top: `calc(100% + ${stem - 4}px)` } : { bottom: `calc(100% + ${stem - 4}px)` }) }
+                  : { top: "calc(50% - 4px)", ...(before ? { left: `calc(100% + ${stem - 4}px)` } : { right: `calc(100% + ${stem - 4}px)` }) }
+              }
+            />
+            {quiet && compact ? (
+              <>
+                <div className="flex items-center gap-1 text-[12px] leading-[14px]">
+                  <span className="font-mono text-ink">{t.id}</span>
+                  <Arrow size={12} weight={iconWeight(12)} className="ml-auto shrink-0 text-ink-3" aria-hidden />
+                </div>
+                <span className="whitespace-nowrap font-mono text-body text-ink-2">{`${Math.round(t.speed_kmh ?? 0)} km/h`}</span>
+              </>
+            ) : quiet ? (
+              <div className="flex items-baseline gap-1.5 whitespace-nowrap">
+                <span className="font-mono text-body text-ink">{t.id}</span>
+                <span className="font-mono text-body text-ink-2">{`${Math.round(t.speed_kmh ?? 0)} km/h`}</span>
+                <Arrow size={12} weight={iconWeight(12)} className="ml-auto shrink-0 self-center text-ink-3" aria-hidden />
+              </div>
+            ) : (
+              <>
+                <div className={`flex items-center gap-1 text-[12px] leading-[14px] ${stale ? "text-ink-2" : "text-ink"}`}>
+                  <StatusIcon kind={status} size={12} />
+                  {compact ? <span className="font-mono">{t.id}</span> : <span className="truncate">{label}</span>}
+                  <Arrow size={12} weight={iconWeight(12)} className="ml-auto shrink-0 text-ink-3" aria-hidden />
+                </div>
+                <div className="flex items-baseline gap-1.5 whitespace-nowrap">
+                  {!compact && <span className="font-mono text-[12px] text-ink-2">{t.id}</span>}
+                  <span className="font-mono text-body text-ink">{`${Math.round(t.speed_kmh ?? 0)} km/h`}</span>
+                </div>
+              </>
+            )}
           </div>
         );
       })}

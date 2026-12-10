@@ -11,5 +11,5 @@ export function budgetValues(b: Budget | undefined): BudgetValues | null {
   const worst = typeof b.worst_us === "number" ? b.worst_us : typeof b.decide_to_cmd_us_worst === "number" ? b.decide_to_cmd_us_worst : per.length ? Math.max(...per) : undefined;
   const final = b.final !== false;
   if (worst === undefined && final) return null;
-  return { wave_s: b.wave_s, link_ms: b.link_ms, vote_s: b.vote_s, decide_to_cmd_us: worst ?? null, final };
+  return { wave_s: b.wave_s, link_ms: b.link_ms, vote_s: b.vote_s, decide_to_cmd_us: worst ?? null, final, per_us: per };
 }

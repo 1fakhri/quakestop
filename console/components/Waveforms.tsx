@@ -6,6 +6,7 @@ import type { HelloStation } from "@/lib/types";
 import { WAVE_WINDOW_S, ratioAt, sampleAt, type WaveBuffers, type WaveTrack } from "@/lib/ws";
 import { fmtRel, nsDiffS, nsToMs } from "@/lib/format";
 import { T } from "@/lib/tokens";
+import { stationColor } from "@/lib/stations";
 
 export interface WaveformsProps {
   stations: HelloStation[];
@@ -38,18 +39,20 @@ export function Waveforms({ stations, waves, triggers, decisionT, threshold, sta
   }, [waves]);
 
   const firstTrig = triggers[0]?.t_trigger;
+  const codes = shown.map((s) => `${s.net}.${s.sta}`);
 
   return (
-    <div className={stale ? "opacity-60 grayscale" : ""}>
+    <div data-stale={stale || undefined}>
       <ol className="flex flex-col gap-3">
-        {shown.map((s, i) => {
+        {shown.map((s) => {
           const id = `${s.net}.${s.sta}`;
+          const color = stale ? T.ink3 : stationColor(id, codes);
           const trig = triggers.find((t) => t.station === id || t.station === s.id);
           const r = ratios[id] ?? ratios[s.id];
           return (
             <li key={id} data-testid={`wave-${id}`}>
               <div className="flex items-baseline gap-2">
-                <span aria-hidden className="inline-block h-2 w-2 self-center rounded-[2px]" style={{ background: T.series[i] }} />
+                <span aria-hidden data-color={color} className="inline-block h-2 w-2 self-center rounded-[2px]" style={{ background: color }} />
                 <span className="font-mono text-body font-medium text-ink">{id}</span>
                 {trig ? (
                   <span className="text-body text-ink-2">
@@ -64,7 +67,7 @@ export function Waveforms({ stations, waves, triggers, decisionT, threshold, sta
                 waves={waves}
                 stationKey={id}
                 altKey={s.id}
-                color={T.series[i]}
+                color={color}
                 trigMs={trig ? nsToMs(trig.t_trigger) : undefined}
                 decisionMs={nsToMs(decisionT)}
                 threshold={threshold}
@@ -73,7 +76,7 @@ export function Waveforms({ stations, waves, triggers, decisionT, threshold, sta
           );
         })}
       </ol>
-      <div className="mt-1.5 flex justify-between font-mono text-micro text-ink-3" aria-hidden>
+      <div className="mt-1.5 flex justify-between font-mono text-[12px] leading-4 text-ink-3" aria-hidden>
         <span>−{WAVE_WINDOW_S} s</span>
         <span>−15 s</span>
         <span>−10 s</span>
@@ -81,7 +84,7 @@ export function Waveforms({ stations, waves, triggers, decisionT, threshold, sta
         <span>now</span>
       </div>
       {!hasData && (
-        <p className="mt-2 text-body text-ink-3">No waveforms yet. They stream while a replay or a live feed runs.</p>
+        <p className="mt-2 text-body text-ink-2">No live feed. The target streams waveforms only while a replay runs.</p>
       )}
     </div>
   );
@@ -174,12 +177,12 @@ function Strip(props: { waves: WaveBuffers; stationKey: string; altKey: string; 
       ctx.stroke();
       // amplitude scale (direct label)
       ctx.fillStyle = T.ink3;
-      ctx.font = "11px var(--font-geist-mono), ui-monospace, monospace";
+      ctx.font = "12px var(--font-geist-mono), ui-monospace, monospace";
       ctx.textBaseline = "top";
       const ampText = `±${scale.toFixed(scale < 1 ? 3 : 2)} m/s²`;
       const ampW = ctx.measureText(ampText).width;
       ctx.fillStyle = "rgba(21,23,26,0.85)";
-      ctx.fillRect(w - ampW - 7, 1, ampW + 6, 15);
+      ctx.fillRect(w - ampW - 7, 1, ampW + 6, 16);
       ctx.fillStyle = T.ink3;
       ctx.textAlign = "right";
       ctx.fillText(ampText, w - 4, 3);
@@ -224,7 +227,7 @@ function Strip(props: { waves: WaveBuffers; stationKey: string; altKey: string; 
         // a top label that would run into the amplitude scale (top right) drops one line
         const ly = top ? (lx + tw > w - ampW - 10 ? 17 : 3) : WAVE_H - 2;
         ctx.fillStyle = "rgba(21,23,26,0.85)";
-        ctx.fillRect(lx - 2, top ? ly - 1 : ly - 14, tw + 4, 15);
+        ctx.fillRect(lx - 2, top ? ly - 1 : ly - 15, tw + 4, 16);
         ctx.fillStyle = T.ink2;
         ctx.fillText(label, lx, ly);
       };

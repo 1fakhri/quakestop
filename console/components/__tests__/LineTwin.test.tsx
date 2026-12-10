@@ -49,7 +49,7 @@ describe("LineTwin", () => {
     expect(screen.getByTestId("train-T1")).toHaveAttribute("data-status", "decision");
   });
 
-  it("gives every state glyph an icon and a text label, for each status", () => {
+  it("collapses a normal asset to a quiet glyph (label for assistive tech only) and gives abnormal ones icon + text", () => {
     const s = reduce(initialState, { type: "msg", msg: { kind: "state", state, hello }, now: 1 });
     const cases: [string, string, string][] = [
       ["in_service", "normal", "In service"],
@@ -63,7 +63,8 @@ describe("LineTwin", () => {
       const glyph = screen.getByTestId("asset-E-CEN");
       expect(glyph).toHaveAttribute("data-status", status);
       expect(glyph.querySelector("svg")).not.toBeNull();
-      expect(within(glyph).getByText(label)).toBeInTheDocument();
+      if (status === "normal") expect(glyph).toHaveTextContent(label);
+      else expect(within(glyph).getByText(label)).toBeInTheDocument();
       unmount();
     }
   });

@@ -1,6 +1,7 @@
 "use client";
 // Command log: every asset, in the order QNX commanded it, with its state, command time,
 // decision -> command latency (our software) and safe-state confirmation time.
+import Link from "next/link";
 import type { AssetView, LiveEvent } from "@/lib/types";
 import { fmtRel, fmtUs, nsCmp } from "@/lib/format";
 import { KIND_LABEL, assetLabel, assetStatus } from "@/lib/status";
@@ -43,7 +44,7 @@ export function AssetTable({ assets, live, stationNames, stale = false }: AssetT
   const rows = rowsOf(assets, live);
   const anyCmd = rows.some((r) => r.tCmd);
   return (
-    <div className={stale ? "opacity-60 grayscale" : ""}>
+    <div data-stale={stale || undefined}>
       {/* desktop: dense table */}
       <table className="hidden w-full border-collapse text-body md:table">
         <caption className="sr-only">Assets in command order</caption>
@@ -104,6 +105,43 @@ export function AssetTable({ assets, live, stationNames, stale = false }: AssetT
         })}
       </ul>
       {!anyCmd && <p className="mt-2 text-body text-ink-3">No commands in this event. Commands are listed in the order QNX sent them.</p>}
+    </div>
+  );
+}
+
+/**
+ * Line screen command log (M8): one summary row. The full per-asset table lives in Event review.
+ */
+export function CommandSummary({ assets, live, eventHref, stale = false }: { assets: AssetView[]; live: LiveEvent | null; eventHref?: string; stale?: boolean }) {
+  const rows = rowsOf(assets, live);
+  const sent = rows.filter((r) => r.tCmd);
+  const safe = sent.filter((r) => r.tSafe);
+  const d2c = sent.map((r) => r.d2cUs).filter((x): x is number => x !== undefined);
+  const worst = d2c.length ? Math.max(...d2c) : undefined;
+  const first = sent[0]?.tCmd;
+  return (
+    <div data-testid="command-summary" className="flex flex-wrap items-center gap-x-5 gap-y-2 text-body">
+      {sent.length === 0 ? (
+        <span className="text-ink-2">{live ? "No commands in this event yet." : "No event in this session."} Commands are listed in the order QNX sent them.</span>
+      ) : (
+        <>
+          <span className="text-ink-2">
+            <span className="font-mono text-ink">{sent.length}</span> of <span className="font-mono text-ink">{assets.length}</span> assets commanded
+            {first && live && <> from <span className="font-mono text-ink">{fmtRel(relS(live, first))}</span></>}
+          </span>
+          <span className="text-ink-2">
+            worst decision → command <span className="font-mono text-ink">{fmtUs(worst)}</span>
+          </span>
+          <span className="text-ink-2">
+            <span className="font-mono text-ink">{safe.length}</span>/<span className="font-mono text-ink">{sent.length}</span> {stale ? "safe at last data" : "confirmed safe"}
+          </span>
+        </>
+      )}
+      {eventHref && (
+        <Link href={eventHref} className="ml-auto whitespace-nowrap text-ink underline decoration-ink-3 underline-offset-2 hover:decoration-ink">
+          Full command table in Events →
+        </Link>
+      )}
     </div>
   );
 }
