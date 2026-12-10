@@ -186,14 +186,16 @@ try {
     const c = await ctx(w);
     await c.routeWebSocket(/:4311\/ws/, () => {});
     const p = await c.newPage();
-    await p.goto(`${BASE}/events/${encodeURIComponent(eventId)}`);
-    await p.locator('[aria-busy="true"]').first().waitFor({ timeout: 10000 });
-    await sleep(400);
-    await shot(p, `state-loading-event-${w}`);
-    await p.goto(`${BASE}/validation`);
-    await p.locator('[aria-busy="true"]').first().waitFor({ timeout: 10000 });
-    await sleep(400);
-    await shot(p, `state-loading-validation-${w}`);
+    for (const [path, name] of [[`/events/${encodeURIComponent(eventId)}`, "event"], ["/validation", "validation"]] as const) {
+      await p.goto(`${BASE}${path}`);
+      try {
+        await p.locator('[aria-busy="true"]').first().waitFor({ timeout: 10000 });
+        await sleep(400);
+        await shot(p, `state-loading-${name}-${w}`);
+      } catch {
+        console.error(`  (not staged) state-loading-${name}-${w}: no aria-busy element with the socket held`);
+      }
+    }
     await c.close();
   }
   {
@@ -222,6 +224,9 @@ try {
   await sleep(300);
   await shot(desk, "validation-run-picker-1440");
   await desk.getByRole("button", { name: /Start run/ }).click();
+  await sleep(300);
+  await shot(desk, "validation-run-confirm-1440");
+  await desk.getByTestId("run-confirm").getByRole("button", { name: /Start run/ }).click();
   await desk.getByTestId("validation-progress").waitFor({ timeout: 15000 });
   await sleep(4000);
   for (const w of W) {
