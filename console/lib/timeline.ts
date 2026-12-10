@@ -7,6 +7,7 @@
 // A step is present only once its data has arrived; the strip renders each step as it appears.
 import { fmtUs, nsDiffS } from "./format";
 import type { Budget, LiveEvent, StoredEvent } from "./types";
+import { decisionSinceOrigin } from "./budget";
 
 export type StepKey = "trigger" | "decision" | "commands" | "safe";
 export interface TimelineStep {
@@ -61,7 +62,7 @@ export function decisionTimeline(input: TimelineInput): DecisionTimeline | null 
   if ((level !== 1 && level !== 2) || !b || !finite(b.wave_s) || !finite(b.vote_s)) return null;
   const steps: TimelineStep[] = [];
   const trig = b.wave_s;
-  const dec = b.wave_s + b.vote_s;
+  const dec = decisionSinceOrigin({ wave_s: b.wave_s, vote_s: b.vote_s });
   steps.push({ key: "trigger", label: "First trigger", value: fmtSince(trig), t_s: trig });
   steps.push({ key: "decision", label: level === 2 ? "Stop decided" : "Slow decided", value: fmtSince(dec), t_s: dec });
   const w = worstUs(b);

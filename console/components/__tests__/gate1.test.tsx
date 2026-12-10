@@ -174,7 +174,7 @@ describe("B4 · the µs zoom inset", () => {
     expect(inset).toHaveTextContent("worst of 6");
     expect(inset).toHaveTextContent("median 266 µs"); // nearest-rank median of the six
     expect(within(inset).getAllByTestId("inset-sample")).toHaveLength(6);
-    // 540 µs of 4.3105 s = 0.0125 %
+    // 540 µs of 4.19054 s (wave_s + vote_s + 540 µs; the link is inside vote_s) = 0.0129 %
     expect(within(inset).getByTestId("inset-share")).toHaveTextContent("our software on QNX: 0.013 % of the budget");
     expect(inset).toHaveTextContent("1000 µs");
   });

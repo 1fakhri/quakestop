@@ -5,6 +5,7 @@
 // Every value comes from the budget record; nothing here is hard-coded.
 import { useEffect, useState } from "react";
 import { fmtMs, fmtS, fmtUs, percentile } from "@/lib/format";
+import { decisionSinceOrigin } from "@/lib/budget";
 
 export interface BudgetValues {
   wave_s: number;
@@ -41,19 +42,28 @@ interface Seg {
   pending?: boolean;
 }
 
+/**
+ * The bar's segments, origin to command. wave_s ends at the first trigger's sample time and vote_s runs from there to
+ * the decision on the target's clock, so the link delay (the first station's packets reaching the target) is the
+ * first part of vote_s: link, then the rest of the vote window. Nothing is counted twice, and the decision falls at
+ * wave_s + vote_s, where the Line strip places it (decisionSinceOrigin).
+ */
 export function segmentsOf(b: BudgetValues): Seg[] {
+  const link = Math.min(Math.max(0, b.link_ms / 1000), Math.max(0, b.vote_s));
+  const rest = Math.max(0, b.vote_s - link);
   return [
     { key: "wave", label: "Wave travel", seconds: b.wave_s, value: fmtS(b.wave_s), tone: "physics", cls: "bg-seg-wave" },
-    { key: "link", label: "Link delay", seconds: b.link_ms / 1000, value: fmtMs(b.link_ms), tone: "physics", cls: "bg-seg-link" },
-    { key: "vote", label: "Vote window", seconds: b.vote_s, value: fmtS(b.vote_s), tone: "physics", cls: "bg-seg-vote" },
+    { key: "link", label: "Link delay", seconds: link, value: fmtMs(b.link_ms), tone: "physics", cls: "bg-seg-link" },
+    { key: "vote", label: "Vote window", seconds: rest, value: fmtS(rest), tone: "physics", cls: "bg-seg-vote" },
     b.decide_to_cmd_us === null
       ? { key: "command", label: "Decision → command", seconds: 0, value: "pending", tone: "primary", cls: "bg-ink/40", pending: true }
       : { key: "command", label: "Decision → command", seconds: b.decide_to_cmd_us / 1e6, value: fmtUs(b.decide_to_cmd_us), tone: "primary", cls: "bg-ink" },
   ];
 }
 
+/** Origin to the last command: the decision (wave_s + vote_s, link included) plus the worst decision -> command. */
 export function budgetTotal(b: BudgetValues): number {
-  return b.wave_s + b.link_ms / 1000 + b.vote_s + (b.decide_to_cmd_us ?? 0) / 1e6;
+  return decisionSinceOrigin(b) + (b.decide_to_cmd_us ?? 0) / 1e6;
 }
 
 /** Share of the budget, with 2 significant digits ("0.013 %"). */
@@ -113,7 +123,7 @@ export function BudgetBar({ budget, size = "md", animate = false, stale = false,
   const mid = (i: number) => starts[i] + segs[i].seconds / total / 2;
 
   return (
-    <figure className="m-0" data-stale={stale || undefined} aria-label={`Timing budget, origin to command ${total.toFixed(2)} seconds`}>
+    <figure className="m-0" data-stale={stale || undefined} data-decision-s={decisionSinceOrigin(budget)} aria-label={`Timing budget, origin to command ${total.toFixed(2)} seconds`}>
       <div className="flex items-baseline justify-between gap-4">
         <span className="flex items-baseline gap-2">
           <span className="label-micro">Origin → command</span>
