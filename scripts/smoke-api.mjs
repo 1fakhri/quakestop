@@ -1,10 +1,12 @@
 #!/usr/bin/env node
-// QuakeStop smoke, console part: drives the running bridge exactly as the console does (POST /api/commands
-// with the console key and the console's Origin, the /ws stream, GET /api/events) and checks what came back
+// QuakeStop smoke, console part: drives the running bridge exactly as the console does (a one-time launch secret
+// exchanged at POST /api/session for the session cookie, then POST /api/commands with that cookie and the
+// console's Origin, the /ws stream, GET /api/events) and checks what came back
 // from the QNX target. Called by scripts/smoke.sh after run-quakestop.sh has started everything.
 //
-//   node scripts/smoke-api.mjs [--stop-event <id>] [--nostop-event <id>|--nostop-event ""] [--drill <name>|--no-drill]
-//                              [--allow-dev-fixture]
+//   node scripts/smoke-api.mjs --secret-file <file> [--stop-event <id>] [--nostop-event <id>|--nostop-event ""]
+//                              [--drill <name>|--no-drill] [--allow-dev-fixture]
+//   (<file>: the second launch secret run-quakestop.sh --smoke-secret minted; read once, then deleted)
 //   node scripts/smoke-api.mjs --validate <set_id>      (e.g. validation: every event of corpus/sets/<set_id>.json
 //        replayed on the target one by one, as the console's Validation screen does; deploy them first with
 //        scripts/deploy-target.sh --set <set_id>. Prints the confusion counts; exit 0 once the run is done.)
@@ -22,10 +24,8 @@
 //     target/supervisor/sup_core.h), and it links the baseline and drilled events for the console's comparison
 // The bridge connected to the dev fake target (hello source "dev-fixture") is refused unless
 // --allow-dev-fixture: that is for testing this script, never a smoke result.
-// The token is read from app/.env and only its HMAC (the console key, console/bridge/token.ts) is sent;
-// neither is printed.
-import { createHmac } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+// The token is never read or sent: the session comes from the launch secret, which is never printed.
+import { existsSync, readFileSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -36,7 +36,7 @@ const WebSocket = require("ws");
 
 // ---------------------------------------------------------------- arguments and environment
 const argv = process.argv.slice(2);
-const opt = { stop: "hero-ridgecrest-38457511", nostop: "hero-napa-72282711", drill: "all", allowDev: false, validate: "" };
+const opt = { stop: "hero-ridgecrest-38457511", nostop: "hero-napa-72282711", drill: "all", allowDev: false, validate: "", secretFile: "" };
 for (let i = 0; i < argv.length; i++) {
   const a = argv[i];
   if (a === "--stop-event") opt.stop = argv[++i] ?? "";
@@ -45,6 +45,7 @@ for (let i = 0; i < argv.length; i++) {
   else if (a === "--no-drill") opt.drill = "";
   else if (a === "--allow-dev-fixture") opt.allowDev = true;
   else if (a === "--validate") opt.validate = argv[++i] ?? "";
+  else if (a === "--secret-file") opt.secretFile = argv[++i] ?? "";
   else bail(`unknown argument ${a}`);
 }
 const ID_RE = /^[a-z0-9_-]{1,64}$/;
@@ -66,9 +67,11 @@ function parseEnv(text) {
 const envPath = join(APP, ".env");
 const fileEnv = existsSync(envPath) ? parseEnv(readFileSync(envPath, "utf8")) : {};
 const get = (k, d) => process.env[k] ?? fileEnv[k] ?? d;
-const token = get("QS_TOKEN");
-if (!token) bail("app/.env has no QS_TOKEN");
-const KEY = createHmac("sha256", token).update("quakestop-console-v1").digest("hex"); // = consoleKeyFromToken
+if (!opt.secretFile) bail("--secret-file is required (run-quakestop.sh --smoke-secret <file> mints it; scripts/smoke.sh passes both)");
+if (!existsSync(opt.secretFile)) bail("the launch-secret file is missing: start QuakeStop with run-quakestop.sh --smoke-secret <file>");
+const SECRET = readFileSync(opt.secretFile, "utf8").trim();
+rmSync(opt.secretFile, { force: true }); // one-time: never left on disk
+if (!/^[0-9a-f]{32,128}$/.test(SECRET)) bail("the launch-secret file does not hold a secret");
 const BPORT = Number(get("QS_BRIDGE_PORT", "4311"));
 const CPORT = Number(get("QS_CONSOLE_PORT", "4310"));
 const BASE = `http://127.0.0.1:${BPORT}`;
@@ -104,10 +107,21 @@ const lineOf = (m) => (m.kind === "line" ? m.line : null);
 
 // every HTTP call is bounded: a hung bridge fails the smoke instead of stalling it
 const HTTP_TIMEOUT_MS = 15_000;
+// M1: the launch secret for the session cookie, once
+let COOKIE = "";
+{
+  let res;
+  try {
+    res = await fetch(`${BASE}/api/session`, { method: "POST", headers: { "content-type": "application/json", origin: ORIGIN }, body: JSON.stringify({ secret: SECRET }), signal: AbortSignal.timeout(HTTP_TIMEOUT_MS) });
+  } catch (e) { bail(`POST /api/session: ${e.message} (is the bridge up on 127.0.0.1:${BPORT}?)`); }
+  if (!res.ok) bail(`the bridge refused the launch secret (HTTP ${res.status}): it works once, for the bridge run-quakestop.sh just started`);
+  COOKIE = (res.headers.get("set-cookie") ?? "").split(";")[0];
+  if (!/^qs_session=[0-9a-f]{64}$/.test(COOKIE)) bail("the bridge set no session cookie");
+}
 const post = (path, body) =>
   fetch(`${BASE}${path}`, {
     method: "POST",
-    headers: { "content-type": "application/json", origin: ORIGIN, "x-qs-key": KEY },
+    headers: { "content-type": "application/json", origin: ORIGIN, cookie: COOKIE },
     body: JSON.stringify(body),
     signal: AbortSignal.timeout(HTTP_TIMEOUT_MS),
   });
@@ -126,7 +140,7 @@ async function command(cmd, args) {
 }
 
 async function getJson(path) {
-  const res = await fetch(`${BASE}${path}`, { headers: { origin: ORIGIN }, signal: AbortSignal.timeout(HTTP_TIMEOUT_MS) });
+  const res = await fetch(`${BASE}${path}`, { headers: { origin: ORIGIN, cookie: COOKIE }, signal: AbortSignal.timeout(HTTP_TIMEOUT_MS) });
   if (!res.ok) throw new Error(`GET ${path}: HTTP ${res.status}`);
   return res.json();
 }
@@ -164,7 +178,7 @@ function trainsStopped(r) {
 }
 
 // ---------------------------------------------------------------- main
-const ws = new WebSocket(`ws://127.0.0.1:${BPORT}/ws`, [`qs-key.${KEY}`], { origin: ORIGIN });
+const ws = new WebSocket(`ws://127.0.0.1:${BPORT}/ws`, { origin: ORIGIN, headers: { cookie: COOKIE } });
 ws.on("message", (d) => { try { onMsg(JSON.parse(String(d))); } catch { /* not JSON: ignored */ } });
 ws.on("error", (e) => bail(`bridge WebSocket: ${e.message} (is the bridge up on 127.0.0.1:${BPORT}?)`));
 await new Promise((r) => {

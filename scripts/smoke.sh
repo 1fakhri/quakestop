@@ -83,14 +83,16 @@ listening() { (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
 
 # ------------------------------------------------------------------ 0. preflight
 step "preflight (commit $COMMIT, logs target/build/smoke/$STAMP)"
-[ -f "$HERE/.env" ] || die "app/.env missing: cp .env.example .env and set QS_TOKEN (32+ random characters)"
-grep -q '^QS_TOKEN=..' "$HERE/.env" || die "app/.env has no QS_TOKEN line"
-grep -q '^QS_TOKEN=replace-with' "$HERE/.env" && die "app/.env still has the example QS_TOKEN: set a real one"
+# L1: run-quakestop.sh (step 2) generates QS_TOKEN when it is missing; one that is there must be 32+ hex characters
+if [ -f "$HERE/.env" ] && grep -q '^QS_TOKEN=..' "$HERE/.env" && ! grep -q '^QS_TOKEN=replace-with' "$HERE/.env"; then
+  grep -Eq '^QS_TOKEN=[0-9a-fA-F]{32,256}[[:space:]]*$' "$HERE/.env" \
+    || die "app/.env's QS_TOKEN is not at least 32 hex characters: delete the QS_TOKEN line; run-quakestop.sh generates and deploys a new one"
+fi
 command -v node >/dev/null 2>&1 || die "node not found: install Node 22+"
 command -v pnpm >/dev/null 2>&1 || die "pnpm not found: install pnpm, then: cd console && pnpm install"
 [ -d "$HERE/console/node_modules" ] || die "console dependencies missing: cd console && pnpm install"
 if ! on_windows && [ "$(id -u)" -ne 0 ]; then die "on Linux run as root (QEMU and the ssh key are root's), or from Git Bash on Windows"; fi
-say "  .env QS_TOKEN present (not shown); node $(node -v); pnpm $(pnpm -v)"
+say "  .env QS_TOKEN checked (not shown; generated at deploy when missing); node $(node -v); pnpm $(pnpm -v)"
 # the ports: free, or held by the bridge/console run-quakestop.sh started (step 2 stops those, then
 # checks again that both are free)
 for pp in "console:$(envval QS_CONSOLE_PORT 4310)" "bridge:$(envval QS_BRIDGE_PORT 4311)"; do
@@ -165,7 +167,10 @@ fi
 # ------------------------------------------------------------------ 4. start everything
 step "start: the supervisor on the target, the bridge and the console (production build)"
 set +e
-bash "$HERE/scripts/run-quakestop.sh" --no-deploy 2>&1 | tee "$LOG/start.log"
+# a second one-time launch secret for smoke-api.mjs (M1), in a user-only file it deletes once read
+SMOKE_SECRET="$HERE/console/.run/smoke.secret"
+rm -f "$SMOKE_SECRET"
+bash "$HERE/scripts/run-quakestop.sh" --no-deploy --smoke-secret "$SMOKE_SECRET" 2>&1 | sed -E 's|#k=[0-9a-f]+|#k=<one-time secret, not logged>|' | tee "$LOG/start.log"
 rc=${PIPESTATUS[0]}
 set -e
 [ "$rc" -eq 0 ] || die "run-quakestop.sh --no-deploy failed (log start.log, console/.run/*.log)"
@@ -176,7 +181,7 @@ step "console API: replay $STOP_EV${NOSTOP_EV:+, replay $NOSTOP_EV}${DRILL:+, dr
 api=(--stop-event "$STOP_EV" --nostop-event "$NOSTOP_EV")
 if [ -n "$DRILL" ]; then api+=(--drill "$DRILL"); else api+=(--no-drill); fi
 set +e
-( cd "$HERE" && node scripts/smoke-api.mjs "${api[@]}" ) 2>&1 | tee "$LOG/api.log"
+( cd "$HERE" && node scripts/smoke-api.mjs --secret-file "$SMOKE_SECRET" "${api[@]}" ) 2>&1 | tee "$LOG/api.log"
 rc=${PIPESTATUS[0]}
 set -e
 [ "$rc" -eq 0 ] || die "console API checks: $(grep -c '^  FAIL' "$LOG/api.log" || true) failed (log api.log)"

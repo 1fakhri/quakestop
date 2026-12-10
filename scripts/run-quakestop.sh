@@ -10,14 +10,20 @@
 #   6. the bridge (pnpm bridge, 127.0.0.1:4311) and the console (next start with a production build
 #      in console/.next, else next dev; 127.0.0.1:4310), in the background, logs and pids in
 #      console/.run/
-#   7. prints the console URL
-# Usage: scripts/run-quakestop.sh [--no-deploy] [--deploy] [--no-start] [--no-console]
+#   7. prints the console URL: a one-time launch link, http://127.0.0.1:4310/#k=<secret> (security gate 1, M1).
+#      The bridge is restarted on every run so the link is new; the secret works once and buys that browser tab a
+#      session cookie. Ports 4310/4311 held by a process this script did not start are refused (M2).
+#   Token (L1): app/.env's QS_TOKEN is generated when missing (32 random bytes as hex, user-only file ACL), and a
+#   token of fewer than 32 hex characters is refused. A new token forces a deploy (the target reads it from qs.env).
+# Usage: scripts/run-quakestop.sh [--no-deploy] [--deploy] [--no-start] [--no-console] [--smoke-secret <file>]
 #                                                     (also ./run-quakestop.sh in app/)
 #        scripts/run-quakestop.sh stop     stops the bridge and console started here, then the
 #                                          target's supervisor (and its children)
 #        scripts/run-quakestop.sh stop --host-only   the bridge and console only (no ssh)
 #   --no-start    target part without step 5 (scripts/smoke.sh runs the on-target tests in between)
 #   --no-console  skip step 6 (the target only)
+#   --smoke-secret <file>  also mint a second one-time launch secret into <file> (user-only), for
+#                 scripts/smoke-api.mjs (scripts/smoke.sh passes this); the printed link stays the browser's
 # Environment (else app/.env, else the default): QS_WSL_DIST (qnx-ubuntu), QS_SSH_HOST (qnx),
 # QS_QSTI_DIR (/root/qsti/qemu), QS_CONSOLE_PORT (4310), QS_BRIDGE_PORT (4311). The ports are exported
 # to the bridge and the console, so all three agree.
@@ -40,6 +46,48 @@ DEST=/data/quakestop
 
 say()  { printf '%s\n' "$*"; }
 fail() { printf 'run-quakestop: %s\n' "$*" >&2; exit 1; }
+# rand_hex <bytes>: CSPRNG hex (openssl, else node's crypto)
+rand_hex() {
+  local h
+  h="$(openssl rand -hex "$1" 2>/dev/null)" || h=""
+  [ -n "$h" ] || h="$(node -e "process.stdout.write(require('crypto').randomBytes($1).toString('hex'))" 2>/dev/null)" || h=""
+  [[ "$h" =~ ^[0-9a-f]+$ && ${#h} -eq $(($1 * 2)) ]] || fail "no CSPRNG available (openssl or node)"
+  printf '%s' "$h"
+}
+# user_only <file>: readable and writable by the current user only (Windows ACL via icacls, else mode 600)
+user_only() {
+  case "$(uname -s)" in
+    MINGW*|MSYS*|CYGWIN*)
+      MSYS_NO_PATHCONV=1 icacls "$(cygpath -w "$1")" /inheritance:r /grant:r "${USERNAME}:F" >/dev/null \
+        || fail "icacls could not restrict $1 to ${USERNAME}" ;;
+    *) chmod 600 "$1" || fail "could not chmod 600 $1" ;;
+  esac
+}
+TOKEN_NEW=0
+# L1: generate QS_TOKEN when missing; refuse one of fewer than 32 hex characters. The value is never printed.
+ensure_token() {
+  local env="$HERE/.env" tok
+  if [ ! -f "$env" ]; then
+    if [ -f "$HERE/.env.example" ]; then grep -v '^QS_TOKEN=' "$HERE/.env.example" >"$env"; else : >"$env"; fi
+  fi
+  user_only "$env"
+  tok="$(sed -n 's/^QS_TOKEN=\(.*\)$/\1/p' "$env" | head -n 1 | tr -d '\r')"
+  if [ -z "$tok" ] || [[ "$tok" == replace-with* ]]; then
+    tok="$(rand_hex 32)"
+    if grep -q '^QS_TOKEN=' "$env"; then
+      local tmp="$env.tmp.$$"
+      awk -v t="$tok" '/^QS_TOKEN=/ { print "QS_TOKEN=" t; next } { print }' "$env" >"$tmp" && cat "$tmp" >"$env" && rm -f "$tmp"
+    else
+      printf 'QS_TOKEN=%s\n' "$tok" >>"$env"
+    fi
+    user_only "$env"
+    TOKEN_NEW=1
+    say "app/.env: generated a new QS_TOKEN (32 random bytes as hex; not shown), readable by ${USERNAME:-$(id -un)} only"
+  elif ! [[ "$tok" =~ ^[0-9a-fA-F]{32,256}$ ]]; then
+    fail "app/.env's QS_TOKEN is not at least 32 hex characters (128 bits): delete the QS_TOKEN line and run this again; a new one is generated and deployed"
+  fi
+  tok=""
+}
 
 # ------------------------------------------------------------------ target part (runs in WSL / Linux)
 ssh_fix_help() {
@@ -123,8 +171,9 @@ target_part() {
 }
 
 # ------------------------------------------------------------------ arguments
-MODE=start DEPLOY=auto INNER=0 START=yes CONSOLE=yes HOSTONLY=0
+MODE=start DEPLOY=auto INNER=0 START=yes CONSOLE=yes HOSTONLY=0 SMOKE_FILE="" SMOKE_NEXT=0
 for a in "$@"; do
+  if [ "$SMOKE_NEXT" -eq 1 ]; then SMOKE_FILE="$a"; SMOKE_NEXT=0; continue; fi
   case "$a" in
     stop) MODE=stop ;;
     --host-only) HOSTONLY=1 ;;
@@ -132,6 +181,7 @@ for a in "$@"; do
     --no-deploy) DEPLOY=no ;;
     --no-start) START=no ;;
     --no-console) CONSOLE=no ;;
+    --smoke-secret) SMOKE_NEXT=1 ;;
     --target-only) INNER=1 ;;
     -h|--help) sed -n '2,23p' "$0"; exit 0 ;;
     *) fail "unknown argument: $a (see --help)" ;;
@@ -167,10 +217,13 @@ stop_host() {
 if [ "$MODE" = stop ]; then stop_host console; stop_host bridge; [ "$HOSTONLY" -eq 1 ] && exit 0; fi
 [ "$HOSTONLY" -eq 0 ] || fail "--host-only goes with stop"
 
+[ "$SMOKE_NEXT" -eq 0 ] || fail "--smoke-secret needs a file"
 if [ "$MODE" = start ]; then
-  [ -f "$HERE/.env" ] || fail "app/.env missing: cp .env.example .env and set QS_TOKEN (32+ random characters)"
-  grep -q '^QS_TOKEN=..' "$HERE/.env" || fail "app/.env has no QS_TOKEN line"
-  grep -q '^QS_TOKEN=replace-with' "$HERE/.env" && fail "app/.env still has the example QS_TOKEN: set a real one"
+  ensure_token
+  if [ "$TOKEN_NEW" -eq 1 ]; then
+    if [ "$DEPLOY" = no ]; then say "warning: a new QS_TOKEN was generated but --no-deploy keeps the target's old one: the bridge will be refused" >&2
+    else DEPLOY=yes; say "deploy: forced (the target needs the new token)"; fi
+  fi
 fi
 
 case "$(uname -s)" in
@@ -196,6 +249,16 @@ esac
 
 # bridge + console (here: Windows node via Git Bash, or Linux node)
 listening() { (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
+# ours <name>: the pid file names a live process of the command this script starts for <name>
+ours() {
+  local f="$RUN/$1.pid" pid cmd
+  [ -f "$f" ] || return 1
+  pid="$(cat "$f")"
+  [[ "$pid" =~ ^[0-9]+$ ]] || return 1
+  cmd="$(tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null || true)"
+  case "$1:$cmd" in bridge:*pnpm*bridge*|console:*pnpm*next*) return 0 ;; esac
+  return 1
+}
 command -v pnpm >/dev/null 2>&1 || fail "pnpm not found: install Node 22+ and pnpm, then run: cd console && pnpm install"
 [ -d "$HERE/console/node_modules" ] || fail "console dependencies missing: cd console && pnpm install"
 mkdir -p "$RUN"
@@ -211,12 +274,33 @@ bg() {
   echo $! >"$RUN/$name.pid"
   disown || true
 }
-if listening "$BPORT"; then say "bridge: already listening on 127.0.0.1:$BPORT"
-else
-  bg bridge pnpm bridge
-  say "bridge: starting (log console/.run/bridge.log)"
+# M2: a port held by anything this script did not start is refused (it could be posing as the bridge or console)
+for pp in "bridge:$BPORT" "console:$CPORT"; do
+  name="${pp%%:*}" p="${pp##*:}"
+  if listening "$p" && ! ours "$name"; then
+    fail "127.0.0.1:$p ($name port) is held by a process run-quakestop.sh did not start: stop it, then run this again"
+  fi
+done
+# M1: the bridge is (re)started on every run, so this run's launch link is the one it accepts
+if listening "$BPORT"; then
+  stop_host bridge
+  i=0; while [ $i -lt 20 ] && listening "$BPORT"; do sleep 0.5; i=$((i + 1)); done
+  listening "$BPORT" && fail "the old bridge did not stop (127.0.0.1:$BPORT)"
 fi
-if listening "$CPORT"; then say "console: already listening on 127.0.0.1:$CPORT"
+LAUNCH="$(rand_hex 32)"
+SECRETS="$LAUNCH"
+if [ -n "$SMOKE_FILE" ]; then
+  SMOKE="$(rand_hex 32)"
+  ( umask 077; printf '%s\n' "$SMOKE" >"$SMOKE_FILE" )
+  user_only "$SMOKE_FILE"
+  SECRETS="$LAUNCH,$SMOKE"
+  SMOKE=""
+fi
+# the secret reaches the bridge in its environment only (never app/.env); QS_DEV_SESSION is never passed on
+( export QS_LAUNCH_SECRET="$SECRETS"; bg bridge env -u QS_DEV_SESSION -u QS_DEV_TOKEN pnpm bridge )
+SECRETS=""
+say "bridge: starting (log console/.run/bridge.log)"
+if listening "$CPORT"; then say "console: already running (started by this script) on 127.0.0.1:$CPORT"
 else
   if [ -f "$HERE/console/.next/BUILD_ID" ]; then script=start; else script=dev; fi
   bg console pnpm exec next "$script" -H 127.0.0.1 -p "$CPORT"
@@ -227,4 +311,6 @@ while [ $i -lt 60 ] && ! { listening "$BPORT" && listening "$CPORT"; }; do sleep
 listening "$BPORT" || fail "the bridge did not come up: tail console/.run/bridge.log"
 listening "$CPORT" || fail "the console did not come up: tail console/.run/console.log"
 say ""
-say "QuakeStop is up.  Console: http://127.0.0.1:$CPORT/line"
+say "QuakeStop is up. Open this one-time console link (it works once; that tab keeps working through reloads):"
+say "  http://127.0.0.1:$CPORT/#k=$LAUNCH"
+LAUNCH=""
