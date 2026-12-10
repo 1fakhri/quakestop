@@ -3,15 +3,16 @@
 // this is the empty state; dev-fixture runs show only while the dev fake target is connected, labelled as such.
 import { useEffect, useMemo, useState } from "react";
 import * as Popover from "@radix-ui/react-popover";
-import { CaretDownIcon, CheckIcon, CircleNotchIcon, PlayIcon, WarningIcon, WarningOctagonIcon } from "@phosphor-icons/react";
+import { CaretDownIcon, CheckIcon, CircleNotchIcon, PlayIcon, StopIcon, WarningIcon, WarningOctagonIcon } from "@phosphor-icons/react";
 import { useConsole, useConsoleStore } from "../ConsoleProvider";
 import { isDevFixture, phaseOf } from "@/lib/derive";
 import { CLASSES, classesLabel, etaMs, fmtDuration, fmtWhen, rowsOf, setDurationMs } from "@/lib/validation";
 import { shortHash } from "@/lib/settings";
 import type { CorpusEvent, SetEventView, ValidationRunView } from "@/lib/types";
-import { ValidationSummary } from "../ValidationSummary";
+import { ValidationSummary, type PlannedCounts } from "../ValidationSummary";
+import { FirstRun } from "../EmptyTarget";
 import { ValidationTable } from "../ValidationTable";
-import { Button, Panel, Skel } from "../ui";
+import { Button, Loading, Panel, Skel } from "../ui";
 import { StatusIcon, iconWeight } from "../Status";
 
 export const SET_ID = "validation";
@@ -58,6 +59,13 @@ export function ValidationScreen() {
   const set = useValidationSet(s.corpus);
   const now = useNow(run?.status === "running");
   const rows = useMemo(() => (run ? rowsOf(run, set, s.corpus) : []), [run, set, s.corpus]);
+  // the run's events by label, from the set (a stopped or failed run never reached some of them)
+  const planned = useMemo((): PlannedCounts | undefined => {
+    if (!run || !set) return undefined;
+    const evs = set.filter((e) => !run.classes || (e.class !== undefined && run.classes.includes(e.class)));
+    if (evs.length !== run.planned) return undefined;
+    return { total: evs.length, stop: evs.filter((e) => e.expected === "stop").length, noStop: evs.filter((e) => e.expected === "no_stop").length };
+  }, [run, set]);
 
   const blocked =
     phase !== "live"
@@ -98,6 +106,8 @@ export function ValidationScreen() {
 
       {loading ? (
         <ValidationSkeleton />
+      ) : phase === "first-run" && runs.length === 0 ? (
+        <FirstRun what="Validation runs replay the recorded set on the target, so they start once it is connected." />
       ) : bridgeDown ? (
         <Panel title="Validation runs">
           <p className="text-em text-ink">The bridge is not reachable.</p>
@@ -112,7 +122,7 @@ export function ValidationScreen() {
       ) : (
         <>
           {s.runsError && <LoadError error={s.runsError} onRetry={() => store.retryHistory()} />}
-          {run.status === "running" && <Progress run={run} rows={rows} now={now} />}
+          {run.status === "running" && <Progress run={run} rows={rows} now={now} onStop={() => store.command("stop")} canStop={phase === "live"} />}
           {run.status === "error" && (
             <div role="alert" className="flex items-start gap-2 rounded-panel border border-serious/50 bg-serious/16 px-4 py-3 text-body text-ink">
               <WarningOctagonIcon size={16} weight={iconWeight(16)} className="mt-px shrink-0 text-serious" aria-hidden />
@@ -121,9 +131,9 @@ export function ValidationScreen() {
               </p>
             </div>
           )}
-          <ValidationSummary run={run} dev={!!run.dev_fixture} />
-          <p className="text-body text-ink-3">
-            <span className="font-mono text-ink-2">{run.id}</span> · settings <span className="font-mono text-ink-2">{shortHash(run.settings_hash)}</span> · {fmtWhen(run.started_at)}
+          <ValidationSummary run={run} planned={planned} dev={!!run.dev_fixture} />
+          <p className="text-body text-ink-2">
+            <span className="font-mono">{run.id}</span> · settings <span className="font-mono">{shortHash(run.settings_hash)}</span> · {fmtWhen(run.started_at)}
             {run.finished_at ? <> → {fmtWhen(run.finished_at).slice(11)}</> : null} · <span className="font-mono">{run.planned}</span> events, {classesLabel(run.classes)}
           </p>
           <Panel title="Per event" meta={<span>Open a row for its event review</span>}>
@@ -135,30 +145,44 @@ export function ValidationScreen() {
   );
 }
 
-function Progress({ run, rows, now }: { run: ValidationRunView; rows: ReturnType<typeof rowsOf>; now: number }) {
+function Progress({ run, rows, now, onStop, canStop }: { run: ValidationRunView; rows: ReturnType<typeof rowsOf>; now: number; onStop: () => Promise<{ ok: boolean }>; canStop: boolean }) {
   const n = run.results.length;
   const pct = run.planned > 0 ? Math.min(100, (n / run.planned) * 100) : 0;
   const eta = etaMs(run, rows, now);
+  const [stopping, setStopping] = useState(false);
   return (
     <section data-testid="validation-progress" aria-label="Validation in progress" className="rounded-panel border border-hairline bg-raised px-4 py-3">
-      <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
         <p className="flex items-center gap-2 text-em font-medium text-ink">
           <CircleNotchIcon size={16} weight={iconWeight(16)} className="shrink-0 text-ink-2" aria-hidden />
-          Running · <span className="font-mono">{n}</span> of <span className="font-mono">{run.planned}</span>
+          <span>
+            <span className="font-mono">{n}</span> of <span className="font-mono">{run.planned}</span> · about <span className="font-mono">{fmtDuration(eta)}</span> left
+          </span>
         </p>
         {run.current && (
           <p className="min-w-0 text-body text-ink-2">
             replaying <span className="font-mono text-ink">{run.current}</span>
           </p>
         )}
-        <p className="text-body text-ink-2 sm:ml-auto">
-          about <span className="font-mono text-ink">{fmtDuration(eta)}</span> left
-        </p>
+        <Button
+          className="sm:ml-auto"
+          disabled={!canStop || stopping}
+          onClick={async () => {
+            setStopping(true);
+            const r = await onStop();
+            if (!r.ok) setStopping(false);
+          }}
+        >
+          <StopIcon size={14} weight={iconWeight(14)} aria-hidden />
+          {stopping ? "Stopping…" : "Stop run"}
+        </Button>
       </div>
-      <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-white/[0.06]" role="progressbar" aria-valuemin={0} aria-valuemax={run.planned} aria-valuenow={n} aria-label="Events scored">
+      <div className="mt-2 h-1 w-full overflow-hidden rounded-full bg-white/[0.08]" role="progressbar" aria-valuemin={0} aria-valuemax={run.planned} aria-valuenow={n} aria-label="Events scored">
         <div className="h-full rounded-full bg-ink transition-[width] duration-200" style={{ width: `${pct}%` }} />
       </div>
-      <p className="mt-2 text-body text-ink-3">Each recording replays at real speed (150 s). The run continues if you leave this screen; rows fill in as events are scored.</p>
+      <p className="mt-2 text-body text-ink-2">
+        Each recording replays at real speed (150 s). The run continues if you leave this screen. Stop run ends it now: the event in progress is left unscored.
+      </p>
     </section>
   );
 }
@@ -211,8 +235,8 @@ function RunValidation({ set, corpus, blocked, onStart }: { set?: SetEventView[]
           </Button>
         </Popover.Trigger>
         <Popover.Portal>
-          <Popover.Content align="end" sideOffset={8} collisionPadding={12} className="z-50 w-[min(380px,calc(100vw-24px))] rounded-panel border border-hairline bg-raised p-4">
-            <p className="label-micro">Classes to replay</p>
+          <Popover.Content align="end" sideOffset={8} collisionPadding={{ top: 72, bottom: 72, left: 12, right: 12 }} aria-labelledby="classes-title" className="z-50 w-[min(380px,calc(100vw-24px))] rounded-panel border border-control-border bg-raised p-4">
+            <p id="classes-title" className="label-micro">Classes to replay</p>
             <ul className="mt-2 flex flex-col">
               {CLASSES.map((c) => {
                 const on = picked.includes(c.id);
@@ -220,7 +244,7 @@ function RunValidation({ set, corpus, blocked, onStart }: { set?: SetEventView[]
                   <li key={c.id}>
                     <label className="flex cursor-pointer items-start gap-3 rounded-control px-1 py-2 hover:bg-white/5">
                       <input type="checkbox" checked={on} onChange={() => toggle(c.id)} className="peer sr-only" />
-                      <span aria-hidden className={`mt-0.5 grid h-4 w-4 shrink-0 place-items-center rounded-[4px] border peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-ink ${on ? "border-ink bg-ink text-page" : "border-hairline"}`}>
+                      <span aria-hidden className={`mt-0.5 grid h-4 w-4 shrink-0 place-items-center rounded-[4px] border peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-ink ${on ? "border-ink bg-ink text-page" : "border-control-border"}`}>
                         {on && <CheckIcon size={11} weight="bold" />}
                       </span>
                       <span className="min-w-0 flex-1">
@@ -228,7 +252,7 @@ function RunValidation({ set, corpus, blocked, onStart }: { set?: SetEventView[]
                           {c.label}
                           <span className="font-mono text-ink-2">{count(c.id) ?? "–"}</span>
                         </span>
-                        <span className="block text-body text-ink-3">{c.hint}</span>
+                        <span className="block text-body text-ink-2">{c.hint}</span>
                       </span>
                     </label>
                   </li>
@@ -254,7 +278,7 @@ function RunValidation({ set, corpus, blocked, onStart }: { set?: SetEventView[]
         </Popover.Portal>
       </Popover.Root>
       {blocked && (
-        <p id="run-blocked" className="text-body text-ink-3">
+        <p id="run-blocked" className="text-body text-ink-2">
           {blocked}
         </p>
       )}
@@ -267,12 +291,13 @@ function RunSelect({ runs, selected, onSelect }: { runs: ValidationRunView[]; se
   return (
     <Popover.Root open={open} onOpenChange={setOpen}>
       <Popover.Trigger asChild>
-        <Button aria-label="Select run" className="min-w-0 flex-1 shrink! justify-between sm:flex-none">
+        <Button className="min-w-0 flex-1 shrink! justify-between sm:flex-none">
           <span className="min-w-0 max-w-64 truncate">
+            <span className="sr-only">Select run: </span>
             {selected ? (
               <>
                 <span className="font-mono">{fmtWhen(selected.started_at)}</span>
-                <span className="text-ink-3"> · {shortHash(selected.settings_hash).slice(0, 8)}</span>
+                <span className="text-ink-2"> · {shortHash(selected.settings_hash).slice(0, 8)}</span>
               </>
             ) : (
               "Select run"
@@ -282,12 +307,12 @@ function RunSelect({ runs, selected, onSelect }: { runs: ValidationRunView[]; se
         </Button>
       </Popover.Trigger>
       <Popover.Portal>
-        <Popover.Content align="end" sideOffset={8} collisionPadding={12} className="z-50 max-h-[380px] w-[min(440px,calc(100vw-24px))] overflow-y-auto rounded-panel border border-hairline bg-raised py-1">
+        <Popover.Content align="end" sideOffset={8} collisionPadding={{ top: 72, bottom: 72, left: 12, right: 12 }} aria-label="Validation runs" className="z-50 max-h-[380px] w-[min(440px,calc(100vw-24px))] overflow-y-auto rounded-panel border border-control-border bg-raised py-1">
           {/* a plain list of buttons (no listbox semantics to fake): the chosen run is aria-current */}
           <ul aria-label="Validation runs, newest first">
             {runs.map((r) => {
               const sel = r.id === selected?.id;
-              const kind = r.status === "error" ? "fault" : r.summary.misses + r.summary.false_stops > 0 ? "decision" : "normal";
+              const kind = r.status === "error" ? "fault" : "normal";
               return (
                 <li key={r.id}>
                   <button
@@ -297,7 +322,7 @@ function RunSelect({ runs, selected, onSelect }: { runs: ValidationRunView[]; se
                       onSelect(r.id);
                       setOpen(false);
                     }}
-                    className={`flex w-full items-center gap-3 px-4 py-2 text-left hover:bg-white/5 focus-visible:bg-white/5 ${sel ? "bg-white/5" : ""}`}
+                    className={`flex w-full items-center gap-3 px-4 py-2 text-left hover:bg-white/5 focus-visible:bg-white/5`}
                   >
                     <span className="grid w-3.5 shrink-0 place-items-center text-ink" aria-hidden>
                       {sel && <CheckIcon size={14} weight={iconWeight(14)} />}
@@ -305,9 +330,9 @@ function RunSelect({ runs, selected, onSelect }: { runs: ValidationRunView[]; se
                     <div className="min-w-0 flex-1">
                       <p className="truncate text-body text-ink">
                         <span className="font-mono">{fmtWhen(r.started_at)}</span>
-                        <span className="text-ink-3"> · {classesLabel(r.classes)}</span>
+                        <span className="text-ink-2"> · {classesLabel(r.classes)}</span>
                       </p>
-                      <p className="truncate font-mono text-micro text-ink-3">
+                      <p className="truncate font-mono text-[12px] leading-4 text-ink-2">
                         settings {shortHash(r.settings_hash)} · {r.results.length}/{r.planned}
                       </p>
                     </div>
@@ -343,7 +368,7 @@ function LoadError({ error, onRetry }: { error: string; onRetry: () => void }) {
       <p className="min-w-0 flex-1 text-body text-ink">
         Couldn’t load validation runs from the bridge <span className="font-mono text-ink-2">({error})</span>.
       </p>
-      <Button size="sm" onClick={onRetry}>
+      <Button size="sm" className="border-ink-3!" onClick={onRetry}>
         Try again
       </Button>
     </div>
@@ -352,9 +377,9 @@ function LoadError({ error, onRetry }: { error: string; onRetry: () => void }) {
 
 function ValidationSkeleton() {
   return (
-    <div className="flex flex-col gap-4" aria-busy="true" aria-label="Loading validation runs">
-      <div className="grid grid-cols-2 gap-px lg:grid-cols-4">
-        {[0, 1, 2, 3].map((i) => (
+    <Loading label="Loading validation runs" title="Validation" className="flex flex-col gap-4">
+      <div className="grid grid-cols-2 gap-px sm:grid-cols-3 xl:grid-cols-5">
+        {[0, 1, 2, 3, 4].map((i) => (
           <Skel key={i} className="h-[92px]" />
         ))}
       </div>
@@ -363,10 +388,10 @@ function ValidationSkeleton() {
         <Skel className="h-7 w-96" />
         <div className="mt-3 flex flex-col gap-1">
           {Array.from({ length: 10 }, (_, i) => (
-            <Skel key={i} className="h-7" />
+            <Skel key={i} className="h-8" />
           ))}
         </div>
       </div>
-    </div>
+    </Loading>
   );
 }

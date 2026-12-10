@@ -20,7 +20,17 @@ export interface RunOptions {
   /** run only the set's events of these corpus classes (manifest `class`); absent = all */
   classes?: string[];
   onProgress?: (run: ValidationRun) => void;
+  /** operator stop (the `stop` command during a run): the event in progress gets no score and the run ends */
+  stop?: StopSignal;
 }
+
+export interface StopSignal {
+  stopped: boolean;
+  /** set by the runner while an event replays: ends it at once */
+  onStop?: () => void;
+}
+
+export const STOPPED_BY_OPERATOR = "stopped by the operator";
 
 interface SetEvent {
   id: string;
@@ -98,9 +108,9 @@ export function summarise(results: RunResult[]): RunSummary {
   return s;
 }
 
-type Outcome = RunResult["got"] | "disconnected" | "end";
+type Outcome = RunResult["got"] | "disconnected" | "end" | "stopped";
 
-async function replayOne(client: StatusdClient, ev: SetEvent, timeoutMs: number, graceMs: number): Promise<{ result: RunResult; aborted: boolean }> {
+async function replayOne(client: StatusdClient, ev: SetEvent, timeoutMs: number, graceMs: number, stop?: StopSignal): Promise<{ result: RunResult; aborted: boolean; stopped?: boolean }> {
   return new Promise((resolve) => {
     let maxLevel = 0;
     let reviewId: string | undefined;
@@ -119,7 +129,8 @@ async function replayOne(client: StatusdClient, ev: SetEvent, timeoutMs: number,
       clearTimeout(graceTimer);
       client.off("line", onLine);
       client.off("conn", onConn);
-      const got: RunResult["got"] = outcome === "end" ? "no_stop" : outcome === "disconnected" ? "error" : outcome;
+      if (stop) stop.onStop = undefined;
+      const got: RunResult["got"] = outcome === "end" ? "no_stop" : outcome === "disconnected" || outcome === "stopped" ? "error" : outcome;
       const decided: RunResult["got"] = outcome === "end" ? (maxLevel === 2 ? "stop" : "no_stop") : got;
       let warning: number | null = null;
       if (decided === "stop" && budget) {
@@ -130,11 +141,12 @@ async function replayOne(client: StatusdClient, ev: SetEvent, timeoutMs: number,
       }
       if (outcome === "timeout") detail = `no replay end within ${Math.round(timeoutMs / 1000)} s`;
       else if (outcome === "disconnected") detail = "statusd disconnected";
+      else if (outcome === "stopped") detail = STOPPED_BY_OPERATOR;
       const result: RunResult = { event_id: ev.id, expected: ev.expected, got: decided, warning_s: warning, decide_to_cmd_us: worstUs };
       const rid = reviewId ?? startEventId;
       if (rid !== undefined) result.review_id = rid;
       if (detail !== undefined) result.detail = detail;
-      const out = { result, aborted: outcome === "disconnected" };
+      const out = { result, aborted: outcome === "disconnected", stopped: outcome === "stopped" };
       // After a timeout, best-effort `stop` so statusd is not left busy for the next event.
       if (outcome === "timeout") client.sendCommand("stop", []).then(() => {}, () => {}).then(() => resolve(out));
       else resolve(out);
@@ -183,6 +195,7 @@ async function replayOne(client: StatusdClient, ev: SetEvent, timeoutMs: number,
       if (c.status !== "connected") finish("disconnected");
     };
     const timer = setTimeout(() => finish("timeout"), timeoutMs);
+    if (stop) stop.onStop = () => finish("stopped");
     client.on("line", onLine);
     client.on("conn", onConn);
     client.sendCommand("replay", [ev.id]).then(
@@ -221,9 +234,20 @@ export async function runValidation(opts: RunOptions): Promise<ValidationRun> {
   };
   publish();
   for (const ev of events) {
+    if (opts.stop?.stopped) {
+      run.status = "error";
+      run.error = STOPPED_BY_OPERATOR;
+      break;
+    }
     run.current = ev.id;
     publish();
-    const { result, aborted } = await replayOne(client, ev, opts.timeoutMs ?? eventTimeoutMs(ev.duration_s), opts.graceMs ?? 2000);
+    const { result, aborted, stopped } = await replayOne(client, ev, opts.timeoutMs ?? eventTimeoutMs(ev.duration_s), opts.graceMs ?? 2000, opts.stop);
+    if (stopped) {
+      // the interrupted event is not scored: it never got to finish
+      run.status = "error";
+      run.error = STOPPED_BY_OPERATOR;
+      break;
+    }
     run.results.push(result);
     if (aborted) {
       run.status = "error";

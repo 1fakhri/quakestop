@@ -24,13 +24,23 @@ function Flag({ children }: { children: ReactNode }) {
   );
 }
 
+/** The verdict as a 28 px headline (M24): icon + words; the status colour is on the icon only. */
+function Headline({ kind, children }: { kind: "safe" | "fault" | "normal" | "unknown"; children: ReactNode }) {
+  return (
+    <p data-status={kind} className="flex items-center gap-2 text-hero font-medium text-ink">
+      <StatusIcon kind={kind} size={24} />
+      <span>{children}</span>
+    </p>
+  );
+}
+
 function VerdictLine({ v, d, cmp, levelName }: { v: Verdict; d: DrillView; cmp?: Comparison; levelName: string }) {
   const det = parseDetail(d.detail);
   switch (v.k) {
     case "same":
       return (
         <>
-          <StatusPill kind="safe" label="Same decision, same time" />
+          <Headline kind="safe">Same decision, same time</Headline>
           <p className="text-body text-ink-2">
             {levelName} in both runs. With the fault, the decision came <span className="font-mono text-ink">{fmtDeltaMs(cmp?.dtMs)}</span> from the clean run (limit ±{DT_LIMIT_MS} ms). {d.dev_fixture ? "The fake target’s supervisor" : "The supervisor on the QNX target"} passed the drill and the console’s own check agrees.
           </p>
@@ -39,9 +49,9 @@ function VerdictLine({ v, d, cmp, levelName }: { v: Verdict; d: DrillView; cmp?:
     case "disagree":
       return (
         <>
-          <StatusPill kind="fault" label="Console and target disagree" />
+          <Headline kind="fault">Disputed</Headline>
           <p className="text-body text-ink-2">
-            {v.why} The target says <span className="text-ink">{d.status === "pass" ? "pass" : "fail"}</span>
+            <span className="text-ink">Console and target disagree.</span> {v.why} The target says <span className="text-ink">{d.status === "pass" ? "pass" : "fail"}</span>
             {det.reason ? <> ({det.reason})</> : null}. Check the supervisor log before trusting either.
           </p>
         </>
@@ -49,7 +59,7 @@ function VerdictLine({ v, d, cmp, levelName }: { v: Verdict; d: DrillView; cmp?:
     case "fail":
       return (
         <>
-          <StatusPill kind="fault" label="Drill failed" />
+          <Headline kind="fault">Drill failed</Headline>
           <p className="text-body text-ink-2">
             First failed check: <span className="font-mono text-ink">{v.check}</span>
           </p>
@@ -58,20 +68,47 @@ function VerdictLine({ v, d, cmp, levelName }: { v: Verdict; d: DrillView; cmp?:
     case "pass-unchecked":
       return (
         <>
-          <StatusPill kind="normal" label="Target reports pass · not checked here" />
+          <Headline kind="normal">Target reports pass · not checked here</Headline>
           <p className="text-body text-ink-2">The console checks level and time itself only when it can match both runs.</p>
         </>
       );
     case "lost":
       return (
         <>
-          <StatusPill kind="fault" label="No result" />
+          <Headline kind="fault">No result</Headline>
           <p className="text-body text-ink-2">{v.reason[0].toUpperCase() + v.reason.slice(1)}. The supervisor log on the target has the outcome.</p>
         </>
       );
     default:
       return null;
   }
+}
+
+/** Δ gauge (M24): the decision-time difference on a ±20 ms scale; beyond the scale the mark pins to the edge. */
+export function DeltaGauge({ dtMs }: { dtMs: number }) {
+  const lim = DT_LIMIT_MS;
+  const over = Math.abs(dtMs) > lim;
+  const pos = 50 + (Math.max(-lim, Math.min(lim, dtMs)) / lim) * 50;
+  return (
+    <div data-testid="delta-gauge" className="w-full max-w-[420px]" role="img" aria-label={`Decision time difference ${fmtDeltaMs(dtMs)} on a plus or minus ${lim} ms scale${over ? ", beyond the limit" : ""}`}>
+      <div className="relative h-6">
+        <div className="absolute inset-x-0 top-1/2 h-1 -translate-y-1/2 rounded-full bg-white/[0.08]" />
+        <div className="absolute top-1 bottom-1 left-1/2 w-px bg-control-border" />
+        {[0, 100].map((x) => (
+          <div key={x} className="absolute top-0.5 bottom-0.5 w-px bg-ink-2" style={{ left: `${x}%` }} />
+        ))}
+        <div
+          className={`absolute top-1/2 h-4 w-1.5 -translate-x-1/2 -translate-y-1/2 rounded-full ${over ? "bg-serious" : "bg-ink"}`}
+          style={{ left: `${pos}%` }}
+        />
+      </div>
+      <div className="relative h-4 font-mono text-[12px] leading-4 text-ink-2" aria-hidden>
+        <span className="absolute left-0">−{lim} ms</span>
+        <span className="absolute left-1/2 -translate-x-1/2">0</span>
+        <span className="absolute right-0">+{lim} ms</span>
+      </div>
+    </div>
+  );
 }
 
 export function SameDecisionCompare({ drill: d, base, run, loading = false }: { drill: DrillView; base?: StoredEvent; run?: StoredEvent; loading?: boolean }) {
@@ -106,6 +143,7 @@ export function SameDecisionCompare({ drill: d, base, run, loading = false }: { 
         ) : (
           <VerdictLine v={v} d={d} cmp={cmp} levelName={levelName} />
         )}
+        {!checking && dtMs !== undefined && <DeltaGauge dtMs={dtMs} />}
       </div>
 
       {!cmp && !loading && d.status !== "lost" && (
@@ -115,7 +153,7 @@ export function SameDecisionCompare({ drill: d, base, run, loading = false }: { 
       )}
 
       {loading ? (
-        <div aria-busy="true" aria-label="Loading the two runs" className="flex flex-col gap-2">
+        <div role="status" aria-busy="true" aria-label="Loading the two runs" className="flex flex-col gap-2">
           <Skel className="h-7 w-full" />
           <Skel className="h-7 w-full" />
           <Skel className="h-7 w-full" />
@@ -153,7 +191,7 @@ export function SameDecisionCompare({ drill: d, base, run, loading = false }: { 
                 ) : dtOk ? (
                   <span className="whitespace-nowrap">
                     <span className="font-mono text-ink">{fmtDeltaMs(dtMs)}</span>
-                    <span className="block text-micro text-ink-3">within ±{DT_LIMIT_MS} ms</span>
+                    <span className="block text-[12px] leading-4 text-ink-2">within ±{DT_LIMIT_MS} ms</span>
                   </span>
                 ) : (
                   <span className="inline-flex flex-col items-end gap-0.5">
@@ -169,21 +207,21 @@ export function SameDecisionCompare({ drill: d, base, run, loading = false }: { 
                 <>
                   <td className="px-2 text-right font-mono text-ink">{cmp.base.safe}/{cmp.base.commanded}</td>
                   <td className="px-2 text-right font-mono text-ink">{cmp.run.safe}/{cmp.run.commanded}</td>
-                  <td className="pl-2 text-right text-ink-3">commanded assets</td>
+                  <td className="pl-2 text-right text-ink-2">commanded assets</td>
                 </>
               ) : (
                 <>
-                  <td className="px-2 text-right text-ink-3">–</td>
+                  <td className="px-2 text-right text-ink-2">–</td>
                   <td className="px-2 text-right font-mono text-ink">{det.safe !== undefined ? `${det.safe}/${det.total}` : "–"}</td>
-                  <td className="pl-2 text-right text-ink-3">all assets</td>
+                  <td className="pl-2 text-right text-ink-2">all assets</td>
                 </>
               )}
             </tr>
             <tr className="border-b border-divider">
               <th scope="row" className="py-2 pr-2 text-left font-normal text-ink-2">Restarts</th>
-              <td className="px-2 text-right text-ink-3">–</td>
+              <td className="px-2 text-right text-ink-2">–</td>
               <td className="px-2 text-right text-ink" colSpan={2}>
-                {det.restarts.length === 0 ? <span className="text-ink-3">no process killed</span> : det.restarts.map((r) => (
+                {det.restarts.length === 0 ? <span className="text-ink-2">no process killed</span> : det.restarts.map((r) => (
                   <span key={r.name} className="ml-2 inline-block">
                     <span className="font-mono">{r.name}</span> {r.k >= 1 ? <span className="font-mono">×{r.k}</span> : <Flag>not restarted</Flag>}
                   </span>
@@ -195,13 +233,13 @@ export function SameDecisionCompare({ drill: d, base, run, loading = false }: { 
       )}
 
       {cmp && cmp.assets.length > 0 && (
-        <details className="group rounded-control border border-hairline">
+        <details className="group rounded-control border border-control-border">
           <summary className="flex cursor-pointer list-none flex-wrap items-baseline gap-x-2 px-3 py-2 text-body text-ink">
             <span>First trigger → command, per asset</span>
-            <span className="text-ink-3">· {cmp.assets.length} assets</span>
-            {worst && <span className="text-ink-3">· largest difference <span className="font-mono text-ink">{fmtDeltaMs(worst.deltaMs)}</span> ({worst.id})</span>}
-            <span className="ml-auto text-ink-3 group-open:hidden">Show</span>
-            <span className="ml-auto hidden text-ink-3 group-open:inline">Hide</span>
+            <span className="text-ink-2">· {cmp.assets.length} assets</span>
+            {worst && <span className="text-ink-2">· largest difference <span className="font-mono text-ink">{fmtDeltaMs(worst.deltaMs)}</span> ({worst.id})</span>}
+            <span className="ml-auto text-ink-2 group-open:hidden">Show</span>
+            <span className="ml-auto hidden text-ink-2 group-open:inline">Hide</span>
           </summary>
           <table className="w-full border-collapse text-body">
             <caption className="sr-only">Command time per asset, baseline and with the fault</caption>
@@ -226,14 +264,43 @@ export function SameDecisionCompare({ drill: d, base, run, loading = false }: { 
         </details>
       )}
 
-      <p className="text-body text-ink-3">
+      <TargetReport d={d} />
+    </div>
+  );
+}
+
+/** The supervisor's end line as labelled cells, with "Show raw" for the original text (M24). */
+function TargetReport({ d }: { d: DrillView }) {
+  const det = parseDetail(d.detail);
+  const cells: [string, ReactNode][] = [];
+  cells.push(["Target verdict", d.status === "running" ? "running" : d.status === "lost" ? "no end line" : d.status]);
+  if (det.levelRun !== undefined) cells.push(["Level, fault = clean", <span key="l" className="font-mono">{det.levelRun} = {det.levelBase}</span>]);
+  if (det.dtMs !== undefined) cells.push(["Δ decision time", <span key="t" className="font-mono">{fmtDeltaMs(det.dtMs)}</span>]);
+  if (det.safe !== undefined) cells.push(["Assets safe", <span key="s" className="font-mono">{det.safe}/{det.total}</span>]);
+  if (det.restarts.length) cells.push(["Restarts", <span key="r" className="font-mono">{det.restarts.map((r) => `${r.name} ×${r.k}`).join(", ")}</span>]);
+  if (det.reason) cells.push(["Reason", det.reason]);
+  return (
+    <div data-testid="target-report" className="text-body">
+      <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1">
+        {cells.map(([k, v]) => (
+          <div key={k} className="contents">
+            <dt className="text-ink-2">{k}</dt>
+            <dd className="min-w-0 text-ink">{v}</dd>
+          </div>
+        ))}
         {d.link && "baseline_id" in d.link && (
-          <>
-            Baseline <span className="font-mono text-ink-2">{d.link.baseline_id}</span> · with fault <span className="font-mono text-ink-2">{d.link.drilled_id}</span> ·{" "}
-          </>
+          <div className="contents">
+            <dt className="text-ink-2">Events</dt>
+            <dd className="min-w-0 truncate font-mono text-ink">
+              {d.link.baseline_id} <span className="font-sans text-ink-2">→ with fault</span> {d.link.drilled_id}
+            </dd>
+          </div>
         )}
-        Target: <span className="font-mono text-ink-2">{d.detail ?? "no detail"}</span>
-      </p>
+      </dl>
+      <details className="mt-2">
+        <summary className="cursor-pointer text-ink-2 hover:text-ink">Show raw</summary>
+        <p className="mt-1 break-all font-mono text-ink-2">Target: {d.detail ?? "no detail"}</p>
+      </details>
     </div>
   );
 }

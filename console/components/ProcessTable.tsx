@@ -5,16 +5,11 @@ import type { ProcessLine } from "@/lib/types";
 import type { ProcsInfo } from "@/lib/procs";
 import { procRow, roleLabel, sortProcs, type ProcRow } from "@/lib/drills";
 import { fmtClock, nsToMs } from "@/lib/format";
-import { StatusIcon, STATUS_TINT } from "./Status";
+import { ProcStatePill } from "./ProcState";
 import { Skel } from "./ui";
 
-function StatePill({ row }: { row: ProcRow }) {
-  return (
-    <span data-status={row.kind} className={`inline-flex min-h-5 items-center gap-1.5 rounded-full px-2 ${STATUS_TINT[row.kind]} ${row.kind === "normal" ? "text-ink-2" : "text-ink"}`}>
-      <StatusIcon kind={row.kind} size={12} />
-      <span>{row.label}</span>
-    </span>
-  );
+function StatePill({ row, stale }: { row: ProcRow; stale?: boolean }) {
+  return <ProcStatePill kind={row.kind} label={row.label} stale={stale} />;
 }
 
 function Tags({ row }: { row: ProcRow }) {
@@ -22,7 +17,7 @@ function Tags({ row }: { row: ProcRow }) {
   return (
     <>
       {row.tags.map((t) => (
-        <span key={t} className={`ml-1.5 inline-flex h-5 items-center rounded-full border px-2 text-micro ${t.startsWith("restart storm") ? "border-serious/50 text-ink" : "border-hairline text-ink-3"}`}>
+        <span key={t} className={`ml-1.5 inline-flex h-5 items-center rounded-full border px-2 text-[12px] ${t.startsWith("restart storm") ? "border-serious/50 text-ink" : "border-control-border text-ink-2"}`}>
           {t}
         </span>
       ))}
@@ -38,7 +33,7 @@ export function ProcessTable({ processes, procs, loading = false, stale = false 
 }) {
   if (loading) {
     return (
-      <div aria-busy="true" aria-label="Loading the process table" className="flex flex-col gap-2">
+      <div role="status" aria-busy="true" aria-label="Loading the process table" className="flex flex-col gap-2">
         {Array.from({ length: 9 }, (_, i) => (
           <Skel key={i} className="h-7 w-full" />
         ))}
@@ -55,7 +50,7 @@ export function ProcessTable({ processes, procs, loading = false, stale = false 
   const conf = new Map((procs?.procs ?? []).map((c) => [c.name, c]));
   const rows = sortProcs(processes).map((p) => procRow(p, conf.get(p.name)));
   return (
-    <div className={stale ? "opacity-60 grayscale" : ""}>
+    <div data-stale={stale || undefined}>
       <ul aria-label="Processes" className="flex flex-col divide-y divide-divider text-body sm:hidden">
         {rows.map((row) => {
           const p = row.p;
@@ -64,14 +59,14 @@ export function ProcessTable({ processes, procs, loading = false, stale = false 
               <div className="flex items-baseline gap-2">
                 <span className="min-w-0 truncate font-mono text-ink">{p.name}</span>
                 <span className="ml-auto font-mono text-ink">
-                  {p.prio} <span className="text-micro text-ink-2">{p.policy}</span>
+                  {p.prio} <span className="text-[12px] text-ink-2">{p.policy}</span>
                 </span>
               </div>
               <div className="flex flex-wrap items-center gap-y-1">
-                <StatePill row={row} />
+                <StatePill row={row} stale={stale} />
                 <Tags row={row} />
               </div>
-              <p className="text-ink-3">
+              <p className="text-ink-2">
                 {roleLabel(p.name, row.conf) ?? "process"} · pid <span className="font-mono text-ink-2">{p.pid || "–"}</span> · restarts <span className="font-mono text-ink-2">{p.restarts}</span>
                 {p.last_restart ? <> · last <span className="font-mono text-ink-2">{lastRestart(p)}</span></> : null}
               </p>
@@ -79,12 +74,21 @@ export function ProcessTable({ processes, procs, loading = false, stale = false 
           );
         })}
       </ul>
-      <table className="hidden w-full border-collapse text-body sm:table">
+      <table className="hidden w-full table-fixed border-collapse text-body sm:table">
+        <colgroup>
+          <col className="w-[22%]" />
+          <col className="w-[9%]" />
+          <col className="w-[9%]" />
+          <col className="w-[8%]" />
+          <col />
+          <col className="w-[10%]" />
+          <col className="w-[14%]" />
+        </colgroup>
         <caption className="sr-only">QNX processes from the supervisor, by scheduling priority</caption>
         <thead>
           <tr className="text-left">
             {HEAD.map((h, i) => (
-              <th key={h} scope="col" className={`label-micro h-7 whitespace-nowrap border-b border-hairline font-medium ${i === 0 ? "pr-2" : "px-2"} ${[1, 2, 5, 6].includes(i) ? "text-right" : ""}`}>
+              <th key={h} scope="col" className={`label-micro h-7 whitespace-nowrap border-b border-hairline font-medium ${i === 0 ? "pr-2" : i === 6 ? "pl-3" : "px-2"} ${[1, 2, 5, 6].includes(i) ? "text-right" : ""}`}>
                 {h}
               </th>
             ))}
@@ -97,20 +101,20 @@ export function ProcessTable({ processes, procs, loading = false, stale = false 
             return (
               <tr key={p.name} className="border-b border-divider">
                 <td className="py-1.5 pr-2">
-                  <span className="block font-mono text-ink">{p.name}</span>
-                  {role && <span className="block whitespace-nowrap text-micro text-ink-3">{role}</span>}
+                  <span className="block truncate font-mono text-ink">{p.name}</span>
+                  {role && <span className="block truncate text-[12px] leading-4 text-ink-2">{role}</span>}
                 </td>
                 <td className="px-2 text-right font-mono text-ink-2">{p.pid || "–"}</td>
                 <td className="px-2 text-right font-mono text-ink">{p.prio}</td>
                 <td className="px-2 font-mono text-ink-2">{p.policy}</td>
                 <td className="px-2 py-1.5">
                   <div className="flex flex-wrap items-center gap-y-1">
-                    <StatePill row={row} />
+                    <StatePill row={row} stale={stale} />
                     <Tags row={row} />
                   </div>
                 </td>
                 <td className={`px-2 text-right font-mono ${p.restarts > 0 ? "text-ink" : "text-ink-2"}`}>{p.restarts}</td>
-                <td className="pl-2 text-right font-mono text-ink-2">{lastRestart(p)}</td>
+                <td className="pl-3 text-right font-mono text-ink-2">{lastRestart(p)}</td>
               </tr>
             );
           })}

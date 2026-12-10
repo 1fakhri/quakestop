@@ -5,9 +5,9 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ArrowLeftIcon, ArrowSquareOutIcon, FlaskIcon, PlayIcon, WarningIcon } from "@phosphor-icons/react";
+import { ArrowLeftIcon, ArrowSquareOutIcon, FlaskIcon, PlayIcon, ShieldCheckIcon, WarningIcon } from "@phosphor-icons/react";
 import { useConsole, useConsoleStore } from "../ConsoleProvider";
-import { isDevFixture, phaseOf } from "@/lib/derive";
+import { corpusTitle, isDevFixture, phaseOf } from "@/lib/derive";
 import { finalLevel, timelineOf } from "@/lib/review";
 import { budgetValues } from "@/lib/budget";
 import { KIND_LABEL, LEVEL_LABEL, assetLabel, assetStatus } from "@/lib/status";
@@ -16,8 +16,8 @@ import { CLASS_LABEL } from "@/lib/validation";
 import type { EventWaves, StoredEvent } from "@/lib/types";
 import { EventTimeline } from "../EventTimeline";
 import { BudgetBar } from "../BudgetBar";
-import { Button, Panel, Skel } from "../ui";
-import { StatusPill, iconWeight } from "../Status";
+import { Button, Loading, Panel, Skel } from "../ui";
+import { HistoryPill, StatusPill, iconWeight } from "../Status";
 
 type Load<T> = { k: "loading" } | { k: "ok"; data: T } | { k: "notfound" } | { k: "error"; error: string };
 
@@ -94,7 +94,7 @@ export function EventReviewScreen({ id }: { id: string }) {
             <p className="min-w-0 flex-1 text-body text-ink">
               Couldn’t load this event from the bridge <span className="font-mono text-ink-2">({fetched.error})</span>.
             </p>
-            <Button size="sm" onClick={() => void loadEvent()}>
+            <Button size="sm" className="border-ink-3!" onClick={() => void loadEvent()}>
               Try again
             </Button>
           </div>
@@ -114,6 +114,7 @@ export function EventReviewScreen({ id }: { id: string }) {
 function Shell({ children }: { children: React.ReactNode }) {
   return (
     <div className="flex flex-col gap-4">
+      <h1 className="sr-only">Event</h1>
       <BackLink />
       {children}
     </div>
@@ -163,11 +164,14 @@ function Review({ ev, waves, onRetryWaves, phase, onReplay }: {
     setReplay(r.ok ? { busy: false } : { busy: false, error: (r.error && ERR[r.error]) ?? (r.status === 503 || r.status === 0 ? "The QNX target is not connected." : `Replay failed (${r.error ?? `HTTP ${r.status}`}).`) });
   };
 
-  const levelPill = lvl === 0 ? <StatusPill testId="event-level" kind="normal" label="No action" /> : <StatusPill testId="event-level" kind="decision" label={lvl === 2 ? "Stop" : "Slow"} />;
+  // history is neutral (M17): a closed stop is an outline pill, never the live-action red
+  const levelPill = lvl === 0 ? <StatusPill testId="event-level" kind="normal" label="No action" /> : <HistoryPill testId="event-level" label={lvl === 2 ? "Stop" : "Slow"} />;
+  const expected = w?.expected ?? s.corpus.find((c) => c.id === ev.corpus_id)?.expected;
+  const title = corpusTitle(ev.corpus_id, s.corpus);
+  const mag = w?.mag ?? (typeof ev.mag === "number" ? ev.mag : undefined);
   const sub = [
-    w?.mag !== undefined ? `M${w.mag.toFixed(1)}` : typeof ev.mag === "number" ? `M${ev.mag.toFixed(1)}` : undefined,
-    w?.site ?? ev.name,
-    w?.origin_time ? `${w.origin_time.slice(0, 19).replace("T", " ")} UTC` : undefined,
+    mag !== undefined ? `M${mag.toFixed(1)} (catalogue)` : undefined,
+    w?.origin_time ? `origin ${w.origin_time.slice(0, 19).replace("T", " ")} UTC` : undefined,
     w?.class ? CLASS_LABEL[w.class] ?? w.class : undefined,
   ].filter(Boolean);
 
@@ -176,19 +180,21 @@ function Review({ ev, waves, onRetryWaves, phase, onReplay }: {
       <BackLink />
       <div className="flex flex-wrap items-start gap-x-4 gap-y-3">
         <div className="min-w-0">
-          <h1 className="truncate font-mono text-title font-medium text-ink">{ev.corpus_id ?? "Live event"}</h1>
-          <p className="text-body text-ink-2">
+          <h1 className="truncate text-title font-medium text-ink">{title?.title ?? ev.corpus_id ?? (ev.source === "live" ? "Live event" : "Recorded event")}</h1>
+          <p className="truncate font-mono text-[12px] leading-4 text-ink-3">{ev.corpus_id ? `${ev.corpus_id} · ${ev.id}` : ev.id}</p>
+          <p className="mt-1 text-body text-ink-2">
             {sub.length > 0 && <>{sub.join(" · ")} · </>}
             {ev.source === "live" ? "live" : "replayed"} {fmtStarted(ev.started_at)}
-            <span className="text-ink-3"> · {ev.id}</span>
           </p>
           <div className="mt-2 flex flex-wrap items-center gap-2">
             {levelPill}
-            {ev.escalated_by_ai === true && <StatusPill kind="decision" label="Escalated by AI" />}
-            {ev.mode_fallback === true && <StatusPill kind="detecting" label="On-site fallback" />}
+            {expected && <span data-testid="event-expected" className="text-body text-ink-2">expected: {expected === "stop" ? "stop" : "no stop"}</span>}
+            {ev.escalated_by_ai === true && <HistoryPill label="Escalated by AI" />}
+            {ev.mode_fallback === true && <HistoryPill label="On-site fallback" />}
             {dev && (
-              <span className="inline-flex h-6 items-center gap-1.5 rounded-full border border-hairline px-2.5 text-body text-ink-2">
-                <FlaskIcon size={14} weight={iconWeight(14)} aria-hidden />
+              // per record: a record outlives the connection that produced it
+              <span data-testid="record-dev" className="inline-flex h-6 items-center gap-1.5 rounded-full border border-control-border px-2.5 text-body text-ink">
+                <FlaskIcon size={14} weight={iconWeight(14)} className="text-ink-2" aria-hidden />
                 Dev fixture · not from QNX
               </span>
             )}
@@ -199,7 +205,7 @@ function Review({ ev, waves, onRetryWaves, phase, onReplay }: {
             <PlayIcon size={14} weight={iconWeight(14)} aria-hidden />
             Replay this event
           </Button>
-          {blocked && <p id="replay-why" className="text-body text-ink-3">{blocked}</p>}
+          {blocked && <p id="replay-why" className="text-body text-ink-2">{blocked}</p>}
           {replay.error && <p role="alert" className="text-body text-ink">{replay.error}</p>}
         </div>
       </div>
@@ -221,10 +227,10 @@ function Review({ ev, waves, onRetryWaves, phase, onReplay }: {
                 </dd>
                 <dt className="text-ink-3">Mode</dt>
                 <dd className="text-ink">{m.decision.mode === "vote" ? "Vote" : m.decision.mode === "onsite" ? "On-site" : m.decision.mode ?? "–"}{ev.mode_fallback ? <span className="text-ink-2"> · fallback</span> : null}</dd>
-                <dt className="text-ink-3">Est. intensity</dt>
-                <dd className="text-ink">MMI <span className="font-mono">{typeof m.decision.intensity === "number" ? m.decision.intensity.toFixed(1) : "–"}</span></dd>
+                <dt className="text-ink-3">Est. shaking</dt>
+                <dd className="text-ink"><span className="font-mono">MMI {typeof m.decision.intensity === "number" ? m.decision.intensity.toFixed(1) : "–"}</span> <span className="text-ink-2">at the line</span></dd>
                 <dt className="text-ink-3">Decided at</dt>
-                <dd className="font-mono text-ink">{fmtRel(m.decision.rel)}</dd>
+                <dd className="text-ink"><span className="font-mono">{fmtRel(m.decision.rel)}</span> <span className="text-ink-2">after first trigger</span></dd>
                 {ev.vote && (
                   <>
                     <dt className="text-ink-3">Vote</dt>
@@ -243,7 +249,7 @@ function Review({ ev, waves, onRetryWaves, phase, onReplay }: {
               </dl>
             ) : (
               <>
-                <p className="text-em text-ink">No decision: the detector did not reach slow or stop.</p>
+                <p className="text-em text-ink">No decision: the detector did not reach slow or stop.{expected && <span className="text-ink-2"> Expected: {expected === "stop" ? "stop" : "no stop"}.</span>}</p>
                 <p className="mt-1 text-body text-ink-2">
                   {m.picks.length > 0 ? `${m.picks.length} ${m.picks.length === 1 ? "station" : "stations"} triggered; the vote and the intensity estimate stayed below the slow threshold.` : "No station triggered."}
                 </p>
@@ -261,7 +267,7 @@ function Review({ ev, waves, onRetryWaves, phase, onReplay }: {
                 )}
               </>
             ) : (
-              <p className="text-body text-ink-3">
+              <p className="text-body text-ink-2">
                 {ev.decision
                   ? "Decided, but the target sent no complete budget for this event (wave travel, vote and decision → command), so its timing is not shown."
                   : "No budget: without a decision there is nothing to time."}
@@ -283,47 +289,60 @@ function Review({ ev, waves, onRetryWaves, phase, onReplay }: {
 
 function Citation({ ev, waves }: { ev: StoredEvent; waves: Load<EventWaves> }) {
   if (!ev.corpus_id) return null;
-  if (waves.k === "loading") return <Skel className="h-[64px] rounded-panel" />;
+  if (waves.k === "loading") return <Skel className="h-[44px] rounded-panel" />;
   const w = waves.k === "ok" ? waves.data : null;
   const cites = (w?.stations ?? []).filter((s) => s.source_url || s.licence);
+  const url = cites.find((c) => c.source_url)?.source_url;
+  const licences = [...new Set(cites.map((c) => c.licence).filter((x): x is string => !!x))];
+  const retrieved = [...new Set(cites.map((c) => c.retrieved).filter(Boolean))];
   return (
-    <section aria-label="Source of the recording" className="rounded-panel border border-hairline bg-panel px-4 py-3">
-      <p className="label-micro">Source</p>
+    <section aria-label="Source of the recording" className="flex flex-wrap items-baseline gap-x-3 gap-y-1 rounded-panel border border-hairline bg-panel px-4 py-2.5 text-body">
+      <span className="label-micro">Source</span>
       {cites.length === 0 ? (
-        <p className="mt-1 text-body text-ink-2">
-          {waves.k === "error" ? "The recording’s source couldn’t be loaded." : "No source citation in the corpus manifest for this recording."}
-        </p>
+        <span className="text-ink-2">{waves.k === "error" ? "The recording’s source couldn’t be loaded." : "No source citation in the corpus manifest for this recording."}</span>
       ) : (
-        <ul className="mt-1.5 flex flex-col gap-1.5">
-          {cites.map((c) => (
-            <li key={c.station} className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 text-body">
-              <span className="font-mono font-medium text-ink">{c.station}</span>
-              {typeof c.dist_km === "number" && <span className="font-mono text-ink-2">{c.dist_km.toFixed(1)} km</span>}
-              {c.source_url && (
-                <a href={c.source_url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-ink underline decoration-ink-3 underline-offset-2 hover:decoration-ink">
-                  {w?.data_centre ? `${w.data_centre} FDSN dataselect` : "FDSN dataselect"}
-                  <ArrowSquareOutIcon size={12} weight={iconWeight(12)} aria-hidden />
-                </a>
-              )}
-              {c.licence && <span className="min-w-0 text-ink-2">{c.licence}</span>}
-              {c.retrieved && <span className="text-ink-3">retrieved {c.retrieved}</span>}
-            </li>
-          ))}
-        </ul>
+        <>
+          {url ? (
+            <a href={url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-ink underline decoration-ink-3 underline-offset-2 hover:decoration-ink">
+              {w?.data_centre ? `${w.data_centre} FDSN` : "FDSN"}
+              <ArrowSquareOutIcon size={12} weight={iconWeight(12)} aria-hidden />
+            </a>
+          ) : (
+            <span className="text-ink">{w?.data_centre ?? "FDSN"}</span>
+          )}
+          <span className="text-ink-2">
+            {cites.map((c, i) => (
+              <span key={c.station}>
+                {i > 0 && " · "}
+                <span className="font-mono text-ink">{c.station}</span>
+                {typeof c.dist_km === "number" && <span className="font-mono"> {c.dist_km.toFixed(1)} km</span>}
+              </span>
+            ))}
+          </span>
+          {licences.length > 0 && <span className="min-w-0 max-w-full truncate text-ink-2" title={licences.join(" · ")}>{licences.join(" · ")}</span>}
+          {retrieved.length > 0 && <span className="text-ink-2">retrieved {retrieved.join(", ")}</span>}
+        </>
       )}
     </section>
   );
 }
 
 function Commands({ m, assets }: { m: ReturnType<typeof timelineOf>; assets: { id: string; kind: keyof typeof KIND_LABEL; station?: string }[] }) {
-  if (m.commands.length === 0) return <p className="text-body text-ink-3">No commands: nothing was commanded in this event.</p>;
+  if (m.commands.length === 0) return <p className="text-body text-ink-2">No commands: nothing was commanded in this event.</p>;
   const rows = [...m.commands].sort((a, b) => (a.cmd ?? Infinity) - (b.cmd ?? Infinity) || a.asset_id.localeCompare(b.asset_id));
   const meta = (id: string) => assets.find((a) => a.id === id);
   const confirm = (c: (typeof rows)[number]) => {
-    if (c.state && assetStatus(c.state) === "degraded") return <StatusPill kind="degraded" label={assetLabel(c.state)} />;
-    if (c.state && assetStatus(c.state) === "fault") return <StatusPill kind="fault" label={`${assetLabel(c.state)} · fail-safe taken`} />;
-    if (c.safe !== undefined) return <StatusPill kind="safe" label={`Confirmed ${fmtRel(c.safe)}`} />;
-    return <StatusPill kind="fault" label="Not confirmed" />;
+    // history: neutral (M17); the words carry the outcome
+    if (c.state && assetStatus(c.state) === "degraded") return <HistoryPill label={assetLabel(c.state)} />;
+    if (c.state && assetStatus(c.state) === "fault") return <HistoryPill label={`${assetLabel(c.state)} · fail-safe taken`} />;
+    if (c.safe !== undefined)
+      return (
+        <span className="inline-flex items-center gap-1.5 text-ink">
+          <ShieldCheckIcon size={14} weight="bold" className="shrink-0 text-ink-2" aria-hidden />
+          Confirmed <span className="font-mono">{fmtRel(c.safe)}</span>
+        </span>
+      );
+    return <HistoryPill label="Not confirmed" />;
   };
   return (
     <div>
@@ -345,7 +364,7 @@ function Commands({ m, assets }: { m: ReturnType<typeof timelineOf>; assets: { i
               <tr key={c.asset_id} data-testid={`cmd-${c.asset_id}`} className="h-8 border-b border-divider">
                 <td className="pl-0 pr-2">
                   <span className="font-mono text-ink">{c.asset_id}</span>
-                  {a && <span className="ml-2 text-ink-3">{KIND_LABEL[a.kind]}</span>}
+                  {a && <span className="ml-2 text-ink-2">{KIND_LABEL[a.kind]}</span>}
                 </td>
                 <td className="px-2 text-ink-2">{a?.station ?? "–"}</td>
                 <td className="px-2 text-right font-mono text-ink-2">{c.cmd !== undefined ? fmtRel(c.cmd) : "–"}</td>
@@ -364,13 +383,13 @@ function Commands({ m, assets }: { m: ReturnType<typeof timelineOf>; assets: { i
               <div className="min-w-0 flex-1">
                 <p className="text-body">
                   <span className="font-mono text-ink">{c.asset_id}</span>
-                  {a && <span className="ml-2 text-ink-3">{KIND_LABEL[a.kind]} · {a.station ?? "line"}</span>}
+                  {a && <span className="ml-2 text-ink-2">{KIND_LABEL[a.kind]} · {a.station ?? "line"}</span>}
                 </p>
                 <p className="mt-1">{confirm(c)}</p>
               </div>
               <div className="text-right font-mono text-body">
                 <p className="text-ink">{fmtUs(c.d2c)}</p>
-                <p className="text-ink-3">{c.cmd !== undefined ? `cmd ${fmtRel(c.cmd)}` : "no command"}</p>
+                <p className="text-ink-2">{c.cmd !== undefined ? `cmd ${fmtRel(c.cmd)}` : "no command"}</p>
               </div>
             </li>
           );
@@ -381,7 +400,7 @@ function Commands({ m, assets }: { m: ReturnType<typeof timelineOf>; assets: { i
 }
 
 function Restarts({ processes }: { processes: { name: string; restarts: number; state: string }[] }) {
-  if (processes.length === 0) return <p className="text-body text-ink-3">The process table is not available in this session.</p>;
+  if (processes.length === 0) return <p className="text-body text-ink-2">The process table is not available in this session.</p>;
   const restarted = processes.filter((p) => p.restarts > 0);
   if (restarted.length === 0) return <p className="text-body text-ink-2">No process has restarted since the supervisor started.</p>;
   return (
@@ -394,14 +413,14 @@ function Restarts({ processes }: { processes: { name: string; restarts: number; 
           </span>
         </li>
       ))}
-      <li className="text-ink-3">Restarts inside this event’s window are marked on the timeline.</li>
+      <li className="text-ink-2">Restarts inside this event’s window are marked on the timeline.</li>
     </ul>
   );
 }
 
 function ReviewSkeleton() {
   return (
-    <div className="flex flex-col gap-4" aria-busy="true" aria-label="Loading event">
+    <Loading label="Loading event" title="Event" className="flex flex-col gap-4">
       <Skel className="h-4 w-20" />
       <div className="flex items-start gap-4">
         <div className="flex flex-col gap-2">
@@ -420,6 +439,6 @@ function ReviewSkeleton() {
           <Skel className="h-[100px] rounded-panel" />
         </div>
       </div>
-    </div>
+    </Loading>
   );
 }

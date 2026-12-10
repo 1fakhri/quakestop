@@ -6,7 +6,7 @@ import { assertToken, consoleKeyFromToken, keyMatches } from "./token.ts";
 import { Store } from "./db.ts";
 import { StatusdClient } from "./statusd-client.ts";
 import { ID_RE, MAX_LINE, validateCommand } from "./validate.ts";
-import { runValidation as runSet, DEFAULT_CORPUS_DIR, loadSet, settingsHash } from "./runner.ts";
+import { runValidation as runSet, DEFAULT_CORPUS_DIR, loadSet, settingsHash, type StopSignal } from "./runner.ts";
 import { CORPUS_ID_RE, STATION_RE, QsrError, corpusDetail, findQsr, listCorpus, readQsrZ50, roundTrace } from "./corpus.ts";
 import { DrillTracker, drillOf, processOf } from "./drills.ts";
 import type { ConnInfo, DrillRecord, Hello, Line, ProcessLine, StateLine, ValidationRun } from "./types.ts";
@@ -237,6 +237,7 @@ export async function startBridge(opts: BridgeOptions): Promise<Bridge> {
   });
 
   let current: Promise<unknown> = Promise.resolve();
+  let runStop: StopSignal | undefined;
   /** Starts a validation run; resolves once the run has an id. `done` settles when it finishes. */
   async function launch(setId: string, classes?: string[]): Promise<{ runId: string; done: Promise<ValidationRun> }> {
     if (validating) throw new Error("validation already running");
@@ -244,8 +245,10 @@ export async function startBridge(opts: BridgeOptions): Promise<Bridge> {
     let onFirst!: (id: string) => void;
     const first = new Promise<string>((r) => (onFirst = r));
     let seen = false;
+    const stop: StopSignal = { stopped: false };
+    runStop = stop;
     const done = runSet({
-      client, store, setId, classes, corpusDir: opts.corpusDir ?? DEFAULT_CORPUS_DIR, timeoutMs: opts.validationTimeoutMs, graceMs: opts.graceMs,
+      client, store, setId, classes, corpusDir: opts.corpusDir ?? DEFAULT_CORPUS_DIR, timeoutMs: opts.validationTimeoutMs, graceMs: opts.graceMs, stop,
       onProgress: (run) => {
         broadcast({ kind: "run", run });
         if (!seen) {
@@ -256,6 +259,7 @@ export async function startBridge(opts: BridgeOptions): Promise<Bridge> {
     });
     const settle = () => {
       validating = false;
+      if (runStop === stop) runStop = undefined;
     };
     current = done.then(settle, settle);
     const runId = await Promise.race([first, done.then(() => first)]);
@@ -334,6 +338,12 @@ export async function startBridge(opts: BridgeOptions): Promise<Bridge> {
       } catch (e) {
         return send(res, 400, { ok: false, error: "E_ARG", detail: (e as Error).message }, origin);
       }
+    }
+
+    // `stop` during a validation run also ends the run (the event in progress is left unscored), then stops the replay
+    if (v.cmd === "stop" && validating && runStop && !runStop.stopped) {
+      runStop.stopped = true;
+      runStop.onStop?.();
     }
 
     try {

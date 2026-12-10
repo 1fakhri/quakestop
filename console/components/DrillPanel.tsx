@@ -3,7 +3,7 @@
 // own lines show them, and the drill log. The supervisor on QNX runs and judges every drill; nothing here simulates one.
 import { useEffect, useState } from "react";
 import * as Popover from "@radix-ui/react-popover";
-import { CaretRightIcon, CheckIcon, CircleIcon, CircleNotchIcon, StopIcon } from "@phosphor-icons/react";
+import { CaretRightIcon, CheckIcon, CircleIcon, CircleNotchIcon, StopIcon, WarningIcon } from "@phosphor-icons/react";
 import type { DrillName, DrillView } from "@/lib/types";
 import { DRILLS, DRILL_LABEL, faultRows, logResult, progressOf, type Comparison, type FaultRow, type StepState } from "@/lib/drills";
 import { fmtWhen } from "@/lib/validation";
@@ -65,10 +65,10 @@ export function DrillPicker({ blocked, drillEvent, durationS, onRun }: { blocked
           </Button>
         </Popover.Trigger>
         <Popover.Portal>
-          <Popover.Content align="end" sideOffset={8} collisionPadding={12} className="z-50 w-[min(460px,calc(100vw-24px))] rounded-panel border border-hairline bg-raised">
+          <Popover.Content align="end" sideOffset={8} collisionPadding={{ top: 72, bottom: 72, left: 12, right: 12 }} aria-labelledby="drill-title" className="z-50 w-[min(480px,calc(100vw-24px))] rounded-panel border border-control-border bg-raised">
             <div className="flex items-center gap-2 border-b border-divider px-4 py-3">
-              <p className="text-body font-medium text-ink">Run a fault drill</p>
-              <span className="ml-auto flex items-center gap-1 text-micro text-ink-3"><Kbd>D</Kbd> opens · <Kbd>Esc</Kbd> closes</span>
+              <p id="drill-title" className="text-body font-medium text-ink">Run a fault drill</p>
+              <span className="ml-auto hidden items-center gap-1 text-body text-ink-2 sm:flex"><Kbd>D</Kbd> opens · <Kbd>Esc</Kbd> closes</span>
             </div>
             <p className="px-4 pt-3 text-body text-ink-2">
               Replays <span className="font-mono text-ink">{drillEvent}</span> with the fault, after a clean baseline replay of it (reused when the last clean one is recent). Each replay runs <span className="font-mono text-ink">{durationS} s</span>.
@@ -80,13 +80,13 @@ export function DrillPicker({ blocked, drillEvent, durationS, onRun }: { blocked
                     type="button"
                     onClick={() => void pick(d.id)}
                     disabled={busy !== null}
-                    className="flex w-full items-start gap-3 px-4 py-2 text-left hover:bg-white/5 focus-visible:bg-white/5 disabled:opacity-60"
+                    className="flex w-full items-start gap-3 px-4 py-2 text-left hover:bg-white/5 focus-visible:bg-white/5 disabled:text-ink-off"
                   >
                     <span className="min-w-0 flex-1">
                       <span className="block text-body font-medium text-ink">{d.label}</span>
                       <span className="block text-body text-ink-2">{d.fault}</span>
                     </span>
-                    <span className="shrink-0 font-mono text-micro text-ink-3">{busy === d.id ? "Starting…" : d.id}</span>
+                    <span className="shrink-0 font-mono text-[12px] leading-4 text-ink-2">{busy === d.id ? "Starting…" : d.id}</span>
                   </button>
                 </li>
               ))}
@@ -94,7 +94,7 @@ export function DrillPicker({ blocked, drillEvent, durationS, onRun }: { blocked
           </Popover.Content>
         </Popover.Portal>
       </Popover.Root>
-      {blocked && <p id="drill-why" className="text-body text-ink-3">{blocked}</p>}
+      {blocked && <p id="drill-why" className="text-body text-ink-2">{blocked}</p>}
       {error && (
         <p role="alert" className="flex max-w-[52ch] items-start gap-1.5 text-body text-ink">
           <StatusIcon kind="fault" size={14} className="mt-0.5" />
@@ -117,7 +117,7 @@ function StepMark({ state }: { state: StepState }) {
   if (state === "done" || state === "reused") return <CheckIcon size={14} weight={iconWeight(14)} className="shrink-0 text-ink" aria-hidden />;
   if (state === "running" || state === "preparing") return <CircleNotchIcon size={14} weight={iconWeight(14)} className="shrink-0 text-ink-2" aria-hidden />;
   if (state === "aborted") return <StatusIcon kind="fault" size={14} />;
-  return <CircleIcon size={14} weight={iconWeight(14)} className="shrink-0 text-ink-off" aria-hidden />;
+  return <CircleIcon size={14} weight={iconWeight(14)} className="shrink-0 text-ink-3" aria-hidden />;
 }
 
 const capital = (x: string) => x.charAt(0).toUpperCase() + x.slice(1);
@@ -155,8 +155,8 @@ export function DrillProgress({ drill: d, nowT, onStop, readOnly }: { drill: Dri
         {steps.map((s) => (
           <li key={s.label} className="flex items-center gap-2">
             <StepMark state={s.state} />
-            <span className={s.state === "waiting" ? "text-ink-3" : "text-ink"}>{s.label}</span>
-            <span className="text-ink-3">· {s.note ?? STEP_TEXT[s.state]}</span>
+            <span className={s.state === "waiting" ? "text-ink-2" : "text-ink"}>{s.label}</span>
+            <span className="text-ink-2">· {s.note ?? STEP_TEXT[s.state]}</span>
           </li>
         ))}
       </ol>
@@ -164,7 +164,8 @@ export function DrillProgress({ drill: d, nowT, onStop, readOnly }: { drill: Dri
   );
 }
 
-const FAULT_KIND = { scheduled: "normal", seen: "safe", inferred: "normal", failed: "fault", "not-seen": "normal" } as const;
+// "seen" = injected as planned: a neutral check in ink-2, never green (M25)
+const FAULT_KIND = { scheduled: "normal", seen: "normal", inferred: "normal", failed: "fault", "not-seen": "normal" } as const;
 export function FaultList({ drill: d }: { drill: DrillView }) {
   const rows: FaultRow[] = faultRows(d);
   return (
@@ -173,7 +174,13 @@ export function FaultList({ drill: d }: { drill: DrillView }) {
       <ul data-testid="drill-faults" className="flex flex-col divide-y divide-divider border-y border-divider text-body">
         {rows.map((r) => (
           <li key={r.fault} data-state={r.state} data-status={FAULT_KIND[r.state]} className="flex items-start gap-2 py-1.5">
-            <StatusIcon kind={FAULT_KIND[r.state]} size={14} className="mt-0.5" />
+            {r.state === "seen" ? (
+              <CheckIcon size={14} weight={iconWeight(14)} className="mt-0.5 shrink-0 text-ink-2" aria-label="injected as planned" />
+            ) : r.state === "failed" ? (
+              <StatusIcon kind="fault" size={14} className="mt-0.5" />
+            ) : (
+              <span aria-hidden className="w-3.5 shrink-0" />
+            )}
             <span className="w-[112px] shrink-0 text-ink sm:w-[136px]">{DRILL_LABEL[r.fault]}</span>
             <span className={`min-w-0 ${r.state === "failed" ? "text-ink" : "text-ink-2"}`}>
               {r.state === "failed" ? <>failed: <span className="font-mono">{r.text}</span></> : r.text}
@@ -196,16 +203,25 @@ export function DrillLog({ drills, selected, onSelect, compare }: { drills: Dril
               type="button"
               onClick={() => onSelect(d.id)}
               aria-current={d.id === selected ? "true" : undefined}
-              className={`flex w-full items-start gap-3 px-4 py-2 text-left hover:bg-white/5 focus-visible:bg-white/5 ${d.id === selected ? "bg-white/[0.04]" : ""}`}
+              className={`relative flex w-full items-start gap-3 px-4 py-2 text-left hover:bg-white/5 focus-visible:bg-white/5 ${d.id === selected ? "before:absolute before:inset-y-1.5 before:left-1 before:w-0.5 before:rounded-full before:bg-ink" : ""}`}
             >
-              <span className="mt-0.5">{d.status === "running" ? <CircleNotchIcon size={14} weight={iconWeight(14)} className="text-ink-2" aria-hidden /> : <StatusIcon kind={r.kind} size={14} />}</span>
+              <span className="mt-0.5 w-3.5 shrink-0">
+                {/* history: neutral marks (M17); the words carry the result */}
+                {d.status === "running" ? (
+                  <CircleNotchIcon size={14} weight={iconWeight(14)} className="text-ink-2" aria-hidden />
+                ) : r.kind === "safe" ? (
+                  <CheckIcon size={14} weight={iconWeight(14)} className="text-ink-2" aria-hidden />
+                ) : r.kind === "fault" || r.kind === "decision" ? (
+                  <WarningIcon size={14} weight={iconWeight(14)} className="text-ink-2" aria-hidden />
+                ) : null}
+              </span>
               <span className="min-w-0 flex-1">
                 <span className="flex flex-wrap items-baseline gap-x-2">
                   <span className="text-body font-medium text-ink">{DRILL_LABEL[d.name] ?? d.name}</span>
                   <span className="text-body text-ink-2">{r.label}</span>
-                  <span className="ml-auto font-mono text-body text-ink-3">{fmtWhen(d.started_at ?? d.ended_at)}</span>
+                  <span className="ml-auto font-mono text-body text-ink-2">{fmtWhen(d.started_at ?? d.ended_at)}</span>
                 </span>
-                <span className="block truncate font-mono text-body text-ink-3">{d.detail ?? d.lost_reason ?? d.start_detail ?? ""}</span>
+                <span className="block truncate font-mono text-body text-ink-2">{d.detail ?? d.lost_reason ?? d.start_detail ?? ""}</span>
               </span>
             </button>
           </li>

@@ -136,7 +136,9 @@ describe("SameDecisionCompare", () => {
     // the target says pass, the console measures 35 ms
     render(<SameDecisionCompare drill={drill()} base={ev("ev-base", 0, 1873)} run={ev("ev-run", 100_000, 1908)} />);
     expect(screen.queryByText("Same decision, same time")).not.toBeInTheDocument();
-    expect(screen.getByText("Console and target disagree")).toBeInTheDocument();
+    expect(screen.getByText("Disputed")).toBeInTheDocument();
+    expect(screen.getByText("Disputed").closest("[data-status]")).toHaveAttribute("data-status", "fault");
+    expect(screen.getByTestId("cmp-verdict")).toHaveTextContent("Console and target disagree");
     expect(screen.getByTestId("cmp-dt")).toHaveTextContent(/over the ±20 ms limit/);
   });
 
@@ -210,9 +212,9 @@ describe("Processes & drills screen", () => {
     expect(faults).toHaveTextContent(/not seen yet/);
   });
 
-  it("dev-fixture drills show only with the dev target, with its chip", () => {
+  it("dev-fixture drills show only with the dev target, labelled (the one chip is in the strip)", () => {
     withStore(live({ hello: { ...hello, source: "dev-fixture" }, drills: [drill({ dev_fixture: true, link: { error: "x" } })] }), <ProcessesScreen procs={procs} />);
-    expect(screen.getAllByText(/Dev fixture · not from QNX/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/Dev fixture · the process table and drills come from the fake target/).length).toBeGreaterThan(0);
     expect(screen.queryByTestId("drills-empty")).not.toBeInTheDocument();
   });
 

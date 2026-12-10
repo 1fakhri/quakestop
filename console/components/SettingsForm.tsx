@@ -1,6 +1,6 @@
 "use client";
 // Detector settings form. Label above input, helper text, error text below; inline errors block the save.
-// "Save and validate": POST settings (only the changed keys; statusd merges them), then wait for the next
+// "Save and apply": POST settings (only the changed keys; statusd merges them), then wait for the next
 // `settings` line: applied (new settings_rev) or rejected by the detector (old settings + rejected_rev).
 // On applied it shows the settings hash the next validation run is recorded under and offers the run.
 import { useEffect, useId, useMemo, useRef, useState } from "react";
@@ -99,13 +99,16 @@ export function SettingsForm({ info, stations, blocked, onSave, onValidate, full
   // waiting blocks a second save only until the slow timeout or a reconnect; then retry or stop waiting
   const busy = phase.k === "sending" || (phase.k === "pending" && !phase.slow && !phase.reconnected);
   const canSave = dirty && !blocked && !busy;
+  // invalid values: the button looks disabled but stays focusable; pressing it moves focus to the first error (M23)
+  const invalid = canSave && Object.keys(errors).length > 0;
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     setAttempted(true);
     if (Object.keys(errors).length > 0) {
-      const first = formRef.current?.querySelector<HTMLElement>('[aria-invalid="true"]');
-      first?.focus();
+      const order = [...GROUPS.flatMap((g) => g.fields.map((f) => f.key)), ...VETOES.map((v) => v.key)];
+      const key = order.find((k) => errors[k]) ?? Object.keys(errors)[0];
+      formRef.current?.querySelector<HTMLElement>(`[name="${key}"]`)?.focus();
       return;
     }
     if (!canSave) return;
@@ -168,7 +171,7 @@ export function SettingsForm({ info, stations, blocked, onSave, onValidate, full
         {GROUPS.map((g) => (
           <fieldset key={g.id} className="min-w-0">
             <legend className="label-micro">{g.title}</legend>
-            {g.note && <p className="mt-1 text-body text-ink-3">{g.note}</p>}
+            {g.note && <p className="mt-1 text-body text-ink-2">{g.note}</p>}
             <div className="mt-3 grid grid-cols-1 gap-x-6 gap-y-4 sm:grid-cols-2">
               {g.fields.map((f) => (
                 <NumberField
@@ -198,9 +201,9 @@ export function SettingsForm({ info, stations, blocked, onSave, onValidate, full
       </div>
 
       {/* sticky: the outcome of a save stays in view next to the button that caused it */}
-      <div className="sticky bottom-14 z-[2] -mx-4 mt-6 border-t border-divider bg-panel px-4 pb-1 pt-3 md:bottom-0">
+      <div data-testid="settings-footer" className="sticky bottom-14 z-[2] -mx-4 mt-6 border-t border-divider bg-panel px-4 pb-1 pt-3 md:bottom-0">
         <Outcome phase={phase} fullRun={fullRun} runState={runState} onRun={startRun} onStopWaiting={stopWaiting} />
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+        <div className="flex flex-col items-stretch gap-x-3 gap-y-2 sm:flex-row sm:flex-wrap sm:items-center">
           <p className="min-w-0 flex-1 text-body text-ink-2" aria-live="polite">
             {blocked ? (
               <span className="text-ink">{blocked}</span>
@@ -217,16 +220,23 @@ export function SettingsForm({ info, stations, blocked, onSave, onValidate, full
               "No changes. The form shows the settings active on the target."
             )}
           </p>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center justify-end gap-2">
             {dirty && !busy && (
               <Button variant="ghost" onClick={discard}>
                 <ArrowCounterClockwiseIcon size={14} weight={iconWeight(14)} aria-hidden />
                 Discard
               </Button>
             )}
-            <Button type="submit" variant="primary" disabled={!canSave}>
+            <Button
+              type="submit"
+              variant="primary"
+              disabled={!canSave}
+              aria-disabled={invalid || undefined}
+              data-testid="save"
+              className={`flex-1 sm:flex-none ${invalid ? "border-control-off! bg-transparent! text-ink-off! hover:bg-transparent!" : ""}`}
+            >
               {busy ? <CircleNotchIcon size={14} weight={iconWeight(14)} aria-hidden /> : null}
-              Save and validate
+              Save and apply
             </Button>
           </div>
         </div>
@@ -291,7 +301,7 @@ function Outcome({
           Validation runs started now are recorded under settings hash <code className="rounded-[4px] bg-page/60 px-1 font-mono">{shortHash(phase.hash)}</code>.
         </p>
         <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-2">
-          <Button variant="primary" onClick={onRun} disabled={runState.busy}>
+          <Button variant="primary" className="border-ink-3!" onClick={onRun} disabled={runState.busy}>
             <PlayIcon size={14} weight={iconWeight(14)} aria-hidden />
             Run validation{fullRun ? <span className="font-normal"> · {fullRun.events} events · about {fmtDuration(fullRun.durationMs)}</span> : null}
           </Button>
@@ -344,7 +354,7 @@ function NumberField({ def, value, activeText, changed, error, stations, onChang
         <label htmlFor={id} className="text-body font-medium text-ink">
           {def.label}
         </label>
-        <span className="shrink-0 text-micro text-ink-3">
+        <span className="shrink-0 text-[12px] leading-4 text-ink-2">
           {changed && <span className="mr-1.5 inline-block h-1.5 w-1.5 rounded-full bg-ink align-middle" aria-hidden />}
           {changed ? "was " : "active "}
           <span className="font-mono">{activeText}</span>
@@ -362,14 +372,14 @@ function NumberField({ def, value, activeText, changed, error, stations, onChang
           onBlur={onBlur}
           aria-invalid={error ? "true" : undefined}
           aria-describedby={error ? `${err} ${help}` : help}
-          className={`h-8 w-full rounded-control border bg-page pl-2.5 font-mono text-body text-ink outline-none transition-colors duration-150 placeholder:text-ink-off focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink ${def.unit ? "pr-8" : "pr-2.5"} ${
-            error ? "border-serious" : changed ? "border-ink/40" : "border-hairline hover:border-white/15"
+          className={`h-8 w-full scroll-mb-40 rounded-control border bg-page pl-2.5 font-mono text-body text-ink transition-colors duration-150 placeholder:text-ink-off ${def.unit ? "pr-8" : "pr-2.5"} ${
+            error ? "border-serious" : changed ? "border-ink" : "border-control-border hover:border-ink-2"
           }`}
         />
         {def.unit && <span className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-body text-ink-3">{def.unit}</span>}
       </div>
       <p id={help} className="mt-1 text-body text-ink-2">
-        {def.helper} <span className="whitespace-nowrap font-mono text-ink-3">{rangeText(def, stations)}</span>
+        {def.helper} <span className="whitespace-nowrap font-mono text-ink-2">{rangeText(def, stations)}</span>
       </p>
       {error && (
         <p id={err} className="mt-1 flex items-start gap-1.5 text-body text-serious">
@@ -404,14 +414,14 @@ function Toggle({ id, label, helper, checked, changed, activeText, onChange }: {
           aria-labelledby={`${uid}-l`}
           aria-describedby={`${uid}-h`}
           onClick={() => onChange(!checked)}
-          className={`relative h-5 w-9 rounded-full border transition-colors duration-150 ${checked ? "border-ink bg-ink" : "border-hairline bg-page hover:border-white/15"}`}
+          className={`relative h-5 w-9 rounded-full border transition-colors duration-150 ${checked ? "border-ink bg-ink" : "border-control-border bg-page hover:border-ink-2"}`}
         >
           <span
             aria-hidden
             className={`absolute left-0 top-1/2 h-3.5 w-3.5 -translate-y-1/2 rounded-full transition-transform duration-150 ${checked ? "translate-x-[18px] bg-page" : "translate-x-[2px] bg-ink-2"}`}
           />
         </button>
-        <span className="text-micro text-ink-3">
+        <span className="text-[12px] leading-4 text-ink-2">
           {changed && <span className="mr-1.5 inline-block h-1.5 w-1.5 rounded-full bg-ink align-middle" aria-hidden />}
           {changed ? "was " : ""}
           <span className="font-mono">{activeText}</span>

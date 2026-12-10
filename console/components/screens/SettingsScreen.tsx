@@ -1,5 +1,5 @@
 "use client";
-// Settings. Primary action: Save and validate. Left: the detector settings the target supports (statusd's
+// Settings. Primary action: Save and apply (then run a validation from the Validation screen; no live preview). Left: the detector settings the target supports (statusd's
 // `settings` command), with the active revision. Right: stations and mode, and the asset policies, read-only
 // with their source: the settings command carries no policy keys, so there is no control that would do nothing.
 import { useEffect, useMemo, useState } from "react";
@@ -10,11 +10,11 @@ import { shortHash } from "@/lib/settings";
 import { setDurationMs } from "@/lib/validation";
 import { POLICY_GROUPS, type PolicyInfo } from "@/lib/policy";
 import { fmtClock } from "@/lib/format";
-import { T } from "@/lib/tokens";
 import type { HelloAsset, SetEventView, SettingsInfo } from "@/lib/types";
 import { SettingsForm } from "../SettingsForm";
-import { EmptyTarget } from "../EmptyTarget";
-import { Panel, Skel } from "../ui";
+import { FirstRun } from "../EmptyTarget";
+import { stationColor } from "@/lib/stations";
+import { Loading, Panel, Skel } from "../ui";
 import { SET_ID } from "./ValidationScreen";
 
 const MODE_LABEL = { dense: "Dense · k-of-n station vote", sparse: "Sparse · on-site estimate" } as const;
@@ -61,7 +61,7 @@ export function SettingsScreen({ policy }: { policy: PolicyInfo }) {
         </p>
       </div>
       {info && (
-        <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-body text-ink-3 sm:ml-auto">
+        <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-body text-ink-2 sm:ml-auto">
           <span>
             Active revision <span className="font-mono text-ink">{info.rev ?? "–"}</span>
           </span>
@@ -78,7 +78,7 @@ export function SettingsScreen({ policy }: { policy: PolicyInfo }) {
     return (
       <div className="flex flex-col gap-4">
         {header}
-        <EmptyTarget statusdAddr={config.statusdAddr} bridgeAddr={`127.0.0.1:${config.bridgePort}`} bridgeUp={s.bridge === "open"} authFailed={s.conn?.status === "auth_failed"} onCheckAgain={() => store.retryNow()} />
+        <FirstRun />
       </div>
     );
   }
@@ -87,7 +87,7 @@ export function SettingsScreen({ policy }: { policy: PolicyInfo }) {
     <div className="flex flex-col gap-4">
       {header}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-[3fr_2fr]">
-        <Panel title="Seismic input" meta={<span>statusd <span aria-hidden>→</span> detector</span>} className={phase === "stale" ? "opacity-90" : ""}>
+        <Panel title="Seismic input" meta={<span>statusd <span aria-hidden>→</span> detector</span>} stamp={phase === "stale" ? <>Last known <span className="font-mono">{fmtClock(s.lastDataAt)}</span></> : undefined}>
           {info ? (
             <SettingsForm
               info={info}
@@ -109,17 +109,17 @@ export function SettingsScreen({ policy }: { policy: PolicyInfo }) {
         <div className="flex min-w-0 flex-col gap-4">
           <Panel title="Stations and mode">
             <dl className="grid grid-cols-[96px_1fr] gap-x-3 gap-y-2 text-body">
-              <dt className="text-ink-3">Mode</dt>
+              <dt className="text-ink-2">Mode</dt>
               <dd className="text-ink">{s.hello?.mode ? MODE_LABEL[s.hello.mode] : "–"}</dd>
-              <dt className="text-ink-3">Stations</dt>
+              <dt className="text-ink-2">Stations</dt>
               <dd className="min-w-0">
                 {stations.length === 0 ? (
-                  <span className="text-ink-3">None reported</span>
+                  <span className="text-ink-2">None reported</span>
                 ) : (
                   <ul className="flex flex-wrap gap-x-3 gap-y-1">
-                    {stations.map((st, i) => (
+                    {stations.map((st) => (
                       <li key={st.id} className="inline-flex items-center gap-1.5">
-                        <span aria-hidden className="inline-block h-2 w-2 rounded-[2px]" style={{ background: T.series[i] ?? T.ink3 }} />
+                        <span aria-hidden className="inline-block h-2 w-2 rounded-[2px]" style={{ background: stationColor(`${st.net}.${st.sta}`, stations.map((x) => `${x.net}.${x.sta}`)) }} />
                         <span className="font-mono text-ink">{`${st.net}.${st.sta}`}</span>
                       </li>
                     ))}
@@ -127,7 +127,7 @@ export function SettingsScreen({ policy }: { policy: PolicyInfo }) {
                 )}
               </dd>
             </dl>
-            <p className="mt-3 text-body text-ink-3">Mode and stations are set when the target is deployed (its settings.conf); the settings command does not change them.</p>
+            <p className="mt-3 text-body text-ink-2">Mode and stations are set when the target is deployed (its settings.conf); the settings command does not change them.</p>
           </Panel>
           <Panel title="Line and asset policies" meta={<span>read-only</span>}>
             <AssetPolicies policy={policy} assets={s.hello?.assets ?? []} />
@@ -156,8 +156,8 @@ function AssetPolicies({ policy, assets }: { policy: PolicyInfo; assets: HelloAs
                 <div className="flex items-baseline justify-between gap-2">
                   <h3 className="label-micro">{g.title}</h3>
                   {n !== undefined && (
-                    <span className="text-body text-ink-3">
-                      <span className="font-mono text-ink-2">{n}</span> on this line
+                    <span className="text-body text-ink-2">
+                      <span className="font-mono">{n}</span> on this line
                     </span>
                   )}
                 </div>
@@ -169,13 +169,13 @@ function AssetPolicies({ policy, assets }: { policy: PolicyInfo; assets: HelloAs
                     </div>
                   ))}
                 </dl>
-                {g.note && <p className="mt-1 text-body text-ink-3">{g.note}</p>}
+                {g.note && <p className="mt-1 text-body text-ink-2">{g.note}</p>}
               </section>
             );
           })}
         </div>
       )}
-      <p className="mt-4 border-t border-divider pt-3 text-body text-ink-3">
+      <p className="mt-4 border-t border-divider pt-3 text-body text-ink-2">
         Shipped defaults from <span className="font-mono text-ink-2">{policy.source}</span>. The settings command carries no asset policies, so they are not editable here: change{" "}
         <span className="font-mono text-ink-2">/data/quakestop/policy.conf</span> on the target and restart the asset controllers.
       </p>
@@ -185,8 +185,8 @@ function AssetPolicies({ policy, assets }: { policy: PolicyInfo; assets: HelloAs
 
 function SettingsSkeleton() {
   return (
-    <div className="flex flex-col gap-4" aria-busy="true" aria-label="Loading settings">
-      <Skel className="h-6 w-40" />
+    <Loading label="Loading settings" title="Settings" className="flex flex-col gap-4">
+      <Skel className="h-[26px] w-40" />
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-[3fr_2fr]">
         <div className="rounded-panel border border-hairline bg-panel p-4">
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -204,6 +204,6 @@ function SettingsSkeleton() {
           <Skel className="h-[360px] rounded-panel" />
         </div>
       </div>
-    </div>
+    </Loading>
   );
 }

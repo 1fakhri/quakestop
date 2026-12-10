@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { EventReviewScreen } from "@/components/screens/EventReviewScreen";
 
-export const metadata: Metadata = { title: "Event review" };
+export const metadata: Metadata = { title: "Event" };
 
 const decode = (s: string) => {
   try {

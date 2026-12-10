@@ -163,3 +163,15 @@ export function placeLabels(marks: LaneMark[], widthPx: number | undefined): Rec
   }
   return out;
 }
+
+/**
+ * When every commanded asset confirmed its safe state, in seconds after the first trigger; undefined when no asset
+ * was commanded or a commanded asset never confirmed (Events table "All safe by", M18).
+ */
+export function allSafeBy(ev: StoredEvent): { rel?: number; safe: number; total: number } {
+  const m = timelineOf(ev);
+  const cmd = m.commands.filter((c) => c.cmd !== undefined);
+  const safe = cmd.filter((c) => c.safe !== undefined);
+  const rel = cmd.length > 0 && safe.length === cmd.length && m.zero === "trigger" ? Math.max(...safe.map((c) => c.safe!)) : undefined;
+  return { rel, safe: safe.length, total: cmd.length };
+}

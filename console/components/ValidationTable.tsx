@@ -11,19 +11,21 @@ import { iconWeight } from "./Status";
 
 const OUTCOME: Record<Outcome, { label: (r: Row) => string; icon: Icon; cls: string; iconCls: string }> = {
   correct: { label: (r) => (r.expected === "stop" ? "Stop" : "No stop"), icon: CheckIcon, cls: "text-ink", iconCls: "text-ink-2" },
-  false_stop: { label: () => "Stop · false stop", icon: WarningIcon, cls: "bg-critical/16 text-ink", iconCls: "text-critical" },
-  miss: { label: () => "No stop · miss", icon: WarningIcon, cls: "bg-critical/16 text-ink", iconCls: "text-critical" },
-  timeout: { label: () => "Timeout", icon: WarningOctagonIcon, cls: "bg-serious/16 text-ink", iconCls: "text-serious" },
-  error: { label: () => "Error", icon: WarningOctagonIcon, cls: "bg-serious/16 text-ink", iconCls: "text-serious" },
+  // a scored result is history: neutral outline, never the live-action red (M17)
+  false_stop: { label: () => "Stop · false stop", icon: WarningIcon, cls: "border border-control-border text-ink", iconCls: "text-ink-2" },
+  miss: { label: () => "No stop · miss", icon: WarningIcon, cls: "border border-control-border text-ink", iconCls: "text-ink-2" },
+  // not scored: the reason is part of the label (B5), never a bare "Error"
+  timeout: { label: (r) => `Not scored · ${r.result?.detail ?? "timeout"}`, icon: WarningOctagonIcon, cls: "bg-serious/16 text-ink", iconCls: "text-serious" },
+  error: { label: (r) => `Not scored · ${r.result?.detail ?? "no reason recorded"}`, icon: WarningOctagonIcon, cls: "bg-serious/16 text-ink", iconCls: "text-serious" },
   running: { label: () => "Replaying…", icon: CircleNotchIcon, cls: "text-ink", iconCls: "text-ink-2" },
-  queued: { label: () => "Queued", icon: ClockIcon, cls: "text-ink-3", iconCls: "text-ink-off" },
+  queued: { label: () => "Queued", icon: ClockIcon, cls: "text-ink-2", iconCls: "text-ink-3" },
 };
 
 export function OutcomePill({ row }: { row: Row }) {
   const o = OUTCOME[row.outcome];
   const I = o.icon;
   return (
-    <span title={row.result?.detail} className={`inline-flex h-5 items-center gap-1.5 whitespace-nowrap rounded-full px-2 ${o.cls}`}>
+    <span data-outcome={row.outcome} className={`inline-flex min-h-5 items-center gap-1.5 rounded-full px-2 ${o.cls}`}>
       <I size={12} weight={iconWeight(12)} className={`shrink-0 ${o.iconCls}`} aria-hidden />
       {o.label(row)}
     </span>
@@ -32,7 +34,7 @@ export function OutcomePill({ row }: { row: Row }) {
 
 const fmtKm = (km: number | undefined) => (km === undefined ? "–" : km < 100 ? `${km.toFixed(1)} km` : `${Math.round(km).toLocaleString("en-US")} km`);
 /** epicentral sites are placed at the epicentre by construction: a 0.0 km distance would read as a measurement */
-const fmtDist = (meta: Row["meta"]) => (meta?.site_mode === "epicentral" ? "epicentral" : fmtKm(meta?.dist_km));
+const fmtDist = (meta: Row["meta"]) => (meta?.site_mode === "epicentral" ? "< 5 km" : fmtKm(meta?.dist_km));
 const fmtMag = (m: number | undefined) => (m === undefined ? "–" : `M${m.toFixed(1)}`);
 const fmtWarn = (r: Row) => (r.result && r.result.got === "stop" && typeof r.result.warning_s === "number" ? `${r.result.warning_s.toFixed(1)} s` : "–");
 const done = (r: Row) => r.outcome !== "queued" && r.outcome !== "running";
@@ -49,7 +51,7 @@ export function ValidationTable({ rows, stale = false }: { rows: Row[]; stale?: 
   const filters = [{ id: "all", label: "All" }, ...CLASSES.map((c) => ({ id: c.id, label: c.label }))];
 
   return (
-    <div className={stale ? "opacity-60 grayscale" : ""}>
+    <div data-stale={stale || undefined}>
       <div role="group" aria-label="Filter by class" className="flex flex-wrap gap-1.5">
         {filters.map((f) => {
           const on = cls === f.id;
@@ -62,22 +64,22 @@ export function ValidationTable({ rows, stale = false }: { rows: Row[]; stale?: 
               onClick={() => setCls(f.id)}
               disabled={f.id !== "all" && n === 0}
               className={`inline-flex h-7 items-center gap-1.5 rounded-full border px-3 text-body transition-colors duration-150 disabled:cursor-not-allowed disabled:text-ink-off ${
-                on ? "border-ink/70 bg-raised text-ink" : "border-hairline text-ink-2 hover:border-white/15 hover:text-ink"
+                on ? "border-ink bg-raised text-ink" : "border-control-border text-ink-2 hover:text-ink"
               }`}
             >
               {f.label}
-              <span className={`font-mono ${on ? "text-ink-2" : "text-ink-3"}`}>{n}</span>
+              <span className="font-mono text-ink-2">{n}</span>
             </button>
           );
         })}
       </div>
 
-      <div className="mt-3 hidden overflow-x-auto md:block">
+      <div className="mt-3 hidden overflow-x-auto md:block" tabIndex={0} role="region" aria-label="Validation results table (scrolls sideways)">
         <table className="w-full min-w-[880px] border-collapse text-body">
           <caption className="sr-only">Validation results per event{cls !== "all" ? `, ${CLASS_LABEL[cls]} only` : ""}</caption>
           <thead>
             <tr className="text-left">
-              {["Event", "Class", "Network", "Magnitude", "Distance", "Expected", "Got", "Warning", "Decision → command"].map((h, i) => (
+              {["Event", "Class", "Network", "Magnitude (M)", "Distance", "Expected", "Got", "Warning", "Decision → command"].map((h, i) => (
                 <th key={h} scope="col" className={`label-micro h-7 border-b border-hairline px-2 font-medium ${i >= 3 && i <= 4 ? "text-right" : ""} ${i >= 7 ? "text-right" : ""} ${i === 0 ? "pl-0" : ""}`}>
                   {h}
                 </th>
@@ -92,7 +94,7 @@ export function ValidationTable({ rows, stale = false }: { rows: Row[]; stale?: 
                   key={r.id}
                   data-testid={`vrow-${r.id}`}
                   onClick={href ? () => router.push(href) : undefined}
-                  className={`h-8 border-b border-divider ${href ? "cursor-pointer hover:bg-white/[0.03]" : ""} ${r.outcome === "queued" ? "text-ink-3" : ""}`}
+                  className={`h-8 border-b border-divider ${href ? "cursor-pointer hover:bg-white/[0.03]" : ""} ${r.outcome === "queued" ? "text-ink-2" : ""}`}
                 >
                   <td className="max-w-[260px] pl-0 pr-2">
                     {href ? (
@@ -110,7 +112,7 @@ export function ValidationTable({ rows, stale = false }: { rows: Row[]; stale?: 
                   <td className="px-2 text-right font-mono text-ink-2">{fmtMag(r.meta?.mag)}</td>
                   <td className="whitespace-nowrap px-2 text-right font-mono text-ink-2">{fmtDist(r.meta)}</td>
                   <td className="whitespace-nowrap px-2 text-ink-2">{r.expected === "stop" ? "Stop" : "No stop"}</td>
-                  <td className="px-2">
+                  <td className="max-w-[280px] px-2 py-1">
                     <OutcomePill row={r} />
                   </td>
                   <td className="px-2 text-right font-mono text-ink-2">{fmtWarn(r)}</td>
@@ -129,7 +131,7 @@ export function ValidationTable({ rows, stale = false }: { rows: Row[]; stale?: 
             <>
               <div className="min-w-0 flex-1">
                 <p className="truncate font-mono text-body text-ink">{r.id}</p>
-                <p className="mt-0.5 truncate text-body text-ink-3">
+                <p className="mt-0.5 truncate text-body text-ink-2">
                   {[r.class ? CLASS_LABEL[r.class] : undefined, r.meta?.mag !== undefined ? fmtMag(r.meta.mag) : undefined, r.meta?.dist_km !== undefined || r.meta?.site_mode === "epicentral" ? fmtDist(r.meta) : undefined, `expected ${r.expected === "stop" ? "stop" : "no stop"}`]
                     .filter(Boolean)
                     .join(" · ")}
@@ -156,7 +158,7 @@ export function ValidationTable({ rows, stale = false }: { rows: Row[]; stale?: 
           );
         })}
       </ul>
-      {shown.length === 0 && <p className="mt-3 text-body text-ink-3">No events of this class in this run.</p>}
+      {shown.length === 0 && <p className="mt-3 text-body text-ink-2">No events of this class in this run.</p>}
     </div>
   );
 }

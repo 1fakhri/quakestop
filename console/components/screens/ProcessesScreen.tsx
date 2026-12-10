@@ -3,7 +3,6 @@
 // Right: the selected drill (progress while it runs; then "same decision, same time": the clean baseline vs the drilled
 // replay of the same recording) and the drill log. At phone width drills are read-only.
 import { useEffect, useMemo, useState } from "react";
-import { FlaskIcon } from "@phosphor-icons/react";
 import { useConsole, useConsoleStore } from "../ConsoleProvider";
 import { isDevFixture, phaseOf } from "@/lib/derive";
 import { DRILL_LABEL, compareRuns, sortProcs } from "@/lib/drills";
@@ -14,9 +13,8 @@ import type { DrillView, StoredEvent } from "@/lib/types";
 import { ProcessTable } from "../ProcessTable";
 import { SameDecisionCompare } from "../SameDecisionCompare";
 import { DrillLog, DrillPicker, DrillProgress, FaultList } from "../DrillPanel";
-import { EmptyTarget } from "../EmptyTarget";
-import { Panel, Skel } from "../ui";
-import { iconWeight } from "../Status";
+import { FirstRun } from "../EmptyTarget";
+import { Loading, Panel, Skel } from "../ui";
 
 /** statusd sends the process table right after hello; until then (at most this long) the table shows a skeleton */
 const TABLE_WAIT_MS = 5000;
@@ -52,15 +50,6 @@ function useEventRecord(id: string | undefined) {
   }, [need, id, store]);
   const fetched = got?.id === id ? got : undefined;
   return { ev: inStore ?? fetched?.ev, loading: need && !fetched };
-}
-
-function DevChip() {
-  return (
-    <span className="inline-flex h-6 items-center gap-1.5 rounded-full border border-hairline px-2.5 text-body text-ink-2">
-      <FlaskIcon size={14} weight={iconWeight(14)} aria-hidden />
-      Dev fixture · not from QNX
-    </span>
-  );
 }
 
 export function ProcessesScreen({ procs }: { procs: ProcsInfo }) {
@@ -108,7 +97,7 @@ export function ProcessesScreen({ procs }: { procs: ProcsInfo }) {
       <DrillPicker blocked={blocked} drillEvent={drillEvent} durationS={procs.drill_duration_s ?? DEFAULT_DRILL_DURATION_S} onRun={(name) => store.command("drill", [name])} />
     </div>
   );
-  const readOnlyNote = <p className="text-body text-ink-3 md:hidden">Drills run from the laptop console. This view is read-only.</p>;
+  const readOnlyNote = <p className="text-body text-ink-2 md:hidden">Drills run from the laptop console. This view is read-only.</p>;
 
   const header = (
     <div className="flex flex-wrap items-start gap-x-4 gap-y-2">
@@ -129,7 +118,7 @@ export function ProcessesScreen({ procs }: { procs: ProcsInfo }) {
     return (
       <div className="flex flex-col gap-4">
         {header}
-        <EmptyTarget statusdAddr={config.statusdAddr} bridgeAddr={`127.0.0.1:${config.bridgePort}`} bridgeUp={s.bridge === "open"} authFailed={s.conn?.status === "auth_failed"} onCheckAgain={() => store.retryNow()} />
+        <FirstRun />
       </div>
     );
   }
@@ -140,16 +129,15 @@ export function ProcessesScreen({ procs }: { procs: ProcsInfo }) {
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,11fr)_minmax(0,9fr)]">
         <Panel
           title="Processes"
+          stamp={phase === "stale" ? <>Last known <span className="font-mono">{fmtClock(s.lastDataAt)}</span></> : undefined}
           meta={
-            phase === "stale" ? (
-              <span>last known at <span className="font-mono">{fmtClock(s.lastDataAt)}</span></span>
-            ) : processes.length > 0 ? (
+            phase === "stale" ? undefined : processes.length > 0 ? (
               <span><span className="font-mono">{processes.length}</span> processes · supervisor <span aria-hidden>→</span> statusd</span>
             ) : undefined
           }
         >
           <ProcessTable processes={processes} procs={procs} loading={tableLoading} stale={phase === "stale"} />
-          <p className="mt-3 text-body text-ink-3">
+          <p className="mt-3 text-body text-ink-2">
             Roles and restart policy from the shipped <span className="font-mono">{procs.source}</span>; priorities, PIDs and states are what the target reports.
           </p>
         </Panel>
@@ -157,7 +145,7 @@ export function ProcessesScreen({ procs }: { procs: ProcsInfo }) {
         <div className="order-first flex min-w-0 flex-col gap-4 lg:order-none">
           {!s.drillsLoaded ? (
             <Panel title="Drills">
-              <div aria-busy="true" aria-label="Loading drills" className="flex flex-col gap-2">
+              <div role="status" aria-busy="true" aria-label="Loading drills" className="flex flex-col gap-2">
                 <Skel className="h-6 w-2/3" />
                 <Skel className="h-24 w-full" />
               </div>
@@ -189,7 +177,6 @@ function SelectedDrill({ drill: d, nowT, onStop }: { drill: DrillView; nowT?: st
       meta={
         <span className="flex flex-wrap items-center gap-2">
           <span className="font-mono">{fmtWhen(d.started_at ?? d.ended_at)}</span>
-          {d.dev_fixture && <DevChip />}
         </span>
       }
     >
@@ -216,7 +203,7 @@ function EmptyDrills({ drillEvent, heroText, picker, readOnlyNote, dev, error }:
       <p className="mt-2 max-w-[62ch] text-body text-ink-2">
         It runs a clean baseline replay of the same recording first (or reuses a recent one). The supervisor passes the drill when the decision is the same level within ±20 ms of the baseline, every asset reaches its safe state, and every killed process is restarted.
       </p>
-      {error && <p className="mt-2 text-body text-ink-3">Couldn’t load earlier drills from the bridge ({error}).</p>}
+      {error && <p className="mt-2 text-body text-ink-2">Couldn’t load earlier drills from the bridge ({error}).</p>}
       <div className="mt-5 flex flex-wrap items-center gap-3">
         {picker}
         {readOnlyNote}
@@ -227,7 +214,7 @@ function EmptyDrills({ drillEvent, heroText, picker, readOnlyNote, dev, error }:
 
 function ProcessesSkeleton() {
   return (
-    <div className="flex flex-col gap-4" aria-busy="true" aria-label="Loading processes and drills">
+    <Loading label="Loading processes and drills" title="Processes & drills" className="flex flex-col gap-4">
       <Skel className="h-[44px] w-[320px]" />
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,11fr)_minmax(0,9fr)]">
         <div className="flex flex-col gap-2 rounded-panel border border-hairline bg-panel p-4">
@@ -238,6 +225,6 @@ function ProcessesSkeleton() {
           <Skel className="h-[160px] w-full rounded-panel" />
         </div>
       </div>
-    </div>
+    </Loading>
   );
 }

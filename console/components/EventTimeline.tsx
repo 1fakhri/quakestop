@@ -10,6 +10,7 @@ import { LEVEL_LABEL } from "@/lib/status";
 import { fmtRel } from "@/lib/format";
 import { ns } from "@/lib/ws";
 import { T } from "@/lib/tokens";
+import { stationColor } from "@/lib/stations";
 import { Button, Skel } from "./ui";
 import { StatusPill, iconWeight } from "./Status";
 
@@ -77,7 +78,8 @@ export function EventTimeline({ event, waves, wavesStatus, onRetryWaves, station
   const ids = [...(waves?.stations.map((s) => s.station) ?? []), ...m.picks.map((p) => p.station)].filter((v, i, a) => a.indexOf(v) === i);
   ids.sort((a, b) => (order.indexOf(a) + 1 || 99) - (order.indexOf(b) + 1 || 99));
   const shownIds = ids.slice(0, MAX_STRIPS);
-  const colorOf = (id: string, i: number) => T.series[order.indexOf(id) >= 0 && order.indexOf(id) < 3 ? order.indexOf(id) : i] ?? T.ink2;
+  // M16: the colour is keyed to the station code (same rule as the Line screen), never to the row index
+  const colorOf = (id: string, _i?: number) => stationColor(id, shownIds);
 
   const lvl = finalLevel(event);
   const escalated = event.escalated_by_ai === true;
@@ -95,7 +97,7 @@ export function EventTimeline({ event, waves, wavesStatus, onRetryWaves, station
           Time axis: <span className="text-ink-2">{ZERO_LABEL[m.zero]}</span>
           {m.zero === "trigger" && m.origin !== undefined && <> · origin at <span className="font-mono text-ink-2">{fmtRel(m.origin)}</span></>}
         </p>
-        <div role="group" aria-label="Time window" className="ml-auto inline-flex rounded-control border border-hairline p-0.5">
+        <div role="group" aria-label="Time window" className="ml-auto inline-flex rounded-control border border-control-border p-0.5">
           {[
             { k: false, label: "Event window" },
             { k: true, label: "Whole recording" },
@@ -106,7 +108,7 @@ export function EventTimeline({ event, waves, wavesStatus, onRetryWaves, station
               aria-pressed={whole === o.k}
               disabled={o.k && !extent}
               onClick={() => setWhole(o.k)}
-              className={`h-6 rounded-[4px] px-2.5 text-body transition-colors duration-150 disabled:cursor-not-allowed disabled:text-ink-off ${whole === o.k ? "bg-raised text-ink" : "text-ink-2 hover:text-ink"}`}
+              className={`h-6 rounded-[4px] px-2.5 text-body transition-colors duration-150 disabled:cursor-not-allowed disabled:text-ink-off ${whole === o.k ? "bg-raised text-ink ring-1 ring-inset ring-ink-3" : "text-ink-2 hover:text-ink"}`}
             >
               {o.label}
             </button>
@@ -115,9 +117,10 @@ export function EventTimeline({ event, waves, wavesStatus, onRetryWaves, station
       </div>
 
       <div className="relative mt-3">
-        {/* event-wide vertical marks over the plot column */}
-        <div aria-hidden className="pointer-events-none absolute inset-y-0 right-0 z-[1]" style={{ left: LABEL_W + 12 }}>
-          {inWin(m.origin) && <div className="absolute inset-y-0 border-l border-dashed border-ink-3/70" style={{ left: `${x(m.origin)}%` }} />}
+        <div className="relative">
+        {/* event-wide vertical marks, clipped to the waveform strips (M15) */}
+        <div aria-hidden data-testid="strip-marks" className="pointer-events-none absolute inset-y-0 right-0 z-[1] overflow-hidden" style={{ left: LABEL_W + 12 }}>
+          {inWin(m.origin) && <div className="absolute inset-y-0 border-l border-dashed border-ink-3" style={{ left: `${x(m.origin)}%` }} />}
           {m.decision && inWin(m.decision.rel) && <div className="absolute inset-y-0 w-0 border-l-[1.5px] border-critical" style={{ left: `${x(m.decision.rel)}%` }} />}
         </div>
 
@@ -136,10 +139,10 @@ export function EventTimeline({ event, waves, wavesStatus, onRetryWaves, station
                   <li key={id} data-testid={`strip-${id}`} className="grid items-center gap-3" style={{ gridTemplateColumns: `${LABEL_W}px 1fr` }}>
                     <div className="min-w-0">
                       <p className="flex items-center gap-1.5">
-                        <span aria-hidden className="inline-block h-2 w-2 shrink-0 rounded-[2px]" style={{ background: colorOf(id, i) }} />
+                        <span aria-hidden data-color={colorOf(id)} className="inline-block h-2 w-2 shrink-0 rounded-[2px]" style={{ background: colorOf(id) }} />
                         <span className="truncate font-mono text-body font-medium text-ink">{id}</span>
                       </p>
-                      <p className="mt-0.5 text-micro text-ink-3">
+                      <p className="mt-0.5 text-[12px] leading-4 text-ink-2">
                         {pick ? (
                           <>
                             pick <span className="font-mono text-ink-2">{fmtRel(pick.rel)}</span>
@@ -153,7 +156,7 @@ export function EventTimeline({ event, waves, wavesStatus, onRetryWaves, station
                       <TraceStrip st={st} start={st ? m.traceStart(st) : undefined} from={from} to={to} color={colorOf(id, i)} label={id} />
                       {pick && inWin(pick.rel) && (
                         <div aria-hidden className="absolute inset-y-0 w-0 border-l-[1.5px] border-warning" style={{ left: `${x(pick.rel)}%` }}>
-                          <span className="absolute left-1 top-0.5 rounded-[3px] bg-panel/85 px-1 font-mono text-micro text-ink-2">P</span>
+                          <span className="absolute left-1 top-0.5 rounded-[3px] bg-panel px-1 font-mono text-[12px] leading-4 text-ink-2">P</span>
                         </div>
                       )}
                     </div>
@@ -161,6 +164,7 @@ export function EventTimeline({ event, waves, wavesStatus, onRetryWaves, station
                 );
               })}
         </ol>
+        </div>
         {ids.length > MAX_STRIPS && <p className="mt-1 text-body text-ink-3" style={{ marginLeft: LABEL_W + 12 }}>+{ids.length - MAX_STRIPS} more stations in the recording, not drawn (3 per chart).</p>}
         {wavesStatus === "error" && (
           <p role="alert" className="mt-2 flex flex-wrap items-center gap-2 text-body text-ink" style={{ marginLeft: LABEL_W + 12 }}>
@@ -198,7 +202,7 @@ export function EventTimeline({ event, waves, wavesStatus, onRetryWaves, station
               })()}
               {!m.decision && (
                 <span className="relative z-[1] flex h-full items-center justify-end">
-                  <span className="rounded-[3px] bg-panel/85 pl-1 text-body text-ink-3">
+                  <span className="rounded-[3px] bg-panel pl-1 text-body text-ink-3">
                     {m.picks.length > 0 ? `${m.picks.length} ${m.picks.length === 1 ? "trigger" : "triggers"} at t+0, ` : ""}no level: the detector did not reach slow or stop.
                   </span>
                 </span>
@@ -209,7 +213,7 @@ export function EventTimeline({ event, waves, wavesStatus, onRetryWaves, station
           <Lane title="AI forecast">
             <div data-testid="timeline-ai" className="flex min-h-7 flex-wrap items-center gap-x-2 gap-y-1 py-1">
               <span
-                className="inline-flex h-5 items-center gap-1 rounded-full border border-hairline px-2 text-micro font-medium uppercase tracking-[0.06em] text-ink-2"
+                className="inline-flex h-5 items-center gap-1 rounded-full border border-control-border px-2 text-micro font-medium uppercase tracking-[0.06em] text-ink-2"
                 title="The forecaster can only raise the response level (slow → stop). It can never create, delay, lower or cancel a decision."
               >
                 <ShieldIcon size={11} weight={iconWeight(11)} aria-hidden />
@@ -262,10 +266,10 @@ export function EventTimeline({ event, waves, wavesStatus, onRetryWaves, station
                   {safeTimes.filter(inWin).map((t, i) => (
                     <div key={i} aria-hidden className="absolute top-1/2 h-3 w-[2px] -translate-y-1/2 rounded-full bg-good" style={{ left: `${x(t)}%` }} />
                   ))}
-                  <span className={narrow ? "absolute left-0 top-full whitespace-nowrap text-body text-ink-2" : "absolute right-0 top-1/2 -translate-y-1/2 rounded-[3px] bg-panel/85 pl-1 text-body text-ink-2"}>
+                  <span className={narrow ? "absolute left-0 top-full whitespace-nowrap text-body text-ink-2" : "absolute right-0 top-1/2 -translate-y-1/2 rounded-[3px] bg-panel pl-1 text-body text-ink-2"}>
                     <span className="font-mono text-ink">{m.commands.length}</span> {m.commands.length === 1 ? "command" : "commands"}
                     {unconfirmed === 0 && lastSafe !== undefined ? (
-                      <> · all safe by <span className="font-mono text-ink">{fmtRel(lastSafe, 1)}</span></>
+                      <> · all safe by <span className="font-mono text-ink">{fmtRel(lastSafe)}</span></>
                     ) : (
                       <> · <span className="font-mono text-ink">{unconfirmed}</span> not confirmed safe</>
                     )}
@@ -292,18 +296,20 @@ export function EventTimeline({ event, waves, wavesStatus, onRetryWaves, station
 
         <div ref={axisRef} className="relative mt-1 h-4" style={{ marginLeft: LABEL_W + 12 }} aria-hidden>
           {ticksOf(from, to, plotW).map((t) => (
-            <span key={t} className="absolute -translate-x-1/2 whitespace-nowrap font-mono text-micro text-ink-3" style={{ left: `${x(t)}%` }}>
+            <span key={t} className="absolute -translate-x-1/2 whitespace-nowrap font-mono text-[12px] leading-4 text-ink-2" style={{ left: `${x(t)}%` }}>
               {fmtTick(t)}
             </span>
           ))}
         </div>
       </div>
 
-      <p className="mt-2 text-body text-ink-3">
+      <p data-testid="timeline-legend" className="mt-2 text-body text-ink-2">
+        <span className="mr-3 inline-flex items-center gap-1.5"><span aria-hidden className="inline-block h-3 w-0 border-l border-dashed border-ink-3" />origin</span>
         <span className="mr-3 inline-flex items-center gap-1.5"><span aria-hidden className="inline-block h-3 w-[2px] bg-warning" />trigger pick</span>
         <span className="mr-3 inline-flex items-center gap-1.5"><span aria-hidden className="inline-block h-3 w-[2px] bg-critical" />decision</span>
         <span className="mr-3 inline-flex items-center gap-1.5"><span aria-hidden className="inline-block h-3 w-[2px] bg-ink" />first command</span>
-        <span className="inline-flex items-center gap-1.5"><span aria-hidden className="inline-block h-3 w-[2px] bg-good" />safe state confirmed</span>
+        <span className="mr-3 inline-flex items-center gap-1.5"><span aria-hidden className="inline-block h-3 w-[2px] bg-good" />safe state confirmed</span>
+        {restarts.length > 0 && <span className="inline-flex items-center gap-1.5"><span aria-hidden className="inline-block h-3 w-[2px] bg-serious" />process restart</span>}
       </p>
     </div>
   );
@@ -327,7 +333,7 @@ function Mark({ at, label, tone, testId, side }: LaneMark & { side?: "right" | "
       {s === "none" ? (
         <span className="sr-only">{label}</span>
       ) : (
-        <span className={`absolute whitespace-nowrap rounded-[3px] bg-panel/85 px-1 text-body ${tone === "critical" ? "font-medium text-ink" : "text-ink-2"} ${s === "left" ? "right-1" : "left-1"}`}>
+        <span className={`absolute whitespace-nowrap rounded-[3px] bg-panel px-1 text-body ${tone === "critical" ? "font-medium text-ink" : "text-ink-2"} ${s === "left" ? "right-1" : "left-1"}`}>
           {label}
         </span>
       )}

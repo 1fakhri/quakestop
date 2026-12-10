@@ -61,7 +61,7 @@ describe("SettingsForm", () => {
     const sta = screen.getByLabelText(/short-term window/i);
     fireEvent.change(sta, { target: { value: "5" } });
     fireEvent.change(screen.getByLabelText(/stations that must agree/i), { target: { value: "4" } });
-    fireEvent.click(screen.getByRole("button", { name: /save and validate/i }));
+    fireEvent.click(screen.getByRole("button", { name: /save and apply/i }));
     expect(await screen.findByText("Must be between 0.05 and 2 s.")).toBeInTheDocument();
     expect(screen.getByText(/at most the number of stations \(3 stations\)/i)).toBeInTheDocument();
     expect(sta).toHaveAttribute("aria-invalid", "true");
@@ -72,7 +72,7 @@ describe("SettingsForm", () => {
     const onSave = vi.fn().mockResolvedValue({ ok: true, status: 200 });
     const { rerender } = render(<SettingsForm info={info()} stations={3} onSave={onSave} onValidate={vi.fn()} />);
     fireEvent.change(screen.getByLabelText(/^trigger ratio/i), { target: { value: "6" } });
-    fireEvent.click(screen.getByRole("button", { name: /save and validate/i }));
+    fireEvent.click(screen.getByRole("button", { name: /save and apply/i }));
     await waitFor(() => expect(onSave).toHaveBeenCalledWith({ trigger_ratio: 6 }));
     expect(await screen.findByText(/waiting for the detector/i)).toBeInTheDocument();
     // statusd re-emits the old settings with rejected_rev
@@ -89,7 +89,7 @@ describe("SettingsForm", () => {
     const onValidate = vi.fn().mockResolvedValue({ ok: true, status: 202 });
     const { rerender } = render(<SettingsForm info={info()} stations={3} onSave={onSave} onValidate={onValidate} fullRun={{ events: 75, durationMs: 75 * 150_000 }} />);
     fireEvent.change(screen.getByLabelText(/^trigger ratio/i), { target: { value: "6" } });
-    fireEvent.click(screen.getByRole("button", { name: /save and validate/i }));
+    fireEvent.click(screen.getByRole("button", { name: /save and apply/i }));
     await waitFor(() => expect(onSave).toHaveBeenCalled());
     rerender(<SettingsForm info={info({ n: 2, rev: 4, values: { ...ACTIVE, trigger_ratio: 6 }, hash: "3f2a9c1e0b7d".padEnd(64, "0") })} stations={3} onSave={onSave} onValidate={onValidate} fullRun={{ events: 75, durationMs: 75 * 150_000 }} />);
     const ok = await screen.findByTestId("settings-applied");
@@ -104,7 +104,7 @@ describe("SettingsForm", () => {
     const props = { stations: 3, onSave, onValidate: vi.fn() };
     const { rerender } = render(<SettingsForm info={info()} {...props} />);
     fireEvent.change(screen.getByLabelText(/^trigger ratio/i), { target: { value: "6" } });
-    fireEvent.click(screen.getByRole("button", { name: /save and validate/i }));
+    fireEvent.click(screen.getByRole("button", { name: /save and apply/i }));
     expect(await screen.findByText(/waiting for the detector/i)).toBeInTheDocument();
     // another tab saved lta_s: a new revision that does not carry this patch
     rerender(<SettingsForm info={info({ n: 2, rev: 4, values: { ...ACTIVE, lta_s: 12 } })} {...props} />);
@@ -117,7 +117,7 @@ describe("SettingsForm", () => {
     rerender(<SettingsForm info={info({ n: 4, rev: undefined, fromHello: true, values: { ...ACTIVE, lta_s: 12 } })} {...props} />);
     expect(await screen.findByText(/target reconnected/i)).toBeInTheDocument();
     expect(screen.queryByTestId("settings-applied")).toBeNull();
-    expect(screen.getByRole("button", { name: /save and validate/i })).toBeEnabled();
+    expect(screen.getByRole("button", { name: /save and apply/i })).toBeEnabled();
     expect(screen.getByRole("button", { name: /discard/i })).toBeInTheDocument();
     // the settings line after the hello shows the save did land: applied after all
     rerender(<SettingsForm info={info({ n: 5, rev: 5, values: { ...ACTIVE, lta_s: 12, trigger_ratio: 6 } })} {...props} />);
@@ -129,7 +129,7 @@ describe("SettingsForm", () => {
     const props = { stations: 3, onSave, onValidate: vi.fn() };
     const { rerender } = render(<SettingsForm info={info()} {...props} />);
     fireEvent.change(screen.getByLabelText(/^trigger ratio/i), { target: { value: "6" } });
-    fireEvent.click(screen.getByRole("button", { name: /save and validate/i }));
+    fireEvent.click(screen.getByRole("button", { name: /save and apply/i }));
     expect(await screen.findByText(/waiting for the detector/i)).toBeInTheDocument();
     rerender(<SettingsForm info={info({ n: 2, rejectedRev: 3 })} {...props} />);
     expect(screen.queryByRole("alert")).toBeNull();
@@ -139,11 +139,11 @@ describe("SettingsForm", () => {
     const onSave = vi.fn().mockResolvedValue({ ok: true, status: 200 });
     render(<SettingsForm info={info()} stations={3} onSave={onSave} onValidate={vi.fn()} confirmMs={30} />);
     fireEvent.change(screen.getByLabelText(/^trigger ratio/i), { target: { value: "6" } });
-    fireEvent.click(screen.getByRole("button", { name: /save and validate/i }));
+    fireEvent.click(screen.getByRole("button", { name: /save and apply/i }));
     expect(await screen.findByText(/waiting for the detector/i)).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /save and validate/i })).toBeDisabled();
+    expect(screen.getByRole("button", { name: /save and apply/i })).toBeDisabled();
     expect(await screen.findByText(/no confirmation yet/i)).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /save and validate/i })).toBeEnabled();
+    expect(screen.getByRole("button", { name: /save and apply/i })).toBeEnabled();
     fireEvent.click(screen.getByRole("button", { name: /stop waiting/i }));
     expect(screen.queryByText(/no confirmation yet/i)).toBeNull();
     expect(screen.getByLabelText(/^trigger ratio/i)).toHaveValue("6");
@@ -152,7 +152,7 @@ describe("SettingsForm", () => {
   it("refuses to save while the target can't take it, saying why", () => {
     render(<SettingsForm info={info()} stations={3} onSave={vi.fn()} onValidate={vi.fn()} blocked="A replay is running." />);
     fireEvent.change(screen.getByLabelText(/^trigger ratio/i), { target: { value: "6" } });
-    expect(screen.getByRole("button", { name: /save and validate/i })).toBeDisabled();
+    expect(screen.getByRole("button", { name: /save and apply/i })).toBeDisabled();
     expect(screen.getByText("A replay is running.")).toBeInTheDocument();
   });
 });
@@ -173,11 +173,11 @@ const CORPUS = [
 ];
 
 describe("ValidationTable", () => {
-  it("says 'epicentral' instead of a 0.0 km distance for an epicentral site", () => {
+  it("says '< 5 km' instead of a 0.0 km distance for an epicentral site", () => {
     const corpus = CORPUS.map((c) => (c.id === "ls-2" ? { ...c, dist_km: 0, site_mode: "epicentral" as const } : c));
     render(<ValidationTable rows={rowsOf(doneRun, undefined, corpus)} />);
     const row = screen.getByTestId("vrow-ls-2");
-    expect(row).toHaveTextContent(/epicentral/i);
+    expect(row).toHaveTextContent("< 5 km");
     expect(row).not.toHaveTextContent("0.0 km");
     expect(screen.getByTestId("vrow-ls-1")).toHaveTextContent("17.8 km");
   });
@@ -228,14 +228,14 @@ describe("Validation screen", () => {
 
   it("shows the hero numbers of a finished run", async () => {
     withStore(live({ corpus: CORPUS, runs: [doneRun] }), <ValidationScreen />, (p) => (p.startsWith("/api/sets/") ? SET : undefined));
-    expect(await screen.findByTestId("hero-correct")).toHaveTextContent("1/2");
-    expect(screen.getByTestId("hero-false")).toHaveTextContent("0");
-    expect(screen.getByTestId("hero-miss")).toHaveTextContent("1");
+    expect(await screen.findByTestId("hero-correct")).toHaveTextContent("1 / 2");
+    expect(screen.getByTestId("hero-false")).toHaveTextContent("0 / 2");
+    expect(screen.getByTestId("hero-miss")).toHaveTextContent("1 / 2");
     expect(screen.getByTestId("hero-worst")).toHaveTextContent("540 µs");
     expect(screen.getByText(/c0ffee111111/)).toBeInTheDocument();
   });
 
-  it("scores only the events that ran: errors and timeouts are out of the denominators and named", async () => {
+  it("states coverage first and gives rates over the full run, naming what is unscored (B5)", async () => {
     const errRun: ValidationRunView = {
       ...doneRun,
       id: "run-e",
@@ -243,15 +243,23 @@ describe("Validation screen", () => {
       summary: { ...SUMMARY, total: doneRun.results.length + 1, errors: 1 },
     };
     withStore(live({ corpus: CORPUS, runs: [errRun] }), <ValidationScreen />, (p) => (p.startsWith("/api/sets/") ? SET : undefined));
-    expect(await screen.findByTestId("hero-correct")).toHaveTextContent("1/2");
-    expect(screen.getByText(/1 error: this event is not scored/)).toBeInTheDocument();
-    expect(screen.queryByText(/0 timeouts/)).toBeNull();
+    const scored = await screen.findByTestId("hero-scored");
+    // "Scored n / N" is the first tile
+    const tiles = screen.getAllByTestId(/^hero-/);
+    expect(tiles[0]).toBe(scored);
+    expect(scored).toHaveTextContent("4 / 5");
+    expect(scored.parentElement).toHaveTextContent(/1 not scored/);
+    // rates over the full run: 3 stop-labelled events ran, 1 of them unscored
+    expect(screen.getByTestId("hero-correct")).toHaveTextContent("1 / 3");
+    expect(screen.getByTestId("hero-correct").parentElement).toHaveTextContent("stop-labelled, 1 unscored");
+    // the row gives the reason, never a bare "Error"
+    expect(screen.getByTestId("vrow-ls-3")).toHaveTextContent("Not scored · replay refused (E_ARG)");
   });
 
   it("lists runs newest first as plain buttons, the shown one marked current, and switches runs", async () => {
     const older: ValidationRunView = { ...doneRun, id: "run-0", started_at: doneRun.started_at - 86_400_000, finished_at: doneRun.started_at - 86_000_000, settings_hash: "beef".padEnd(64, "2") };
     withStore(live({ corpus: CORPUS, runs: [doneRun, older] }), <ValidationScreen />, (p) => (p.startsWith("/api/sets/") ? SET : undefined));
-    fireEvent.click(await screen.findByRole("button", { name: "Select run" }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Select run/ }));
     const list = await screen.findByRole("list", { name: /validation runs/i });
     expect(within(list).queryAllByRole("option")).toHaveLength(0);
     const items = within(list).getAllByRole("button");

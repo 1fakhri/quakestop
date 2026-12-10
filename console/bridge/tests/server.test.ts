@@ -182,6 +182,20 @@ describe("startBridge", () => {
     expect((await (await fetch(`${base}/api/runs`)).json()).length).toBe(1);
   });
 
+  it("a stop command during a validation run ends the run, leaves the interrupted event unscored", async () => {
+    fake.setRing([]);
+    const a = await post({ cmd: "validate", args: ["t"] });
+    expect(a.status).toBe(202);
+    const { run_id } = await a.json();
+    const s = await post({ cmd: "stop", args: [] });
+    expect(s.status).toBe(200);
+    await until(() => !bridge.validating);
+    const run = bridge.store.getRun(run_id)!;
+    expect(run.status).toBe("error");
+    expect(run.error).toBe("stopped by the operator");
+    expect(run.results).toHaveLength(0);
+  });
+
   it("rejects a second validation while one is running (409)", async () => {
     fake.setRing([]);
     const a = await post({ cmd: "validate", args: ["t"] });
