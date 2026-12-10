@@ -123,11 +123,18 @@ static int conf_err(char *err, size_t ecap, int line, const char *fmt, ...)
 static const char *args_check(const char *args, int role)
 {
     const char *p = args;
-    int ntok = 0, n_U = 0, n_d = 0;
+    int ntok = 0, n_U = 0, n_d = 0, want_val = 0;
     while (*p) {
         const char *e = strchr(p, ' ');
         size_t n = e ? (size_t)(e - p) : strlen(p);
         ntok++;
+        /* S2 L4: getopt also reads grouped short options (-vd 4242, -vU1004) and a -U/-d whose value is
+         * another option (-d -U): refuse both, so the parsers above cannot see a different uid */
+        if (want_val && p[0] == '-') return "-U / -d value starts with '-'";
+        want_val = 0;
+        if (n >= 3 && p[0] == '-' && isalpha((unsigned char)p[1]) && isalpha((unsigned char)p[2]))
+            return "grouped short options (-vd, -vU1004) could hide -U / -d: one option per token";
+        if (n == 2 && (!strncmp(p, "-U", 2) || !strncmp(p, "-d", 2))) want_val = 1;
         /* run 4: -U (the uid a process drops to) and -d (a sender uid) only as a separate token, once,
          * so the supervisor, statusd (qs_sup_conf_assets), deploy-target.sh and the program's own option
          * parsing can never read different values */

@@ -1439,6 +1439,12 @@ static void args_uid_forms_and_trusted_read(void)
         "proc name=a role=asset asset=A path=/q/a prio=65 args=--id {asset} -d1003 -U 1010\n",
         "proc name=a role=asset asset=A path=/q/a prio=65 args=-d 1003 -U 1010 -d 1003\n",
         "proc name=d role=detector path=/q/d prio=70 args=-U1003 {stations}\n",
+        /* S2 L4: grouped short options and a -U/-d value that is another option */
+        "proc name=a role=asset asset=A path=/q/a prio=65 args=--id {asset} -vd 4242 -U 1010\n",
+        "proc name=a role=asset asset=A path=/q/a prio=65 args=--id {asset} -vU1004\n",
+        "proc name=a role=asset asset=A path=/q/a prio=65 args=--id {asset} -d -U 1010\n",
+        "proc name=a role=asset asset=A path=/q/a prio=65 args=--id {asset} -U -1\n",
+        "proc name=a role=asset asset=A path=/q/a prio=65 args=--id {asset} -dU 1010\n",
     };
     for (size_t k = 0; k < sizeof bad / sizeof bad[0]; k++) {
         int rc = qs_sup_conf_parse(bad[k], &c, err, sizeof err);

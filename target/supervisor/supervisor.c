@@ -502,9 +502,11 @@ int main(int argc, char **argv)
         if (r > 0) { MsgError(r, EAGAIN); continue; }  /* nothing is up yet to talk to */
         if (msg.pulse.code != QS_PC_TICK) continue;
         struct _client_info ci;
-        if (ConnectClientInfo(msg.pulse.scoid, &ci, 0) == 0 && ci.pid == g_self_pid) g_tick_seen = 1;
-        else logf_("supervisor: start-up tick from pid %d rejected (own pid %d)", ConnectClientInfo(msg.pulse.scoid, &ci, 0) == 0 ? (int)ci.pid : -1,
-                   (int)g_self_pid);
+        int ok_ci = ConnectClientInfo(msg.pulse.scoid, &ci, 0) == 0;
+        if (ok_ci && ci.pid == g_self_pid) g_tick_seen = 1;
+        else if (++g_pulse_rejected <= 5 || g_pulse_rejected % 100 == 0)   /* S2 L3: bounded log, one ConnectClientInfo */
+            logf_("supervisor: start-up tick from pid %d rejected (own pid %d) (count %u)", ok_ci ? (int)ci.pid : -1,
+                  (int)g_self_pid, (unsigned)g_pulse_rejected);
     }
     if (!g_tick_seen) {
         logf_("supervisor: FATAL: no own tick accepted within 1 s of start (ConnectClientInfo on its own timer "

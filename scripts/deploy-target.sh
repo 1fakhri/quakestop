@@ -122,6 +122,13 @@ while IFS= read -r pl; do
     c=$(printf '%s\n' "$pl" | sed 's/[[:space:]]args=/ /' | tr -s ' \t' '\n\n' | grep -cx -- "$f" || true)
     [ "$c" -le 1 ] || { echo "target/conf/procs.conf: $f given $c times on: $pl" >&2; exit 1; }
   done
+  # S2 L4: grouped short options (-vd 4242, -vU1004) and a -U/-d value that is itself an option
+  if printf '%s\n' "$pl" | sed 's/[[:space:]]args=/ /' | tr -s ' \t' '\n\n' | grep -Eq -- '^-[A-Za-z]{2,}'; then
+    echo "target/conf/procs.conf: grouped short options (-vd, -vU1004) on: $pl" >&2; exit 1
+  fi
+  if printf '%s\n' "$pl" | sed 's/[[:space:]]args=/ /' | tr -s ' \t' '\n\n' | awk 'p && /^-/ {bad=1} {p = ($0 == "-U" || $0 == "-d")} END {exit !bad}'; then
+    echo "target/conf/procs.conf: a -U / -d value starting with '-' on: $pl" >&2; exit 1
+  fi
 done < <(grep -E "^proc[[:space:]]" "$PROCS")
 # M4: asset k (procs.conf order, from 0) runs as -U 1010 + k: its own uid, and the uid statusd binds to
 # that asset's id (a status for another id from it is dropped)
