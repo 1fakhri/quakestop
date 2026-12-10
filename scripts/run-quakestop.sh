@@ -83,7 +83,9 @@ ensure_token() {
     user_only "$env"
     TOKEN_NEW=1
     say "app/.env: generated a new QS_TOKEN (32 random bytes as hex; not shown), readable by ${USERNAME:-$(id -un)} only"
-  elif ! [[ "$tok" =~ ^[0-9a-fA-F]{32,256}$ ]]; then
+  # {32,} plus a length check, not {32,256}: Git Bash's regex library caps a bound at 255 (RE_DUP_MAX),
+  # so {32,256} is an invalid pattern there and never matches
+  elif ! [[ "$tok" =~ ^[0-9a-fA-F]{32,}$ ]] || [ "${#tok}" -gt 256 ]; then
     fail "app/.env's QS_TOKEN is not at least 32 hex characters (128 bits): delete the QS_TOKEN line and run this again; a new one is generated and deployed"
   fi
   tok=""
