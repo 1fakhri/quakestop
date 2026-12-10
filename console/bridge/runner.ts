@@ -150,6 +150,12 @@ async function replayOne(client: StatusdClient, ev: SetEvent, timeoutMs: number,
       if (l.type === "replay" && l.corpus_id === ev.id) {
         if (l.phase === "start") startEventId = typeof l.event_id === "string" ? l.event_id : undefined;
         else if (l.phase === "end") {
+          // the run never got to replay, or the replayer aborted (docs/statusd-protocol.md "replay"): no result,
+          // never a replay that ran and decided nothing
+          if (l.aborted === true) {
+            detail = "replay aborted on target";
+            return finish("error");
+          }
           ended = true;
           if (typeof l.event_id === "string") reviewId = l.event_id;
           // Protocol order is budget -> event -> end; tolerate other orders for up to graceMs.

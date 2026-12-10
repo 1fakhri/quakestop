@@ -12,6 +12,21 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+describe("aborted replays", () => {
+  it("records a replay end with aborted:true as no result, ending a running replay; the next replay clears it", () => {
+    // preparation failed: the end comes with no start line
+    let s = feed(initialState, line({ type: "replay", phase: "end", corpus_id: "hero-x", aborted: true }));
+    expect(s.replayAborted).toEqual({ corpus_id: "hero-x", at: 1000 });
+    s = feed(started(), line({ type: "replay", phase: "end", corpus_id: "hero-x", aborted: true }));
+    expect(s.live?.phase).toBe("ended");
+    expect(s.replayAborted?.corpus_id).toBe("hero-x");
+    s = feed(s, line({ type: "replay", phase: "start", event_id: "e2", corpus_id: "hero-x" }));
+    expect(s.replayAborted).toBeUndefined();
+    // a normal end is not an abort
+    expect(feed(started(), line({ type: "replay", phase: "end", event_id: "e1", corpus_id: "hero-x" })).replayAborted).toBeUndefined();
+  });
+});
+
 describe("history loading", () => {
   it("marks events and corpus as loaded-with-error when the bridge answers 500, and clears it on success", async () => {
     const store = new ConsoleStore({ bridgePort: 4311, consoleKey: "k" });

@@ -6,7 +6,7 @@ import { useEffect, useMemo, useState } from "react";
 import { FlaskIcon } from "@phosphor-icons/react";
 import { useConsole, useConsoleStore } from "../ConsoleProvider";
 import { isDevFixture, phaseOf } from "@/lib/derive";
-import { DRILL_LABEL, sortProcs } from "@/lib/drills";
+import { DRILL_LABEL, compareRuns, sortProcs } from "@/lib/drills";
 import { DEFAULT_DRILL_DURATION_S, DEFAULT_DRILL_EVENT, type ProcsInfo } from "@/lib/procs";
 import { fmtClock } from "@/lib/format";
 import { fmtWhen } from "@/lib/validation";
@@ -75,6 +75,15 @@ export function ProcessesScreen({ procs }: { procs: ProcsInfo }) {
   const sel = drills.find((d) => d.id === selId) ?? drills.find((d) => d.status === "running") ?? drills[0];
   const drillEvent = procs.drill_event ?? DEFAULT_DRILL_EVENT;
   const hero = s.corpus.find((c) => c.id === drillEvent);
+  // the log's marks: the console's own check where both linked runs are in its event list
+  const compare = useMemo(() => {
+    const byId = new Map(s.events.map((e) => [e.id, e] as const));
+    return (d: DrillView) => {
+      const l = d.link && "baseline_id" in d.link ? d.link : undefined;
+      const b = l && byId.get(l.baseline_id), r = l && byId.get(l.drilled_id);
+      return b && r ? compareRuns(b, r) : undefined;
+    };
+  }, [s.events]);
 
   const waitingTable = phase === "live" && processes.length === 0 && s.connSince !== undefined;
   const now = useNow(waitingTable);
@@ -160,7 +169,7 @@ export function ProcessesScreen({ procs }: { procs: ProcsInfo }) {
               <SelectedDrill drill={sel} nowT={s.state?.t} onStop={() => void store.command("stop")} />
               {readOnlyNote}
               <Panel title="Drill log" meta={<span><span className="font-mono">{drills.length}</span> {drills.length === 1 ? "drill" : "drills"} · the supervisor’s verdicts, newest first</span>}>
-                <DrillLog drills={drills} selected={sel.id} onSelect={setSelId} />
+                <DrillLog drills={drills} selected={sel.id} onSelect={setSelId} compare={compare} />
               </Panel>
             </>
           )}

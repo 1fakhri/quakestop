@@ -154,6 +154,7 @@ export function verdictOf(d: DrillView, cmp: Comparison | undefined): Verdict {
   const supNumbers = det.levelRun !== undefined && det.levelBase !== undefined && det.dtMs !== undefined;
   const supOk = supNumbers ? det.levelRun === det.levelBase && Math.abs(det.dtMs!) <= DT_LIMIT_MS : undefined;
   if (d.status === "pass") {
+    if (supOk === false) return { k: "disagree", why: "The target reports a pass, but its own numbers are outside the limits." };
     if (consoleOk === undefined) return { k: "pass-unchecked" };
     if (consoleOk) return { k: "same" };
     return { k: "disagree", why: "The target reports a pass; the console measures a different decision or time." };
@@ -162,6 +163,17 @@ export function verdictOf(d: DrillView, cmp: Comparison | undefined): Verdict {
     return { k: "disagree", why: supOk ? "The target's numbers are within the limits; the console's are not." : "The console's numbers are within the limits; the target's are not." };
   }
   return { k: "fail", check: det.reason ?? "the target sent no reason" };
+}
+
+/**
+ * The drill log's mark: the supervisor's verdict, except that a pass the console disputes (its own check on the two
+ * runs, or the target's own numbers, outside the limits) is never green.
+ */
+export function logResult(d: DrillView, cmp: Comparison | undefined): { kind: StatusKind; label: string } {
+  if (d.status === "running") return { kind: "normal", label: "Running" };
+  if (d.status === "lost") return { kind: "fault", label: "No result" };
+  if (d.status === "fail") return { kind: "fault", label: "Fail" };
+  return verdictOf(d, cmp).k === "disagree" ? { kind: "normal", label: "Pass · disputed by the console" } : { kind: "safe", label: "Pass" };
 }
 
 // ---------------------------------------------------------------- progress of a running drill
@@ -205,7 +217,8 @@ export function progressOf(d: DrillView, nowT: string | undefined): Progress {
 /** What happened to each requested fault: seen in the target's lines, named in the verdict, or not reported. */
 export interface FaultRow {
   fault: FaultName;
-  state: "scheduled" | "seen" | "failed" | "not-seen";
+  /** seen: in the target's own lines; inferred: not seen, but a pass implies it was applied */
+  state: "scheduled" | "seen" | "inferred" | "failed" | "not-seen";
   text: string;
 }
 export function faultRows(d: DrillView): FaultRow[] {
@@ -221,7 +234,7 @@ export function faultRows(d: DrillView): FaultRow[] {
     if (d.status !== "running" && named) return { fault, state: "failed", text: reason };
     if (seen) return { fault, state: "seen", text: seen.what };
     if (d.status === "running") return { fault, state: "scheduled", text: "not seen yet" };
-    if (d.status === "pass") return { fault, state: "seen", text: "in effect (a pass requires every requested fault to have been applied)" };
+    if (d.status === "pass") return { fault, state: "inferred", text: "not seen here; a pass means the supervisor applied it" };
     return { fault, state: "not-seen", text: "not reported: the verdict names only the first failed check" };
   });
 }

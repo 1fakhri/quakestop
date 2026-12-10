@@ -24,6 +24,10 @@ export interface BridgeOptions {
   connectTimeoutMs?: number;
   graceMs?: number;
   log?: (msg: string) => void;
+  /** procs.conf drill_duration_s (default the shipped 70 s): bounds a drill without its end line */
+  drillDurationS?: number;
+  /** a replay with no end line is taken as over once the target has been idle this long (default 640 s) */
+  replayIdleMaxMs?: number;
 }
 
 export interface Bridge {
@@ -109,12 +113,40 @@ export async function startBridge(opts: BridgeOptions): Promise<Bridge> {
     const data = JSON.stringify(msg);
     for (const ws of wss.clients) if (ws.readyState === WebSocket.OPEN) ws.send(data);
   };
-  /** a replay is running on the target (replay start .. end lines; unknown after a reconnect until the next one) */
+  /**
+   * A replay is running on the target: from its start line to its end line. If the end line is missed (a connection
+   * gap), the flag clears once the target's own lines show the replay is over: the state line idle (not detecting,
+   * no open event) and the replayer reported not running after the replay started; or idle for replayIdleMaxMs
+   * (longer than any replay: drill_duration_s is at most 600 s).
+   */
   let replaying = false;
+  let replayStartT: string | undefined;
+  let idleSince: number | undefined;
+  const replayIdleMaxMs = opts.replayIdleMaxMs ?? 640_000;
+  const replayerDone = () => {
+    const r = processes.get("replayer");
+    return !!r && r.state !== "running" && replayStartT !== undefined && /^\d{1,20}$/.test(r.t) && BigInt(r.t) > BigInt(replayStartT);
+  };
+  const checkReplayOver = () => {
+    if (!replaying) return;
+    const st = client.lastState as Record<string, unknown> | undefined;
+    const idle = !!st && st.detecting !== true && st.event_id === undefined;
+    if (!idle) {
+      idleSince = undefined;
+      return;
+    }
+    idleSince ??= Date.now();
+    if (replayerDone() || Date.now() - idleSince >= replayIdleMaxMs) {
+      replaying = false;
+      log("no replay end line: the target is idle and its replay is over");
+    }
+  };
   const stateMsg = () => ({ kind: "state", state: client.lastState ?? null, hello: client.lastHello ?? null, replaying });
 
   client.on("conn", (c) => {
     lastConn = c;
+    // statusd does not resend lines after a reconnect: a drill running across the gap gets no end line from us
+    if (c.status !== "connected") drills.onGap();
     broadcast({ kind: "conn", ...c });
   });
   // a statusd restart (new boot_id) ends whatever replay the old one reported
@@ -134,7 +166,10 @@ export async function startBridge(opts: BridgeOptions): Promise<Bridge> {
     lastSettings = settingsMsg(l, false);
     broadcast(lastSettings);
   });
-  client.on("state", () => broadcast(stateMsg()));
+  client.on("state", () => {
+    checkReplayOver();
+    broadcast(stateMsg());
+  });
   client.on("event", (l) => {
     try {
       if (store.upsertEvent(l.event) !== "unchanged") broadcast({ kind: "event", event: l.event });
@@ -162,6 +197,7 @@ export async function startBridge(opts: BridgeOptions): Promise<Bridge> {
     devFixture: () => client.lastHello?.source === "dev-fixture",
     onChange: (d: DrillRecord) => broadcast({ kind: "drill", drill: d }),
     log,
+    drillDurationS: opts.drillDurationS,
   });
   client.on("line", (l: Line) => {
     if (l.type === "wave") {
@@ -178,6 +214,7 @@ export async function startBridge(opts: BridgeOptions): Promise<Bridge> {
       if (!processes.has(p.name) && processes.size >= MAX_PROCESSES) return;
       drills.onProcess(p);
       processes.set(p.name, p);
+      if (p.name === "replayer") checkReplayOver();
       broadcast({ kind: "line", line: p });
       return;
     }
@@ -188,8 +225,11 @@ export async function startBridge(opts: BridgeOptions): Promise<Bridge> {
       return;
     }
     if (l.type === "replay") {
-      if (l.phase === "start") replaying = true;
-      else if (l.phase === "end") replaying = false;
+      if (l.phase === "start") {
+        replaying = true;
+        replayStartT = l.t;
+        idleSince = undefined;
+      } else if (l.phase === "end") replaying = false;
       drills.onReplay(l);
     }
     if (l.type === "health") drills.onHealth(l);
@@ -469,6 +509,7 @@ export async function startBridge(opts: BridgeOptions): Promise<Bridge> {
     runValidation,
     async close() {
       clearTimeout(waveTimer);
+      drills.close();
       client.stop(); // emits disconnect: a running validation aborts and saves its error state
       await current; // ...and must finish before the DB closes
       for (const ws of wss.clients) ws.terminate();

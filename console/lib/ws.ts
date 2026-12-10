@@ -47,6 +47,8 @@ export interface ConsoleState {
   drillsError?: string;
   /** the bridge saw a `replay start` without its end yet (from its state message; survives a console reload) */
   replaying: boolean;
+  /** the last replay ended `aborted:true` (no result); cleared by the next replay or event */
+  replayAborted?: { corpus_id?: string; at: number };
 }
 
 export const initialState: ConsoleState = {
@@ -127,7 +129,12 @@ function applyLine(s: ConsoleState, l: WireLine, now: number): ConsoleState {
       if (l.phase === "start") {
         const assets: Record<string, AssetView> = {};
         for (const [id, a] of Object.entries(s.assets)) assets[id] = { ...a, t_cmd: undefined, t_safe: undefined };
-        return { ...s, assets, live: newLive(eid, str(l.corpus_id), l.t), bannerDismissed: false };
+        return { ...s, assets, live: newLive(eid, str(l.corpus_id), l.t), bannerDismissed: false, replayAborted: undefined };
+      }
+      if (l.phase === "end" && l.aborted === true) {
+        // the run never got to replay, or the replayer aborted: no result (docs/statusd-protocol.md "replay")
+        const live = s.live && s.live.phase === "running" && sameEvent(s.live) ? { ...s.live, phase: "ended" as const } : s.live;
+        return { ...s, live, replayAborted: { corpus_id: str(l.corpus_id), at: now } };
       }
       if (l.phase === "end" && s.live && sameEvent(s.live)) return { ...s, live: { ...s.live, phase: "ended" } };
       return s;
@@ -138,6 +145,7 @@ function applyLine(s: ConsoleState, l: WireLine, now: number): ConsoleState {
       if (!live || (live.phase === "ended" && live.event_id !== eid) || (eid && live.event_id && live.event_id !== eid)) {
         live = newLive(eid, undefined, l.t);
         bannerDismissed = false;
+        if (s.replayAborted) s = { ...s, replayAborted: undefined };
       }
       const station = str(l.station) ?? "?";
       const t_trigger = ns(l.t_trigger) ?? ns(l.t);

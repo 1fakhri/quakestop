@@ -60,8 +60,25 @@ const START_REUSED = /^baseline: reused \(clean replay (\d{1,9}) s ago\)$/;
 const ASSET_PROC = /^asset-/;
 const HOG_PROC = /hog/i;
 const QS_H_FLAT = 4;
-/** a baseline run's event starts within this long after the run started (drill_duration_s is at most 600 s) */
-const BASELINE_WINDOW_MS = 610_000;
+/** drill_duration_s as shipped (target/conf/procs.conf); the deployed value may differ (30..600 s) */
+export const DEFAULT_DRILL_DURATION_S = 70;
+/** the supervisor's preparation before each replay (planned restarts, asset check within 6 s) and the verdict, generously */
+export const DRILL_PREP_MARGIN_S = 40;
+
+/**
+ * Every event any drill ran with its fault: the linked drilled run, and the replays recorded inside a drill that are
+ * not its clean baseline (the first replay of a "clean replay first" drill). Never a baseline candidate.
+ */
+export function faultedEvents(drills: DrillRecord[]): Set<string> {
+  const out = new Set<string>();
+  for (const x of drills) {
+    if (x.link && "drilled_id" in x.link) out.add(x.link.drilled_id);
+    x.replays.forEach((r, i) => {
+      if (r.event_id && !(x.baseline === "first" && i === 0)) out.add(r.event_id);
+    });
+  }
+  return out;
+}
 
 export const faultsOf = (name: DrillName): FaultName[] =>
   name === "all" ? ["cpu_hog", "kill_forecaster", "flatline_station", "kill_asset"] : [name];
@@ -75,12 +92,68 @@ export interface TrackerDeps {
   /** called with every changed record (persisted already) */
   onChange: (d: DrillRecord) => void;
   log?: (m: string) => void;
+  /** drill_duration_s (default the shipped 70 s): bounds how long a drill may go without its end line */
+  drillDurationS?: number;
+  /** Date.now, replaceable in tests */
+  now?: () => number;
 }
 
 export class DrillTracker {
   active?: DrillRecord;
+  /** the last drill marked lost for a missing end line (time bound or connection gap); its late end line completes it */
+  private orphan?: DrillRecord;
   private restarts0 = new Map<string, number>();
-  constructor(private deps: TrackerDeps) {}
+  /** bridge clock: when the active drill started here, and the deadline for its end line */
+  private startedHere = 0;
+  private deadline = 0;
+  private timer?: NodeJS.Timeout;
+  private readonly durS: number;
+  private readonly now: () => number;
+  constructor(private deps: TrackerDeps) {
+    this.durS = deps.drillDurationS ?? DEFAULT_DRILL_DURATION_S;
+    this.now = deps.now ?? Date.now;
+  }
+
+  /**
+   * Longest a drill may go without its end line: baseline + faulted replay and their preparation
+   * (2 x drill_duration_s + margin = 180 s for the shipped 70 s). Each replay start inside the drill also pushes it
+   * to at least one replay + margin from then, so a slow preparation never times out a drill that is still running.
+   */
+  get boundMs(): number {
+    return (2 * this.durS + DRILL_PREP_MARGIN_S) * 1000;
+  }
+
+  private arm(at: number) {
+    this.deadline = Math.max(this.deadline, at);
+    clearTimeout(this.timer);
+    this.timer = setTimeout(() => this.expire(), Math.max(0, this.deadline - this.now()));
+    this.timer.unref?.();
+  }
+
+  /** the timer fired: drop the drill if it is still waiting past its deadline */
+  expire() {
+    if (!this.active) return;
+    if (this.now() < this.deadline) return this.arm(this.deadline);
+    this.orphanActive(`no end line after ${Math.round((this.now() - this.startedHere) / 1000)} s`);
+  }
+
+  /** statusd's connection dropped: lines sent meanwhile are gone (statusd does not resend them), the end line too. */
+  onGap() {
+    if (this.active) this.orphanActive("no end line (connection gap)");
+  }
+
+  close() {
+    clearTimeout(this.timer);
+  }
+
+  private orphanActive(why: string) {
+    const d = this.active!;
+    this.active = undefined;
+    clearTimeout(this.timer);
+    this.orphan = d;
+    this.deps.log?.(`drill ${d.id}: ${why}`);
+    this.lose(d, why);
+  }
 
   private save(d: DrillRecord) {
     this.deps.store.saveDrill(d);
@@ -101,6 +174,7 @@ export class DrillTracker {
 
   onDrill(l: DrillLine) {
     if (l.phase === "start") {
+      this.orphan = undefined;
       if (this.active) this.lose(this.active, "no end line: a new drill started");
       const started_at = nsMs(l.t);
       const reused = l.detail ? START_REUSED.exec(l.detail) : null;
@@ -119,11 +193,21 @@ export class DrillTracker {
       if (this.deps.devFixture()) d.dev_fixture = true;
       this.restarts0 = new Map([...this.deps.processes()].map(([n, p]) => [n, p.restarts]));
       this.active = d;
+      this.startedHere = this.now();
+      this.deadline = 0;
+      this.arm(this.startedHere + this.boundMs);
       this.save(d);
       return;
     }
     // end
+    clearTimeout(this.timer);
     let d = this.active;
+    if (!d && this.orphan && this.orphan.name === l.name && this.orphan.t_start !== undefined && BigInt(this.orphan.t_start) <= BigInt(l.t)) {
+      // the end line of a drill dropped for a missing end: the supervisor's verdict still counts
+      d = this.orphan;
+      delete d.lost_reason;
+    }
+    this.orphan = undefined;
     if (!d || d.name !== l.name) {
       if (d) this.lose(d, "no end line: another drill's end arrived");
       const ended = nsMs(l.t);
@@ -150,10 +234,16 @@ export class DrillTracker {
     const eid = typeof l.event_id === "string" && /^[A-Za-z0-9_.-]{1,128}$/.test(l.event_id) ? l.event_id : undefined;
     if (l.phase === "start") {
       d.replays.push({ corpus_id: corpus, started_t: l.t });
+      this.arm(this.now() + (this.durS + DRILL_PREP_MARGIN_S) * 1000);
       this.save(d);
     } else if (l.phase === "end") {
       const r = [...d.replays].reverse().find((x) => x.ended_t === undefined);
-      if (!r) return;
+      if (!r) {
+        // a run whose preparation failed ends with no start line (docs/statusd-protocol.md "replay")
+        if (l.aborted !== true) return;
+        d.replays.push({ corpus_id: corpus, started_t: l.t, ended_t: l.t, aborted: true });
+        return this.save(d);
+      }
       r.ended_t = l.t;
       if (eid) r.event_id = eid;
       if (l.aborted === true) r.aborted = true;
@@ -165,10 +255,12 @@ export class DrillTracker {
   onProcess(p: ProcessLine) {
     const d = this.active;
     if (!d || !this.inFaultRun(d)) return;
-    const before = this.restarts0.get(p.name) ?? 0;
+    if (HOG_PROC.test(p.name) && p.state === "running") this.observe(d, "cpu_hog", p.t, `${p.name} running (pid ${p.pid}, priority ${p.prio})`);
+    // a restart is seen only against the count at the drill's start; without one there is nothing to compare
+    const before = this.restarts0.get(p.name);
+    if (before === undefined) return;
     if (p.name === "forecaster" && p.restarts > before) this.observe(d, "kill_forecaster", p.t, `forecaster restarted (restarts ${before} → ${p.restarts})`);
     if (ASSET_PROC.test(p.name) && p.restarts > before) this.observe(d, "kill_asset", p.t, `${p.name} restarted (restarts ${before} → ${p.restarts})`);
-    if (HOG_PROC.test(p.name) && p.state === "running") this.observe(d, "cpu_hog", p.t, `${p.name} running (pid ${p.pid}, priority ${p.prio})`);
   }
 
   onHealth(l: Line) {
@@ -179,7 +271,7 @@ export class DrillTracker {
     if (flags & QS_H_FLAT) this.observe(d, "flatline_station", l.t, `${station} reported flat-line`);
   }
 
-  /** statusd went away mid-drill: keep following it (the supervisor still runs it and reports its end). */
+  /** Marks a record "no result" and saves it; callers decide whether it stays the active drill. */
   private lose(d: DrillRecord, why: string) {
     d.status = "lost";
     d.lost_reason = why;
@@ -190,8 +282,9 @@ export class DrillTracker {
    * The two event records to compare, by time order around the drill's start and end lines:
    *  - "clean replay first": exactly two replays inside the drill, both with an event: baseline, then drilled.
    *  - "reused (clean replay N s ago)": one replay inside the drill (drilled); the baseline is the first event of
-   *    the same recording that started after the baseline run started (N s before the drill, 1 s rounding) and
-   *    before the drill, and that is not itself a drilled run.
+   *    the same recording that started after the baseline run started (N s before the drill, 1 s rounding), within
+   *    one replay of it (preparation + drill_duration_s) and before the drill, and that was never any drill's faulted
+   *    replay (linked or not).
    * Anything else is not matched, and says why.
    */
   link(d: DrillRecord): DrillRecord["link"] {
@@ -211,8 +304,8 @@ export class DrillTracker {
       if (!drilled) return { error: "the drilled replay produced no stored event" };
       const age = d.baseline_age_s ?? 0;
       const from = d.started_at - (age + 1) * 1000;
-      const to = Math.min(d.started_at, from + BASELINE_WINDOW_MS);
-      const drilledIds = new Set(this.deps.store.listDrills(500).flatMap((x) => (x.link && "drilled_id" in x.link ? [x.link.drilled_id] : [])));
+      const to = Math.min(d.started_at, from + (DRILL_PREP_MARGIN_S + this.durS) * 1000);
+      const drilledIds = faultedEvents(this.deps.store.listDrills(500));
       const cands = this.deps.store
         .listEvents(500)
         .filter((e: StoredEvent) => {

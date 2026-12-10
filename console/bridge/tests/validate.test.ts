@@ -239,6 +239,14 @@ describe("runValidation", () => {
     expect(run.results[0]).toMatchObject({ got: "stop", decide_to_cmd_us: null, warning_s: null });
   });
 
+  it("records a replay aborted on the target as an error, never as a correct no-stop", async () => {
+    await setup({ a: { level: 0, abort: true }, b: { level: 0 } });
+    const run = await runValidation({ client: client!, store: new Store(":memory:"), setId: "t", corpusDir: corpus([{ id: "a", expected: "no_stop" }, { id: "b", expected: "no_stop" }]), timeoutMs: 2000 });
+    expect(run.results[0]).toMatchObject({ event_id: "a", got: "error", detail: "replay aborted on target" });
+    expect(run.results[1]).toMatchObject({ event_id: "b", got: "no_stop" });
+    expect(run.summary).toMatchObject({ total: 2, correct_no_stops: 1, errors: 1 });
+  });
+
   it("client.stop() aborts a running validation immediately", async () => {
     await setup({ a: { level: 0, hang: true } });
     const store = new Store(":memory:");

@@ -17,7 +17,7 @@ import { AssetTable } from "../AssetTable";
 import { EmptyTarget } from "../EmptyTarget";
 import { ReplayPicker } from "../ReplayPicker";
 import { Button, Panel, Skel } from "../ui";
-import { iconWeight } from "../Status";
+import { StatusIcon, iconWeight } from "../Status";
 
 export function LineScreen() {
   const s = useConsole();
@@ -45,6 +45,11 @@ export function LineScreen() {
       <>Last known state · <span className="font-mono">{fmtClock(s.lastDataAt)}</span></>
     ) : replaying ? (
       <>Replaying <span className="font-mono text-ink">{live!.corpus_id}</span>{corpusMeta?.mag !== undefined && <> · M{corpusMeta.mag.toFixed(1)} {corpusMeta.site} {corpusMeta.origin_time?.slice(0, 4)} · recorded, real timing</>}</>
+    ) : s.replayAborted && phase === "live" ? (
+      <span data-testid="replay-aborted" className="inline-flex items-center gap-1.5 text-ink">
+        <StatusIcon kind="fault" size={14} />
+        Replay {s.replayAborted.corpus_id ? <span className="font-mono">{s.replayAborted.corpus_id}</span> : null} aborted on the target · no result (the supervisor’s log has the reason)
+      </span>
     ) : phase === "live" ? (
       isDevFixture(s) ? "Dev fixture player · not the QNX target" : "Live · fed by the QNX target through statusd"
     ) : (

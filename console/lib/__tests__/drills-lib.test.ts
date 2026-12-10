@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { compareRuns, faultRows, fmtDeltaMs, parseDetail, procRow, progressOf, sortProcs, verdictOf } from "../drills";
+import { compareRuns, faultRows, fmtDeltaMs, logResult, parseDetail, procRow, progressOf, sortProcs, verdictOf } from "../drills";
 import { parseProcs } from "../procs";
 import type { DrillView, ProcessLine, StoredEvent } from "../types";
 
@@ -67,6 +67,19 @@ describe("verdictOf", () => {
     expect(verdictOf(drill({ status: "fail", detail: "level 2=2, dt +0.2 ms, 4/5 safe; T2 not safe" }), slow).k).toBe("disagree");
     expect(verdictOf(drill({ status: "fail", detail: "no forecaster" }), undefined)).toEqual({ k: "fail", check: "no forecaster" });
   });
+  it("a pass where the level differs is a disagreement, from the console's runs or the target's own numbers", () => {
+    const lower = compareRuns(ev(0, 1873, 2), ev(90_000, 1873.4, 1));
+    expect(lower.levelSame).toBe(false);
+    expect(verdictOf(drill(), lower).k).toBe("disagree");
+    expect(verdictOf(drill({ detail: "level 1=2, dt +0.4 ms, 5/5 safe" }), undefined).k).toBe("disagree");
+    expect(verdictOf(drill({ detail: "level 2=2, dt +21.0 ms, 5/5 safe" }), same).k).toBe("disagree");
+  });
+  it("the drill log never marks a disputed pass green", () => {
+    expect(logResult(drill(), same)).toEqual({ kind: "safe", label: "Pass" });
+    expect(logResult(drill(), slow).kind).toBe("normal");
+    expect(logResult(drill({ detail: "level 1=2, dt +0.4 ms, 5/5 safe" }), undefined).kind).toBe("normal");
+    expect(logResult(drill({ status: "fail" }), same).kind).toBe("fault");
+  });
   it("running and lost", () => {
     expect(verdictOf(drill({ status: "running" }), undefined)).toEqual({ k: "running" });
     expect(verdictOf(drill({ status: "lost", lost_reason: "the bridge stopped during the drill" }), undefined)).toEqual({ k: "lost", reason: "the bridge stopped during the drill" });
@@ -94,6 +107,10 @@ describe("faultRows", () => {
     expect(rows.find((x) => x.fault === "cpu_hog")!.state).toBe("not-seen");
     expect(faultRows(drill({ name: "kill_asset", status: "fail", detail: "level 2=2, dt +0.0 ms, 5/5 safe, rst T2=0; T2 not restarted" }))[0].state).toBe("failed");
     expect(faultRows(drill({ name: "kill_forecaster", status: "fail", detail: "no forecaster" }))[0].state).toBe("failed");
+  });
+  it("on a pass, a fault not seen in the target's lines is inferred, not seen", () => {
+    const rows = faultRows(drill({ name: "all", observed: [{ fault: "cpu_hog", t: nsAt(1), what: "qs_hog running (pid 1, priority 15)" }] }));
+    expect(rows.map((r) => r.state)).toEqual(["seen", "inferred", "inferred", "inferred"]);
   });
 });
 

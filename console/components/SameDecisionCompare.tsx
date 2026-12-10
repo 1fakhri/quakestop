@@ -16,8 +16,9 @@ const fmtLatency = (ms: number | undefined) => (ms === undefined ? "–" : `${(m
 /** serious mark with icon + label: never colour alone */
 function Flag({ children }: { children: ReactNode }) {
   return (
-    <span data-status="fault" className="inline-flex items-center gap-1.5 rounded-full bg-serious/16 px-2 py-px text-ink">
-      <StatusIcon kind="fault" size={12} />
+    // a box, not a pill: it wraps cleanly in a narrow column (phone width)
+    <span data-status="fault" className="inline-flex items-start gap-1.5 rounded-control bg-serious/16 px-2 py-px text-left text-ink">
+      <StatusIcon kind="fault" size={12} className="mt-[3px]" />
       {children}
     </span>
   );
@@ -31,7 +32,7 @@ function VerdictLine({ v, d, cmp, levelName }: { v: Verdict; d: DrillView; cmp?:
         <>
           <StatusPill kind="safe" label="Same decision, same time" />
           <p className="text-body text-ink-2">
-            {levelName} in both runs. With the fault, the decision came <span className="font-mono text-ink">{fmtDeltaMs(cmp?.dtMs)}</span> from the clean run (limit ±{DT_LIMIT_MS} ms). The supervisor on QNX passed the drill and the console’s own check agrees.
+            {levelName} in both runs. With the fault, the decision came <span className="font-mono text-ink">{fmtDeltaMs(cmp?.dtMs)}</span> from the clean run (limit ±{DT_LIMIT_MS} ms). {d.dev_fixture ? "The fake target’s supervisor" : "The supervisor on the QNX target"} passed the drill and the console’s own check agrees.
           </p>
         </>
       );
@@ -75,7 +76,9 @@ function VerdictLine({ v, d, cmp, levelName }: { v: Verdict; d: DrillView; cmp?:
 
 export function SameDecisionCompare({ drill: d, base, run, loading = false }: { drill: DrillView; base?: StoredEvent; run?: StoredEvent; loading?: boolean }) {
   const cmp = useMemo(() => (base && run ? compareRuns(base, run) : undefined), [base, run]);
+  // while the two runs load, no verdict (a pass would flash "not checked here" before the console's check)
   const v = verdictOf(d, cmp);
+  const checking = loading && d.status !== "lost";
   const det = parseDetail(d.detail);
   const linkErr = d.link && "error" in d.link ? d.link.error : !d.link ? "no link from the bridge" : undefined;
   // when the two checks disagree, the deltas are flagged even where the console's own number is within the limits
@@ -95,7 +98,14 @@ export function SameDecisionCompare({ drill: d, base, run, loading = false }: { 
   return (
     <div className="flex flex-col gap-3">
       <div data-testid="cmp-verdict" className="flex flex-col items-start gap-1.5">
-        <VerdictLine v={v} d={d} cmp={cmp} levelName={levelName} />
+        {checking ? (
+          <>
+            <StatusPill kind="normal" label={`Target reports ${d.status === "pass" ? "pass" : "fail"} · checking the two runs`} />
+            <Skel className="h-5 w-3/4" />
+          </>
+        ) : (
+          <VerdictLine v={v} d={d} cmp={cmp} levelName={levelName} />
+        )}
       </div>
 
       {!cmp && !loading && d.status !== "lost" && (

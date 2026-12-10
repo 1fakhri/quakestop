@@ -6,6 +6,8 @@ export interface Script {
   worst_us?: number;
   /** never emit replay end (to exercise timeouts) */
   hang?: boolean;
+  /** the supervisor's preparation fails: only `replay end` with `aborted:true`, no start (docs/statusd-protocol.md) */
+  abort?: boolean;
   delayMs?: number;
   /** reversed: `replay end` before `budget`; nobudget: budget never sent */
   order?: "reversed" | "nobudget";
@@ -190,6 +192,7 @@ export async function startFake(opts: FakeOptions): Promise<FakeStatusd> {
           const cid = msg.args[0] as string;
           const eid = `ev-${++evCounter}`;
           setTimeout(() => {
+            if (sc.abort) return broadcast("replay", { phase: "end", corpus_id: cid, aborted: true });
             broadcast("replay", { phase: "start", event_id: eid, corpus_id: cid });
             if (sc.level >= 1) broadcast("decision", { event_id: eid, level: 1, mode: "vote", est_mmi: 3.5 });
             if (sc.level === 2) broadcast("decision", { event_id: eid, level: 2, mode: "vote", est_mmi: 5 });

@@ -5,7 +5,7 @@ import { useEffect, useState } from "react";
 import * as Popover from "@radix-ui/react-popover";
 import { CaretRightIcon, CheckIcon, CircleIcon, CircleNotchIcon, StopIcon } from "@phosphor-icons/react";
 import type { DrillName, DrillView } from "@/lib/types";
-import { DRILLS, DRILL_LABEL, faultRows, progressOf, type FaultRow, type StepState } from "@/lib/drills";
+import { DRILLS, DRILL_LABEL, faultRows, logResult, progressOf, type Comparison, type FaultRow, type StepState } from "@/lib/drills";
 import { fmtWhen } from "@/lib/validation";
 import { Button, Kbd } from "./ui";
 import { StatusIcon, iconWeight } from "./Status";
@@ -24,17 +24,24 @@ export function refusal(r: CmdResult): string {
   return `The drill was refused (${r.error ?? `HTTP ${r.status}`}${r.detail ? `: ${r.detail}` : ""}).`;
 }
 
+/** drills are run from the laptop console only: at phone width (below md) the picker never opens */
+const WIDE = "(min-width: 768px)";
+const wide = () => typeof window.matchMedia !== "function" || window.matchMedia(WIDE).matches;
+
 export function DrillPicker({ blocked, drillEvent, durationS, onRun }: { blocked?: string; drillEvent: string; durationS: number; onRun: (name: DrillName) => Promise<CmdResult> }) {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState<DrillName | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    const onOpen = () => !blocked && setOpen(true);
+    const onOpen = () => {
+      if (!blocked && wide()) setOpen(true);
+    };
     window.addEventListener("qs:open-drill", onOpen);
-    if (typeof window !== "undefined" && window.location.hash === "#drill" && !blocked) {
-      setOpen(true);
-      history.replaceState(null, "", window.location.pathname);
+    // #drill (D from another screen) is used once: cleared whether or not it opens, so it can't pop open later
+    if (window.location.hash === "#drill") {
+      history.replaceState(null, "", window.location.pathname + window.location.search);
+      onOpen();
     }
     return () => window.removeEventListener("qs:open-drill", onOpen);
   }, [blocked]);
@@ -157,7 +164,7 @@ export function DrillProgress({ drill: d, nowT, onStop, readOnly }: { drill: Dri
   );
 }
 
-const FAULT_KIND = { scheduled: "normal", seen: "safe", failed: "fault", "not-seen": "normal" } as const;
+const FAULT_KIND = { scheduled: "normal", seen: "safe", inferred: "normal", failed: "fault", "not-seen": "normal" } as const;
 export function FaultList({ drill: d }: { drill: DrillView }) {
   const rows: FaultRow[] = faultRows(d);
   return (
@@ -165,7 +172,7 @@ export function FaultList({ drill: d }: { drill: DrillView }) {
       <p className="label-micro mb-1.5">{d.name === "all" ? "Faults · four in one replay" : "Fault"}</p>
       <ul data-testid="drill-faults" className="flex flex-col divide-y divide-divider border-y border-divider text-body">
         {rows.map((r) => (
-          <li key={r.fault} className="flex items-start gap-2 py-1.5">
+          <li key={r.fault} data-state={r.state} data-status={FAULT_KIND[r.state]} className="flex items-start gap-2 py-1.5">
             <StatusIcon kind={FAULT_KIND[r.state]} size={14} className="mt-0.5" />
             <span className="w-[112px] shrink-0 text-ink sm:w-[136px]">{DRILL_LABEL[r.fault]}</span>
             <span className={`min-w-0 ${r.state === "failed" ? "text-ink" : "text-ink-2"}`}>
@@ -178,20 +185,13 @@ export function FaultList({ drill: d }: { drill: DrillView }) {
   );
 }
 
-const RESULT: Record<DrillView["status"], { kind: "normal" | "safe" | "fault"; label: string }> = {
-  running: { kind: "normal", label: "Running" },
-  pass: { kind: "safe", label: "Pass" },
-  fail: { kind: "fault", label: "Fail" },
-  lost: { kind: "fault", label: "No result" },
-};
-
-export function DrillLog({ drills, selected, onSelect }: { drills: DrillView[]; selected?: string; onSelect: (id: string) => void }) {
+export function DrillLog({ drills, selected, onSelect, compare }: { drills: DrillView[]; selected?: string; onSelect: (id: string) => void; compare?: (d: DrillView) => Comparison | undefined }) {
   return (
     <ul className="-mx-4 flex flex-col">
       {drills.map((d) => {
-        const r = RESULT[d.status];
+        const r = logResult(d, compare?.(d));
         return (
-          <li key={d.id}>
+          <li key={d.id} data-status={r.kind}>
             <button
               type="button"
               onClick={() => onSelect(d.id)}

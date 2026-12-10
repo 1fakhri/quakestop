@@ -1,10 +1,11 @@
 // Task 12: Processes & drills.
-import { describe, it, expect, vi } from "vitest";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, describe, it, expect, vi } from "vitest";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { ConsoleProvider } from "../ConsoleProvider";
 import { ProcessesScreen } from "../screens/ProcessesScreen";
 import { SameDecisionCompare } from "../SameDecisionCompare";
 import { ProcessTable } from "../ProcessTable";
+import { LineScreen } from "../screens/LineScreen";
 import { ConsoleStore, initialState, type ConsoleState } from "@/lib/ws";
 import type { DrillView, Hello, ProcessLine, StoredEvent } from "@/lib/types";
 import type { ProcsInfo } from "@/lib/procs";
@@ -215,8 +216,77 @@ describe("Processes & drills screen", () => {
     expect(screen.queryByTestId("drills-empty")).not.toBeInTheDocument();
   });
 
+  it("shows no verdict while the two runs load (no 'not checked here' flash)", () => {
+    render(<SameDecisionCompare drill={drill()} loading />);
+    expect(screen.getByTestId("cmp-verdict")).toHaveTextContent(/checking the two runs/);
+    expect(screen.queryByText(/not checked here/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/supervisor.s numbers only/i)).not.toBeInTheDocument();
+  });
+
+  it("names the fake target's supervisor on a dev drill, the QNX one otherwise", () => {
+    render(<SameDecisionCompare drill={drill({ dev_fixture: true })} base={ev("ev-base", 0, 1873)} run={ev("ev-run", 100_000, 1873.4)} />);
+    expect(screen.getByTestId("cmp-verdict")).toHaveTextContent("The fake target’s supervisor passed");
+    expect(screen.getByTestId("cmp-verdict")).not.toHaveTextContent(/on the QNX/);
+  });
+
+  it("marks a pass the console disputes neutral in the drill log, and inferred faults apart from seen ones", () => {
+    const disputed = drill({ id: "dr-2", started_at: 1_765_400_200_000, link: { baseline_id: "ev-base", drilled_id: "ev-slow" } });
+    const ok = drill({ observed: [{ fault: "kill_forecaster", t: nsAt(1), what: "forecaster restarted (restarts 0 → 1)" }] });
+    withStore(live({ drills: [disputed, ok], events: [ev("ev-base", 0, 1873), ev("ev-slow", 100_000, 1908), ev("ev-run", 100_000, 1873.4)] }), <ProcessesScreen procs={procs} />);
+    const items = [...screen.getByRole("button", { name: /Pass · disputed/ }).closest("ul")!.children];
+    expect(items.map((li) => li.getAttribute("data-status"))).toEqual(["normal", "safe"]); // newest first: dr-2, then dr-1
+    fireEvent.click(within(items[1] as HTMLElement).getByRole("button"));
+    expect(within(screen.getByTestId("drill-faults")).getByRole("listitem")).toHaveAttribute("data-state", "seen");
+    fireEvent.click(screen.getByRole("button", { name: /Pass · disputed/ }));
+    expect(within(screen.getByTestId("drill-faults")).getByRole("listitem")).toHaveAttribute("data-state", "inferred");
+    expect(within(screen.getByTestId("drill-faults")).getByRole("listitem")).toHaveAttribute("data-status", "normal");
+  });
+
   it("loads the two linked events and compares them", async () => {
     withStore(live({ drills: [drill()] }), <ProcessesScreen procs={procs} />, undefined, { "ev-base": ev("ev-base", 0, 1873), "ev-run": ev("ev-run", 100_000, 1873.4) });
     expect(await screen.findByText("Same decision, same time")).toBeInTheDocument();
+  });
+});
+
+describe("drill picker at phone width", () => {
+  const media = (matches: boolean) =>
+    Object.defineProperty(window, "matchMedia", { configurable: true, writable: true, value: (q: string) => ({ matches, media: q, addEventListener() {}, removeEventListener() {} }) });
+  afterEach(() => {
+    delete (window as { matchMedia?: unknown }).matchMedia;
+    history.replaceState(null, "", "/");
+  });
+  const pickerOpen = () => screen.queryByText("Run a fault drill") !== null;
+
+  it("never opens from D or #drill below 768 px, and #drill is cleared either way", async () => {
+    media(false);
+    history.replaceState(null, "", "/processes#drill");
+    withStore(live(), <ProcessesScreen procs={procs} />);
+    expect(window.location.hash).toBe("");
+    act(() => void window.dispatchEvent(new Event("qs:open-drill")));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(pickerOpen()).toBe(false);
+  });
+
+  it("opens from #drill on a laptop; a blocked picker still clears it and stays shut", async () => {
+    media(true);
+    history.replaceState(null, "", "/processes#drill");
+    withStore(live({ replaying: true }), <ProcessesScreen procs={procs} />);
+    expect(window.location.hash).toBe("");
+    expect(pickerOpen()).toBe(false);
+    cleanup();
+    history.replaceState(null, "", "/processes#drill");
+    withStore(live(), <ProcessesScreen procs={procs} />);
+    expect(await screen.findByText("Run a fault drill")).toBeInTheDocument();
+    expect(window.location.hash).toBe("");
+  });
+});
+
+describe("Line screen after an aborted replay", () => {
+  it("says the replay was aborted on the target, with no result", () => {
+    if (!("matchMedia" in window)) Object.defineProperty(window, "matchMedia", { configurable: true, writable: true, value: (q: string) => ({ matches: false, media: q, addEventListener() {}, removeEventListener() {} }) });
+    withStore(live({ replayAborted: { corpus_id: "hero-ridgecrest-38457511", at: 1 } }), <LineScreen />);
+    const note = screen.getByTestId("replay-aborted");
+    expect(note).toHaveTextContent("Replay hero-ridgecrest-38457511 aborted on the target · no result");
+    delete (window as { matchMedia?: unknown }).matchMedia;
   });
 });
