@@ -10,6 +10,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Page } from "@playwright/test";
 import { launchBrowser } from "./session.ts";
+import { reviewShot } from "./review-hook.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const out = resolve(process.argv[2] ?? join(here, "..", "..", "..", "pitch", "screenshots", "security-1"));
@@ -31,6 +32,7 @@ function start(file: string, ready: string, env: Record<string, string | undefin
 }
 
 async function shot(p: Page, name: string, full = false) {
+  if (await reviewShot(p, name)) return; // scripts/stage-review.ts
   await p.screenshot({ path: join(out, `${name}.png`), fullPage: full });
   console.error(`  ${name}.png`);
 }

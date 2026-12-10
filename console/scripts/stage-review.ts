@@ -7,12 +7,16 @@
 //   e2e/t11.ts          Settings, Validation, Events, Event review
 //   e2e/t12.ts          Processes & drills
 //   e2e/review-extra.ts the states those don't reach
+//   e2e/security1.ts    security gate 1: the launch-link session states, confirm steps, target-local reset, new ranges
+//   e2e/wow.ts          the wow/polish pass: the decision timeline strip, place-name titles, the Cianjur story and
+//                       warning by distance (seeded from the host run, with a visible SEEDED chip), the deferred
+//                       settings state (dev knob). Needs QS_HOST_RESULTS for the seeded chart (skipped without it).
 // With QS_REVIEW_OUT set, each flow's shot() goes through e2e/review-hook.ts: viewport capture (plus `-full` when the
 // page scrolls) and the a11y pass (e2e/a11y.ts) in that state. This script then names the captures
 // `<nn>-<screen>-<state>-<1440|390>.png` in rail order and writes MANIFEST.md and A11Y.md next to them.
 // Filenames contain `mock` for every state reached by intercepting the page's bridge traffic or by a fake-target knob.
 // Every server it starts (console, bridge, fake target) is stopped before it exits.
-// Usage: tsx scripts/stage-review.ts [--skip-build] [--only base,states,t11,t12,extra] [--keep-raw] [--out review-1-fixed]
+// Usage: tsx scripts/stage-review.ts [--skip-build] [--only base,states,t11,t12,extra,security1,wow] [--keep-raw] [--out review-2]
 // --out: a folder name under pitch/screenshots/ (default review-1)
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -46,7 +50,11 @@ const FLOWS: { id: string; file: string; env?: Record<string, string> }[] = [
   { id: "t11", file: "e2e/t11.ts" },
   { id: "t12", file: "e2e/t12.ts" },
   { id: "extra", file: "e2e/review-extra.ts" },
+  { id: "security1", file: "e2e/security1.ts" },
+  { id: "wow", file: "e2e/wow.ts" },
 ];
+/** "review-2" -> "2": the UI gate these captures are for (titles of MANIFEST.md and A11Y.md). */
+const GATE = /^review-(\d+)/.exec(outName)?.[1] ?? "1";
 
 // ---------------------------------------------------------------- what each capture is (rail order)
 type How = string;
@@ -57,8 +65,10 @@ const E500 = "intercepted: the bridge's history request answered HTTP 500";
 const RECOVER = "intercepted (HTTP 500), then released: Try again reaches the real bridge";
 const CRAFTED = "intercepted: a crafted event record (copied from the real one, fields changed) served for this id";
 const BUSY = "intercepted: the command reply answered E_BUSY";
+const LINK = "real: the bridge started with a one-time launch secret and no dev session (security gate 1, M1)";
+const SEEDED = "seeded: records written into the bridge store from the host detector run (make HOST=1 / the Cianjur host replay), labelled on the page with a SEEDED chip";
 interface Entry {
-  screen: "line" | "timing" | "events" | "event-review" | "validation" | "settings" | "drills";
+  screen: "session" | "line" | "timing" | "events" | "event-review" | "validation" | "settings" | "drills";
   state: string;
   /** "flow:name" (the width is appended) or one source per width */
   src: string | Partial<Record<W, string>>;
@@ -67,6 +77,11 @@ interface Entry {
   single?: string;
 }
 const ENTRIES: Entry[] = [
+  // Session (security gate 1, M1): before any screen
+  { screen: "session", state: "needs-link", src: "security1:01-session-needs-link", how: LINK },
+  { screen: "session", state: "link-opened", src: { "1440": "security1:02-session-link-opened-1440" }, how: LINK, single: "390: the same exchange; captured at 1440" },
+  { screen: "session", state: "after-reload", src: { "1440": "security1:03-session-after-reload-1440" }, how: LINK, single: "390: the same cookie path; captured at 1440" },
+  { screen: "session", state: "link-already-used", src: "security1:04-session-link-used", how: LINK },
   // Line
   { screen: "line", state: "first-run", src: "base:line-empty", how: NO_TARGET },
   { screen: "line", state: "loading-mock", src: "states:state-loading-line", how: HELD },
@@ -75,6 +90,14 @@ const ENTRIES: Entry[] = [
   { screen: "line", state: "decision", src: "base:line-decision", how: REAL },
   { screen: "line", state: "braking", src: "extra:line-braking", how: REAL },
   { screen: "line", state: "all-safe", src: "base:line-safe", how: REAL },
+  { screen: "line", state: "timeline-decision", src: "wow:line-decision", how: REAL },
+  { screen: "line", state: "timeline-all-safe", src: "wow:line-all-safe", how: REAL },
+  { screen: "line", state: "timeline-last-event", src: { "1440": "wow:line-last-event-1440" }, how: `${REAL} (reload after the replay: the strip shows the last event as history)`, single: "390: same strip; captured at 1440" },
+  { screen: "line", state: "picker-place-titles", src: { "1440": "wow:replay-picker-places-1440" }, how: REAL, single: "390: the picker is the same list" },
+  { screen: "line", state: "picker-from-hash", src: { "1440": "security1:05-replay-picker-from-hash-1440" }, how: `${REAL} (#replay only opens the picker, M3)`, single: "390: captured at 1440" },
+  { screen: "line", state: "replay-confirm", src: { "1440": "security1:06-replay-confirm-1440" }, how: REAL, single: "390: captured at 1440" },
+  { screen: "line", state: "stop-replay-confirm", src: { "1440": "security1:07-stop-replay-confirm-1440" }, how: REAL, single: "390: captured at 1440" },
+  { screen: "line", state: "reset-target-local", src: { "1440": "security1:08-reset-is-target-local-1440" }, how: `${REAL} (line holding a safe state after a replay, H2a)`, single: "390: captured at 1440" },
   { screen: "line", state: "replay-aborted", src: "extra:line-aborted", how: `${REAL} (Stop replay mid-run; the fake reports the replay aborted)` },
   { screen: "line", state: "picker-error-mock", src: "states:state-error-picker", how: E500 },
   { screen: "line", state: "picker-recovered-mock", src: "states:state-error-picker-recovered", how: RECOVER },
@@ -94,6 +117,7 @@ const ENTRIES: Entry[] = [
   { screen: "events", state: "loading-mock", src: "extra:mock-loading-events", how: HELD },
   { screen: "events", state: "empty", src: { "1440": "t11:events-empty-1440", "390": "extra:events-empty-390" }, how: `${REAL} (fresh store)` },
   { screen: "events", state: "list", src: "t11:events", how: REAL },
+  { screen: "events", state: "place-titles", src: "wow:events-places", how: REAL },
   { screen: "events", state: "disconnected", src: "extra:disconnected-events", how: `${REAL} (fake target stopped)` },
   // Event review
   { screen: "event-review", state: "loading-mock", src: "t11:state-loading-event", how: HELD },
@@ -102,6 +126,9 @@ const ENTRIES: Entry[] = [
   { screen: "event-review", state: "whole-recording", src: { "1440": "t11:event-review-whole-1440", "390": "extra:event-review-whole-390" }, how: REAL },
   { screen: "event-review", state: "escalated-mock", src: "t11:mock-event-escalated", how: CRAFTED },
   { screen: "event-review", state: "no-decision-mock", src: "t11:mock-event-nodecision", how: CRAFTED },
+  { screen: "event-review", state: "place-title", src: { "1440": "wow:event-review-ridgecrest-1440" }, how: REAL, single: "390: same header; the decided shot covers 390" },
+  { screen: "event-review", state: "replay-confirm", src: { "1440": "security1:09-event-replay-confirm-1440" }, how: REAL, single: "390: captured at 1440" },
+  { screen: "event-review", state: "cianjur-sparse-seeded", src: "wow:seeded-event-review-cianjur", how: SEEDED },
   { screen: "event-review", state: "not-found", src: "t11:event-notfound", how: `${REAL} (an id the bridge doesn't have)` },
   { screen: "event-review", state: "disconnected", src: "extra:disconnected-event-review", how: `${REAL} (fake target stopped)` },
   // Validation
@@ -111,6 +138,10 @@ const ENTRIES: Entry[] = [
   { screen: "validation", state: "class-filter", src: { "1440": "t11:validation-run-picker-1440", "390": "extra:validation-run-picker-390" }, how: REAL },
   { screen: "validation", state: "in-progress", src: "t11:validation-running", how: REAL },
   { screen: "validation", state: "complete", src: "t11:validation-done", how: `${REAL} (the fixture replays one recording; the others are refused by the fake, recorded as errors)` },
+  { screen: "validation", state: "warning-empty-dev-run", src: { "1440": "wow:validation-chart-empty-dev-run-1440" }, how: `${REAL} (a dev run of Local stop: one replay, no warning time)`, single: "390: same empty state" },
+  { screen: "validation", state: "warning-chart-seeded", src: "wow:seeded-validation-warning-chart", how: SEEDED },
+  { screen: "validation", state: "warning-tooltip-seeded", src: { "1440": "wow:seeded-validation-warning-tooltip-1440" }, how: SEEDED, single: "390: no hover on touch (focus shows the same tooltip)" },
+  { screen: "validation", state: "warning-table-seeded", src: { "1440": "wow:seeded-validation-warning-table-1440" }, how: SEEDED, single: "390: captured at 1440" },
   { screen: "validation", state: "disconnected", src: "extra:disconnected-validation", how: `${REAL} (fake target stopped)` },
   // Settings
   { screen: "settings", state: "first-run", src: "extra:firstrun-settings", how: NO_TARGET },
@@ -120,6 +151,9 @@ const ENTRIES: Entry[] = [
   { screen: "settings", state: "pending-mock", src: "extra:mock-settings-pending", how: "dev knob QS_FAKE_SETTINGS_SILENT=1 (statusd accepts, the detector never confirms)" },
   { screen: "settings", state: "pending-slow-mock", src: "extra:mock-settings-pending-slow", how: "dev knob QS_FAKE_SETTINGS_SILENT=1, after the console's 10 s confirmation wait" },
   { screen: "settings", state: "applied", src: "t11:settings-applied", how: REAL },
+  { screen: "settings", state: "apply-confirm", src: { "1440": "security1:11-settings-confirm-1440" }, how: REAL, single: "390: captured at 1440" },
+  { screen: "settings", state: "new-ranges", src: { "1440": "security1:12-settings-new-ranges-1440" }, how: `${REAL} (H2b ranges shown inline)`, single: "390: captured at 1440" },
+  { screen: "settings", state: "deferred-mock", src: "wow:mock-settings-deferred", how: "dev knob QS_FAKE_SETTINGS_DEFER=1 (the detector holds the revision as if an event were open, applies it 8 s later)" },
   { screen: "settings", state: "rejected-mock", src: "t11:settings-rejected", how: "dev knob QS_FAKE_REJECT_SETTINGS=1 (the detector rejects every revision)" },
   { screen: "settings", state: "disconnected", src: "extra:disconnected-settings", how: `${REAL} (fake target stopped)` },
   // Processes & drills
@@ -136,7 +170,9 @@ const ENTRIES: Entry[] = [
   { screen: "drills", state: "fail-mock", src: "t12:mock-drill-fail", how: "dev knob QS_FAKE_DRILL_SHIFT_MS=35 (the faulted run's decision shifted 35 ms)" },
   { screen: "drills", state: "disagree-mock", src: "t12:mock-drill-disagree", how: "dev knobs QS_FAKE_DRILL_SHIFT_MS=35 + QS_FAKE_DRILL_LIE=1 (the fake supervisor reports pass regardless)" },
   { screen: "drills", state: "lost", src: "extra:drill-lost", how: `${REAL} (fake target stopped mid-drill; the bridge marks it lost on the connection gap)` },
-  { screen: "drills", state: "process-states-mock", src: "t12:mock-process-states", how: "dev knob QS_FAKE_PROC_DEMO=1 (storm, backoff, restarting, dead, not installed)" },
+  { screen: "drills", state: "process-states-mock", src: "t12:mock-process-states", how: "dev knob QS_FAKE_PROC_DEMO=1 (storm, backoff, restarting, dead, stalled, not installed)" },
+  { screen: "drills", state: "drill-confirm", src: { "1440": "security1:10-drill-confirm-1440" }, how: REAL, single: "390: drills are read-only at phone width" },
+  { screen: "drills", state: "running-dot-note", src: { "1440": "wow:processes-dot-note-1440" }, how: REAL, single: "390: same note under the card list" },
   { screen: "drills", state: "busy-mock", src: { "1440": "t12:mock-drill-busy-1440" }, how: BUSY, single: "390: drills are read-only at phone width" },
   { screen: "drills", state: "disconnected", src: "t12:processes-disconnected", how: `${REAL} (fake target stopped)` },
 ];
@@ -261,6 +297,7 @@ for (const e of ENTRIES) {
 }
 
 const SCREEN_NAME: Record<Entry["screen"], string> = {
+  session: "Session (launch link)",
   line: "Line",
   timing: "Timing",
   events: "Events",
@@ -269,19 +306,19 @@ const SCREEN_NAME: Record<Entry["screen"], string> = {
   settings: "Settings",
   drills: "Processes & drills",
 };
-const reach = (how: string) => (how.startsWith("intercepted") ? "intercepted" : how.startsWith("dev knob") ? "dev knob" : "real fake-target flow");
+const reach = (how: string) => (how.startsWith("intercepted") ? "intercepted" : how.startsWith("dev knob") ? "dev knob" : how.startsWith("seeded") ? "seeded" : "real fake-target flow");
 const md: string[] = [
-  "# UI gate 1: review captures",
+  `# UI gate ${GATE}: review captures`,
   "",
   `Staged by \`console/scripts/stage-review.ts\` on ${new Date().toISOString().slice(0, 16).replace("T", " ")} UTC. The flows ran against the **dev fake target**, not QNX, because the QNX target can't be reached yet. Every shot taken after the target's hello shows the "Dev fixture · not from QNX" chip. First-run and loading shots come before any hello, so the console doesn't yet know the source and shows no chip.`,
   "",
   "- Each file is a **viewport** capture: 1440×900 at 1x, or 390×844 at 2x (phone, touch). Where the page scrolls, there is one extra full-page capture with the same name plus `-full`. In 390 full-page shots the fixed tab bar is painted mid-page; that comes from full-page capture, not from the layout.",
-  "- A filename containing `mock` was reached by **intercepting** the page's bridge traffic or by a **dev knob** on the fake target. All other files come from the real path: fake target → bridge → console.",
-  "- Numbers follow the order Line, Timing, Events, Event review, Validation, Settings, Processes & drills. The 1440 and 390 shots of one state share a number.",
+  "- A filename containing `mock` was reached by **intercepting** the page's bridge traffic or by a **dev knob** on the fake target. A filename containing `seeded` shows records written into the bridge store from the host detector run; the page carries a visible SEEDED chip. All other files come from the real path: fake target → bridge → console.",
+  "- Numbers follow the order Session, Line, Timing, Events, Event review, Validation, Settings, Processes & drills. The 1440 and 390 shots of one state share a number.",
   "",
   "| File | Screen | State | Width | How it was reached |",
   "|---|---|---|---|---|",
-  ...captured.map((c) => `| \`${c.file}\`${c.full ? ` (+ \`-full\`)` : ""} | ${SCREEN_NAME[c.entry.screen]} | ${c.entry.state} | ${c.w} | ${reach(c.entry.how)}: ${c.entry.how.replace(/^(intercepted|dev knob)[: ]*/, "")} |`),
+  ...captured.map((c) => `| \`${c.file}\`${c.full ? ` (+ \`-full\`)` : ""} | ${SCREEN_NAME[c.entry.screen]} | ${c.entry.state} | ${c.w} | ${reach(c.entry.how)}: ${c.entry.how.replace(/^(intercepted|dev knob|seeded)[: ]*/, "")} |`),
   "",
   "## Not staged",
   "",
@@ -330,9 +367,9 @@ function a11yReport(cs: Captured[]): string {
   }
   const noAudit = cs.filter((c) => c.meta?.noAudit);
   const L: string[] = [
-    "# UI gate 1: accessibility pass",
+    `# UI gate ${GATE}: accessibility pass`,
     "",
-    `Run in every captured state by \`console/e2e/a11y.ts\`. ${outName === "review-1" ? "Nothing has been fixed; the gate decides what to fix." : "Re-captured after the UI gate 1 fix pass."}`,
+    `Run in every captured state by \`console/e2e/a11y.ts\`. ${/^review-\d+$/.test(outName) ? "Nothing has been fixed; the gate decides what to fix." : `Re-captured after the UI gate ${GATE} fix pass.`}`,
     "",
     "- **axe-core** runs with all rules. A violation counts as WCAG when its rule carries a `wcagNa`/`wcagNaa` tag; the rest are axe best-practice rules.",
     "- **Contrast sweep:** every visible element with its own text, every empty field's placeholder, every control drawn as a shape (its fill or border against what lies around it), and every focus indicator. Focus indicators are measured with `:focus-visible` forced through the DevTools protocol, so no element is actually focused.",

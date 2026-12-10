@@ -21,6 +21,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { BrowserContext, Page } from "@playwright/test";
 import { launchBrowser } from "./session.ts";
+import { reviewShot } from "./review-hook.ts";
 import { Store } from "../bridge/db.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -106,6 +107,7 @@ async function stopAll() {
 }
 
 async function shot(p: Page, name: string, full = false) {
+  if (await reviewShot(p, name)) return; // scripts/stage-review.ts
   await p.screenshot({ path: join(out, `${name}.png`), fullPage: full });
   console.error(`  ${name}.png`);
 }
@@ -120,8 +122,10 @@ const ctx = (w: "1440" | "390"): Promise<BrowserContext> =>
 const W = ["1440", "390"] as const;
 
 try {
-  if (!existsSync(join(consoleDir, ".next", "BUILD_ID"))) throw new Error("run `pnpm build` first");
-  await start("next", [join(consoleDir, "node_modules", "next", "dist", "bin", "next"), "start", "-H", "127.0.0.1", "-p", "4310"], "Ready");
+  // under scripts/stage-review.ts the console is already served on 4310 (its own build); otherwise start `next start`
+  const review = !!process.env.QS_REVIEW_OUT;
+  if (!review && !existsSync(join(consoleDir, ".next", "BUILD_ID"))) throw new Error("run `pnpm build` first");
+  if (!review) await start("next", [join(consoleDir, "node_modules", "next", "dist", "bin", "next"), "start", "-H", "127.0.0.1", "-p", "4310"], "Ready");
   await start("bridge", ["--import", "tsx", "bridge/main.ts"], "listening");
   await start("fake", ["--import", "tsx", "dev/fake-target.ts"], "DEV FIXTURE");
   await sleep(1500);
@@ -236,6 +240,30 @@ try {
   await desk.getByTestId("proc-dot-note").waitFor({ timeout: 20000 });
   await sleep(500);
   await shot(desk, "processes-dot-note-1440");
+
+  // ---- Settings: a revision held until the open event closes (dev knob QS_FAKE_SETTINGS_DEFER=1; "mock" in the name)
+  const fake = procs.get("fake")!;
+  procs.delete("fake");
+  fake.removeAllListeners("exit");
+  if (process.platform === "win32") spawnSync("taskkill", ["/pid", String(fake.pid), "/T", "/F"], { stdio: "ignore" });
+  else fake.kill();
+  await sleep(1500);
+  await start("fake", ["--import", "tsx", "dev/fake-target.ts"], "DEV FIXTURE", { QS_FAKE_SETTINGS_DEFER: "1" });
+  for (const w of W) {
+    const p = pages[w];
+    await p.goto(`${BASE}/settings`);
+    await connected(p);
+    await p.getByLabel(/^Trigger ratio/).waitFor();
+    await sleep(800);
+    await p.getByLabel(/^Trigger ratio/).fill(w === "1440" ? "5.5" : "6");
+    await p.getByRole("button", { name: /Save and apply/ }).click();
+    await p.getByTestId("settings-confirm").getByRole("button", { name: "Apply" }).click();
+    await p.getByTestId("settings-deferred").waitFor({ timeout: 10000 });
+    await p.getByTestId("settings-deferred").scrollIntoViewIfNeeded();
+    await sleep(300);
+    await shot(p, `mock-settings-deferred-${w}`);
+    await sleep(9000); // let the held revision apply before the next width saves
+  }
 } catch (e) {
   if (!(e instanceof Error && e.message === "SKIP_REST")) throw e;
   console.error("  (validation and processes skipped: QS_WOW_ONLY_LINE_EVENTS=1)");

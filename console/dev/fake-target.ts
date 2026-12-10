@@ -68,6 +68,9 @@ let settings: Record<string, unknown> = { ...DETECTOR_DEFAULTS, ...H.settings };
 let settingsRev = 0;
 /** QS_FAKE_REJECT_SETTINGS=1: the "detector" refuses every revision (to see the rejected state). */
 const REJECT_SETTINGS = process.env.QS_FAKE_REJECT_SETTINGS === "1";
+/** QS_FAKE_SETTINGS_DEFER=1: the "detector" holds every valid revision as if an event were open (H2b: `deferred_rev`),
+ *  then applies it 8 s later (the plain `settings` line with that revision). Dev knob for the deferred state only. */
+const SETTINGS_DEFER = process.env.QS_FAKE_SETTINGS_DEFER === "1";
 /** QS_FAKE_SETTINGS_SILENT=1: statusd accepts a revision but the "detector" never confirms it (the pending state). */
 const SETTINGS_SILENT = process.env.QS_FAKE_SETTINGS_SILENT === "1";
 function crossKeyOk(s: Record<string, any>): boolean {
@@ -245,12 +248,14 @@ const PROCESSES: Proc[] = [
 ].map((p, i) => ({ ...p, policy: "FIFO" as const, pid: 4100 + i * 7, state: "running", restarts: 0 }));
 const RUN_ONCE: Record<string, number> = { replayer: 50, qs_hog: 15 };
 // QS_FAKE_PROC_DEMO=1: seeded process states for layout review only (a restart storm in backoff, a restart pending,
-// a dead process, an optional binary that is not installed). Never what QNX reported.
+// a dead process, an asset controller stalled (alive but silent over 1 s), an optional binary that is not installed).
+// Never what QNX reported.
 if (process.env.QS_FAKE_PROC_DEMO === "1") {
   const at = (n: string) => PROCESSES.find((p) => p.name === n)!;
   Object.assign(at("forecaster"), { state: "backoff", restarts: 6, backoff_ms: 1600, storm: true, last_restart: (nowNs() - 2_000_000_000n).toString() });
   Object.assign(at("asset-E-CEN"), { state: "restarting", restarts: 1, backoff_ms: 100, last_restart: nowNs().toString() });
   Object.assign(at("asset-X-CEN"), { state: "dead", pid: 0 });
+  Object.assign(at("asset-D-CEN"), { state: "stalled" });
   PROCESSES.push({ name: "fc_shadow", prio: 20, policy: "FIFO", pid: 0, state: "dead", restarts: 0, optional: true, missing: true });
 }
 let pidN = 4200;
@@ -478,6 +483,16 @@ const server = net.createServer((sock) => {
           if (SETTINGS_SILENT) continue;
           if (REJECT_SETTINGS) {
             broadcast("settings", { settings, settings_rev: settingsRev, rejected_rev: settingsRev + 1, detail: "dev fixture: rejected on request (QS_FAKE_REJECT_SETTINGS)" });
+            continue;
+          }
+          if (SETTINGS_DEFER) {
+            const rev = settingsRev + 1;
+            broadcast("settings", { settings, settings_rev: settingsRev, deferred_rev: rev, detail: "dev fixture: held until the open event closes (QS_FAKE_SETTINGS_DEFER)" });
+            setTimeout(() => {
+              settings = merged;
+              settingsRev = rev;
+              broadcast("settings", { settings, settings_rev: settingsRev });
+            }, 8000);
             continue;
           }
           settings = merged;
