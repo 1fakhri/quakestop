@@ -1,0 +1,378 @@
+# target_smoke.sh, all sections (1-6, 5 = the supervisor drills); started 2026-12-10T20:23:56Z
+$ ssh qnx sh /data/quakestop/tests/target_smoke.sh
+== section 1: station_rm + replayer (event hero-cianjur-20221121, writer uid 1001) ==
+  stations: GE.BBJI GE.SMRI GE.UGM
+  ok   station_rm serves /dev/qs/station/GE.BBJI
+  ok   station_rm dropped root after setup (uid/gid 1004; setuid(0) checked to fail)
+  ok   write open refused for a non-writer uid (EACCES)
+  ok   parked read() + SIGALRM returns EINTR (unblock path)
+       read returned EINTR after 500.3 ms
+  ok   close() releases a parked read() with EBADF
+       parked read released with EBADF 0.0 ms after close
+  ok   close() of a dup()ed fd releases its parked read() (close_dup)
+       parked read released with EBADF 0.0 ms after close (dup)
+  ok   replayer completed (30 s, uid 1001)
+  ok   GE.BBJI: sent=300, count=300 seq_gaps=0 gap_flags=0 lat_p50_ms=40.941 lat_p99_ms=41.208 lat_max_ms=41.522 err_p99_ms=1.208 dlv_p99_ms=0.261 mode=select intr=0
+  ok   GE.SMRI: sent=300, count=300 seq_gaps=0 gap_flags=0 lat_p50_ms=40.976 lat_p99_ms=41.313 lat_max_ms=41.545 err_p99_ms=1.313 dlv_p99_ms=0.148 mode=select intr=0
+  ok   GE.UGM: sent=300, count=300 seq_gaps=0 gap_flags=0 lat_p50_ms=40.983 lat_p99_ms=41.330 lat_max_ms=41.549 err_p99_ms=1.330 dlv_p99_ms=0.218 mode=select intr=0
+  ok   second (blocking, parked-read) reader on GE.BBJI also got all 300 packets (166 EINTR wake-ups)
+  ok   QS_PC_TICK reached root qs/detector from uid 1001: 300 ticks
+  ok   replay START and END reached qs/statusd
+  ok   station_rm health changes reached qs/statusd (3)
+  ok   out-of-order packet sets QS_H_GAP
+  ok   duplicate packet sets QS_H_GAP
+  ok   back in sequence clears QS_H_GAP
+  ok   late packet (1.5 s) sets QS_H_STALE
+  ok   station clock 500 ms ahead sets QS_H_SKEW
+  ok   station_rm still alive after malformed traffic
+  ok   with a hung statusd: DCMD_QS_INJECT flatline sets QS_H_FLAT within 1.1 s
+       FLAT set after 946.7 ms
+  ok   with a hung statusd: replay completed (3 stations)
+  ok   with a hung statusd: DCMD_QS_HEALTH still answers
+       flags=0x02 STALE inject=0 last_seq=79 pkts_in=386 pkts_gap=4 dropped=0 rejected=0 readers=1 reader_lost=0
+== section 2: detector (stop hero-ridgecrest-38457511, no-stop hero-napa-72282711, teleseism tele-usc000nzvd) ==
+  -- A: hero-ridgecrest-38457511 (dense, defaults)
+       detector: start hb_ms=50 prio=70 settings=ok uid=1003 gid=1002 svc_uid=1002 writer_uid=1001 fc_uid=1007 mode=dense k=2 window_s=3.0 sta_s=0.20 lta_s=10.0 trig=5.0 detrig=2.0 mmi_slow=3.0 mmi_stop=4.0 spike_veto=0 glitch_veto=1 stations=CI.LRL,CI.SRT,CI.WBM assets=probe
+       detector: note kind=station ev=0 reason=0 a=1 b=0 text="station CI.LRL opened"
+       detector: note kind=station ev=0 reason=0 a=1 b=0 text="station CI.SRT opened"
+       detector: note kind=station ev=0 reason=0 a=1 b=0 text="station CI.WBM opened"
+       detector: note kind=esc_rejected ev=0 reason=1 a=2 b=0 text="escalate to 2 (event 0) ignored: no event open"
+       detector: note kind=pulse_dropped ev=0 reason=0 a=5 b=1001 text="pulse 5 value 2 from euid 1001 dropped (root or uid 1007 only)"
+       detector: note kind=pulse_dropped ev=0 reason=0 a=7 b=1001 text="pulse 7 value 99 from euid 1001 dropped (root or uid 1002 only)"
+       detector: note kind=fallback ev=0 reason=0 a=0 b=3 text="dense mode restored: 3 healthy >= k=2"
+       detector: note kind=event_end ev=1 reason=0 a=0 b=0 text="event 1 closed at level 0: no consensus"
+       detector: decision ev=2 level=2 prev=0 mode=vote fallback=0 ai=0 est_mmi=6.26 station=CI.SRT pd_cm=0.3751 tau_c_s=1.84 picks=0x7 healthy=0x7 k=2 n=3 onset_to_decision_ms=2961 decision_to_cmd_us=7 assets=1 rev=0
+       detector: note kind=esc_rejected ev=2 reason=3 a=1 b=2 text="escalate to 1 (event 0) ignored: not higher than the current level "
+       detector: note kind=fallback ev=2 reason=0 a=1 b=0 text="dense -> on-site fallback: 0 healthy < k=2"
+       detector: note kind=event_end ev=2 reason=0 a=2 b=0 text="event 2 closed at level 2: quiet"
+       detector: exit events=2 decisions=1 esc_accepted=0 esc_rejected=2 spike_vetoes=0 glitch_vetoes=0 hb_sent=1612 hb_late=0 hb_withheld=0 pulse_fail=101 pulse_dropped=2 tick_gone=0 statusd_dropped=0 outq_dropped=0 log_dropped=0
+       statusd: ticks=0 replay_start=1 replay_end=1 replay_abort=0 health=3 other=0 held=0 hb=0 hb_max_gap_ms=0.0 dec_pulses=0 dec_max=-1 dec_last=-1 trig_pulses=0 st_dec=1 st_max_level=2 st_lat_ms=2961 st_mode=0 st_fallback=0 st_ai=0 st_trig=4 esc_acc=0 esc_rej_r1=1 esc_rej_r2=0 esc_rej_r3=1 esc_rej_r4=0 esc_rej_r5=0 fb_on=1 settings_ok=0 settings_rej=0 pulse_dropped=2 drop_euid=1001 drop_err=0 spike_veto=0 glitch_veto=0 st_lost=0 st_opened=3 fc=0 fc_seq=-1 fc_src=-1 fc_kind=-1 fc_reason=-1 fc_level=-1 fc_esc=-1 fc_ver=-1 fc_est=-1.00 fc_lat_ms=-1 fc_win_ms=-1
+  ok   A: level 2, t_decision - first trigger = 2961 ms (<= 4500)
+  ok   A: mode vote, no fallback
+  ok   A: escalate before any event ignored and logged (reason no event)
+  ok   A: lower-level escalate after the stop ignored and logged (reason not higher)
+  ok   A: no escalation accepted
+  ok   A: detector dropped root after setup (uid 1003, gid 1002) and still reads settings + stations
+  ok   A: ESCALATE + SETTINGS from uid 1001 dropped by the sender check (recorded euid 1001) and logged
+  ok   A: asset got QS_PC_DECISION 2 (after its restart)
+  ok   A: heartbeats: 240 then 1271 after the asset restart (50 ms period)
+  ok   A: max heartbeat gap 50.5 / 50.6 ms (< 200 ms watchdog)
+  ok   A: forecaster got QS_PC_TRIGGER (2) and QS_PC_DECISION (1)
+  -- B: hero-napa-72282711 (label no_stop)
+       detector: start hb_ms=50 prio=70 settings=ok uid=1003 gid=1002 svc_uid=1002 writer_uid=1001 fc_uid=1007 mode=dense k=2 window_s=3.0 sta_s=0.20 lta_s=10.0 trig=5.0 detrig=2.0 mmi_slow=3.0 mmi_stop=4.0 spike_veto=0 glitch_veto=1 stations=BK.BRK,NC.CMC,NC.CYB assets=probe
+       detector: note kind=station ev=0 reason=0 a=1 b=0 text="station BK.BRK opened"
+       detector: note kind=station ev=0 reason=0 a=1 b=0 text="station NC.CMC opened"
+       detector: note kind=station ev=0 reason=0 a=1 b=0 text="station NC.CYB opened"
+       detector: note kind=fallback ev=0 reason=0 a=0 b=3 text="dense mode restored: 3 healthy >= k=2"
+       detector: decision ev=1 level=1 prev=0 mode=vote fallback=0 ai=0 est_mmi=3.88 station=BK.BRK pd_cm=0.0310 tau_c_s=1.28 picks=0x7 healthy=0x7 k=2 n=3 onset_to_decision_ms=2931 decision_to_cmd_us=19 assets=1 rev=0
+       detector: note kind=event_end ev=1 reason=0 a=1 b=0 text="event 1 closed at level 1: quiet"
+       detector: note kind=fallback ev=0 reason=0 a=1 b=0 text="dense -> on-site fallback: 0 healthy < k=2"
+       detector: exit events=1 decisions=1 esc_accepted=0 esc_rejected=0 spike_vetoes=0 glitch_vetoes=0 hb_sent=1800 hb_late=0 hb_withheld=0 pulse_fail=101 pulse_dropped=0 tick_gone=0 statusd_dropped=0 outq_dropped=0 log_dropped=0
+       statusd: ticks=0 replay_start=1 replay_end=1 replay_abort=0 health=3 other=0 held=0 hb=0 hb_max_gap_ms=0.0 dec_pulses=0 dec_max=-1 dec_last=-1 trig_pulses=0 st_dec=1 st_max_level=1 st_lat_ms=-1 st_mode=-1 st_fallback=0 st_ai=-1 st_trig=3 esc_acc=0 esc_rej_r1=0 esc_rej_r2=0 esc_rej_r3=0 esc_rej_r4=0 esc_rej_r5=0 fb_on=1 settings_ok=0 settings_rej=0 pulse_dropped=0 drop_euid=-1 drop_err=-1 spike_veto=0 glitch_veto=0 st_lost=0 st_opened=3 fc=0 fc_seq=-1 fc_src=-1 fc_kind=-1 fc_reason=-1 fc_level=-1 fc_esc=-1 fc_ver=-1 fc_est=-1.00 fc_lat_ms=-1 fc_win_ms=-1
+  ok   B: no stop (max level 1)
+  -- C: tele-usc000nzvd (teleseism)
+       detector: start hb_ms=50 prio=70 settings=ok uid=1003 gid=1002 svc_uid=1002 writer_uid=1001 fc_uid=1007 mode=dense k=2 window_s=3.0 sta_s=0.20 lta_s=10.0 trig=5.0 detrig=2.0 mmi_slow=3.0 mmi_stop=4.0 spike_veto=0 glitch_veto=1 stations=BK.BL67,BK.BL88,BK.BRK assets=probe
+       detector: note kind=station ev=0 reason=0 a=1 b=0 text="station BK.BL67 opened"
+       detector: note kind=station ev=0 reason=0 a=1 b=0 text="station BK.BL88 opened"
+       detector: note kind=station ev=0 reason=0 a=1 b=0 text="station BK.BRK opened"
+       detector: note kind=fallback ev=0 reason=0 a=0 b=3 text="dense mode restored: 3 healthy >= k=2"
+       detector: note kind=fallback ev=0 reason=0 a=1 b=0 text="dense -> on-site fallback: 0 healthy < k=2"
+       detector: exit events=0 decisions=0 esc_accepted=0 esc_rejected=0 spike_vetoes=0 glitch_vetoes=0 hb_sent=2800 hb_late=0 hb_withheld=0 pulse_fail=101 pulse_dropped=0 tick_gone=0 statusd_dropped=0 outq_dropped=0 log_dropped=0
+       statusd: ticks=0 replay_start=1 replay_end=1 replay_abort=0 health=3 other=0 held=0 hb=0 hb_max_gap_ms=0.0 dec_pulses=0 dec_max=-1 dec_last=-1 trig_pulses=0 st_dec=0 st_max_level=-1 st_lat_ms=-1 st_mode=-1 st_fallback=-1 st_ai=-1 st_trig=0 esc_acc=0 esc_rej_r1=0 esc_rej_r2=0 esc_rej_r3=0 esc_rej_r4=0 esc_rej_r5=0 fb_on=1 settings_ok=0 settings_rej=0 pulse_dropped=0 drop_euid=-1 drop_err=-1 spike_veto=0 glitch_veto=0 st_lost=0 st_opened=3 fc=0 fc_seq=-1 fc_src=-1 fc_kind=-1 fc_reason=-1 fc_level=-1 fc_esc=-1 fc_ver=-1 fc_est=-1.00 fc_lat_ms=-1 fc_win_ms=-1
+  ok   C: teleseism: no decision, no asset command
+  -- D: hero-ridgecrest-38457511, one station flat-lined + one stale
+       detector: start hb_ms=50 prio=70 settings=ok uid=1003 gid=1002 svc_uid=1002 writer_uid=1001 fc_uid=1007 mode=dense k=2 window_s=3.0 sta_s=0.20 lta_s=10.0 trig=5.0 detrig=2.0 mmi_slow=3.0 mmi_stop=4.0 spike_veto=0 glitch_veto=1 stations=CI.LRL,CI.SRT,CI.WBM assets=probe
+       detector: note kind=station ev=0 reason=0 a=1 b=0 text="station CI.LRL opened"
+       detector: note kind=station ev=0 reason=0 a=1 b=0 text="station CI.SRT opened"
+       detector: note kind=station ev=0 reason=0 a=1 b=0 text="station CI.WBM opened"
+       detector: note kind=fallback ev=0 reason=0 a=0 b=2 text="dense mode restored: 2 healthy >= k=2"
+       detector: note kind=fallback ev=0 reason=0 a=1 b=1 text="dense -> on-site fallback: 1 healthy < k=2"
+       detector: decision ev=1 level=1 prev=0 mode=onsite fallback=1 ai=0 est_mmi=3.06 station=CI.LRL pd_cm=0.0076 tau_c_s=5.38 picks=0x1 healthy=0x1 k=2 n=3 onset_to_decision_ms=3001 decision_to_cmd_us=12 assets=1 rev=0
+       detector: decision ev=1 level=2 prev=1 mode=onsite fallback=1 ai=0 est_mmi=4.90 station=CI.LRL pd_cm=0.1275 tau_c_s=1.36 picks=0x1 healthy=0x1 k=2 n=3 onset_to_decision_ms=14901 decision_to_cmd_us=17 assets=1 rev=0
+       detector: note kind=event_end ev=1 reason=0 a=2 b=0 text="event 1 closed at level 2: quiet"
+       detector: exit events=1 decisions=2 esc_accepted=0 esc_rejected=0 spike_vetoes=0 glitch_vetoes=0 hb_sent=1600 hb_late=0 hb_withheld=0 pulse_fail=81 pulse_dropped=0 tick_gone=0 statusd_dropped=0 outq_dropped=0 log_dropped=0
+       statusd: ticks=0 replay_start=1 replay_end=1 replay_abort=0 health=4 other=0 held=0 hb=0 hb_max_gap_ms=0.0 dec_pulses=0 dec_max=-1 dec_last=-1 trig_pulses=0 st_dec=2 st_max_level=2 st_lat_ms=14901 st_mode=1 st_fallback=1 st_ai=0 st_trig=2 esc_acc=0 esc_rej_r1=0 esc_rej_r2=0 esc_rej_r3=0 esc_rej_r4=0 esc_rej_r5=0 fb_on=1 settings_ok=0 settings_rej=0 pulse_dropped=0 drop_euid=-1 drop_err=-1 spike_veto=0 glitch_veto=0 st_lost=0 st_opened=3 fc=0 fc_seq=-1 fc_src=-1 fc_kind=-1 fc_reason=-1 fc_level=-1 fc_esc=-1 fc_ver=-1 fc_est=-1.00 fc_lat_ms=-1 fc_win_ms=-1
+  ok   D: dense -> on-site fallback noted
+  ok   D: fallback still decides level 2 (mode onsite, mode_fallback=1)
+  ok   D: asset got the stop
+  -- E: hero-ridgecrest-38457511, settings reload (mmi_stop=7) + escalation 1 -> 2
+       detector: start hb_ms=50 prio=70 settings=ok uid=1003 gid=1002 svc_uid=1002 writer_uid=1001 fc_uid=1007 mode=dense k=2 window_s=3.0 sta_s=0.20 lta_s=10.0 trig=5.0 detrig=2.0 mmi_slow=3.0 mmi_stop=4.0 spike_veto=0 glitch_veto=1 stations=CI.LRL,CI.SRT,CI.WBM assets=probe
+       detector: note kind=station ev=0 reason=0 a=1 b=0 text="station CI.LRL opened"
+       detector: note kind=station ev=0 reason=0 a=1 b=0 text="station CI.SRT opened"
+       detector: note kind=station ev=0 reason=0 a=1 b=0 text="station CI.WBM opened"
+       detector: note kind=settings ev=0 reason=0 a=0 b=6 text="settings rev 6 rejected: line 1: unknown key 'bogus_key' (kept rev "
+       detector: note kind=settings ev=0 reason=0 a=1 b=7 text="settings rev 7 applied (dense, k=2)"
+       detector: note kind=fallback ev=0 reason=0 a=0 b=3 text="dense mode restored: 3 healthy >= k=2"
+       detector: note kind=event_end ev=1 reason=0 a=0 b=0 text="event 1 closed at level 0: no consensus"
+       detector: decision ev=2 level=1 prev=0 mode=vote fallback=0 ai=0 est_mmi=6.26 station=CI.SRT pd_cm=0.3751 tau_c_s=1.84 picks=0x7 healthy=0x7 k=2 n=3 onset_to_decision_ms=2960 decision_to_cmd_us=16 assets=1 rev=7
+       detector: note kind=settings ev=2 reason=0 a=2 b=8 text="settings rev 8 deferred: event 2 open, applied when it closes"
+       detector: note kind=esc_accepted ev=2 reason=0 a=2 b=1 text="escalate 1 -> 2 accepted (event 2)"
+       detector: decision ev=2 level=2 prev=1 mode=forecast fallback=0 ai=1 est_mmi=6.26 station=CI.SRT pd_cm=0.3751 tau_c_s=1.84 picks=0x7 healthy=0x7 k=2 n=3 onset_to_decision_ms=11775 decision_to_cmd_us=8 assets=1 rev=7
+       detector: note kind=fallback ev=2 reason=0 a=1 b=0 text="dense -> on-site fallback: 0 healthy < k=2"
+       detector: note kind=event_end ev=2 reason=0 a=2 b=1 text="event 2 closed at level 2: quiet (escalated by AI)"
+       detector: note kind=settings ev=0 reason=0 a=1 b=8 text="settings rev 8 applied (dense, k=2)"
+       detector: exit events=2 decisions=1 esc_accepted=1 esc_rejected=0 spike_vetoes=0 glitch_vetoes=0 hb_sent=1648 hb_late=0 hb_withheld=0 pulse_fail=141 pulse_dropped=0 tick_gone=0 statusd_dropped=0 outq_dropped=0 log_dropped=0
+       statusd: ticks=0 replay_start=1 replay_end=1 replay_abort=0 health=3 other=0 held=0 hb=0 hb_max_gap_ms=0.0 dec_pulses=0 dec_max=-1 dec_last=-1 trig_pulses=0 st_dec=2 st_max_level=2 st_lat_ms=11775 st_mode=2 st_fallback=0 st_ai=1 st_trig=4 esc_acc=1 esc_rej_r1=0 esc_rej_r2=0 esc_rej_r3=0 esc_rej_r4=0 esc_rej_r5=0 fb_on=1 settings_ok=3 settings_rej=1 pulse_dropped=0 drop_euid=-1 drop_err=-1 spike_veto=0 glitch_veto=0 st_lost=0 st_opened=3 fc=0 fc_seq=-1 fc_src=-1 fc_kind=-1 fc_reason=-1 fc_level=-1 fc_esc=-1 fc_ver=-1 fc_est=-1.00 fc_lat_ms=-1 fc_win_ms=-1
+  ok   E: invalid settings rejected, old kept
+  ok   E: settings rev 7 applied
+  ok   E: level-1 decision under rev 7
+  ok   E: settings rev 8 sent during the event deferred (H2b), rev 7 kept
+  ok   E: rev 8 applied when the event closed
+  ok   E: escalation 1 -> 2 accepted (escalated_by_ai, mode forecast, asset got 2)
+  -- F: hero-ridgecrest-38457511, station_rm killed 10 s into the replay, restarted, replayed again
+  ok   F: detector survived station_rm's death
+       detector: note kind=station ev=0 reason=0 a=1 b=0 text="station CI.LRL opened"
+       detector: note kind=station ev=0 reason=0 a=1 b=0 text="station CI.SRT opened"
+       detector: note kind=station ev=0 reason=0 a=1 b=0 text="station CI.WBM opened"
+       detector: select: Bad file descriptor (failure 1 in a row); probing station fds
+       detector: note kind=station ev=0 reason=0 a=0 b=0 text="station CI.LRL lost (reopening)"
+       detector: note kind=station ev=0 reason=0 a=0 b=0 text="station CI.SRT lost (reopening)"
+       detector: note kind=station ev=0 reason=0 a=0 b=0 text="station CI.WBM lost (reopening)"
+       detector: note kind=station ev=0 reason=0 a=1 b=0 text="station CI.LRL opened"
+       detector: note kind=station ev=0 reason=0 a=1 b=0 text="station CI.SRT opened"
+       detector: note kind=station ev=0 reason=0 a=1 b=0 text="station CI.WBM opened"
+       detector: decision ev=2 level=2 prev=0 mode=vote fallback=0 ai=0 est_mmi=6.26 station=CI.SRT pd_cm=0.3751 tau_c_s=1.84 picks=0x7 healthy=0x7 k=2 n=3 onset_to_decision_ms=2960 decision_to_cmd_us=10 assets=1 rev=0
+       detector: exit events=2 decisions=1 esc_accepted=0 esc_rejected=0 spike_vetoes=0 glitch_vetoes=0 hb_sent=1560 hb_late=0 hb_withheld=2 pulse_fail=0 pulse_dropped=0 tick_gone=0 statusd_dropped=0 outq_dropped=0 log_dropped=0
+  ok   F: stations lost (3) and reopened (6 opens for 3 stations)
+  ok   F: still stops after the restart (level 2)
+  FAIL F: heartbeat gap 150.4 ms, hb_withheld=2 (want gap >= 250 and within 100 ms of (withheld + 1) x 50 = 150), withheld after 2044 ms (want 2000..2150), resumed
+       detector: heartbeat withheld: no station open for 2044 ms
+       detector: heartbeat resumed: station loop alive and a station open
+  -- R: hero-ridgecrest-38457511 after uids 1007, 1002, 1001 and 4242 tried 8 read-opens each on every station
+       detector: start hb_ms=50 prio=70 settings=ok uid=1003 gid=1002 svc_uid=1002 writer_uid=1001 fc_uid=1007 mode=dense k=2 window_s=3.0 sta_s=0.20 lta_s=10.0 trig=5.0 detrig=2.0 mmi_slow=3.0 mmi_stop=4.0 spike_veto=0 glitch_veto=1 stations=CI.LRL,CI.SRT,CI.WBM assets=probe
+       detector: note kind=station ev=0 reason=0 a=1 b=0 text="station CI.LRL opened"
+       detector: note kind=station ev=0 reason=0 a=1 b=0 text="station CI.SRT opened"
+       detector: note kind=station ev=0 reason=0 a=1 b=0 text="station CI.WBM opened"
+       detector: note kind=fallback ev=0 reason=0 a=0 b=3 text="dense mode restored: 3 healthy >= k=2"
+       detector: note kind=event_end ev=1 reason=0 a=0 b=0 text="event 1 closed at level 0: no consensus"
+       detector: decision ev=2 level=2 prev=0 mode=vote fallback=0 ai=0 est_mmi=6.26 station=CI.SRT pd_cm=0.3751 tau_c_s=1.84 picks=0x7 healthy=0x7 k=2 n=3 onset_to_decision_ms=2960 decision_to_cmd_us=13 assets=1 rev=0
+       detector: note kind=fallback ev=2 reason=0 a=1 b=0 text="dense -> on-site fallback: 0 healthy < k=2"
+       detector: note kind=event_end ev=2 reason=0 a=2 b=0 text="event 2 closed at level 2: quiet"
+       detector: exit events=2 decisions=1 esc_accepted=0 esc_rejected=0 spike_vetoes=0 glitch_vetoes=0 hb_sent=1600 hb_late=0 hb_withheld=0 pulse_fail=81 pulse_dropped=0 tick_gone=0 statusd_dropped=0 outq_dropped=0 log_dropped=0
+       statusd: ticks=0 replay_start=1 replay_end=1 replay_abort=0 health=3 other=0 held=0 hb=0 hb_max_gap_ms=0.0 dec_pulses=0 dec_max=-1 dec_last=-1 trig_pulses=0 st_dec=1 st_max_level=2 st_lat_ms=2960 st_mode=0 st_fallback=0 st_ai=0 st_trig=4 esc_acc=0 esc_rej_r1=0 esc_rej_r2=0 esc_rej_r3=0 esc_rej_r4=0 esc_rej_r5=0 fb_on=1 settings_ok=0 settings_rej=0 pulse_dropped=0 drop_euid=-1 drop_err=-1 spike_veto=0 glitch_veto=0 st_lost=0 st_opened=3 fc=0 fc_seq=-1 fc_src=-1 fc_kind=-1 fc_reason=-1 fc_level=-1 fc_esc=-1 fc_ver=-1 fc_est=-1.00 fc_lat_ms=-1 fc_win_ms=-1
+  ok   R: uid 4242 with no access mode (stat, O_ACCMODE open): EACCES on all 3 stations
+  ok   R: an admitted uid (1002) stats and opens with no access mode, but poll(POLLIN, POLLOUT, POLLRDBAND, POLLPRI) on that descriptor all fail (N4-1, S2 L2)
+  ok   R: on 3 stations: 1007/1002/1001 got 2 readers each then EBUSY; 4242 got none (EACCES)
+  ok   R: the detector opened all 3 stations and decided level 2
+  -- H: hero-ridgecrest-38457511 with qs_hog -t 4 -p 63 -U 4242 spinning through the decision
+       detector: start hb_ms=50 prio=70 settings=ok uid=1003 gid=1002 svc_uid=1002 writer_uid=1001 fc_uid=1007 mode=dense k=2 window_s=3.0 sta_s=0.20 lta_s=10.0 trig=5.0 detrig=2.0 mmi_slow=3.0 mmi_stop=4.0 spike_veto=0 glitch_veto=1 stations=CI.LRL,CI.SRT,CI.WBM assets=probe
+       detector: note kind=station ev=0 reason=0 a=1 b=0 text="station CI.LRL opened"
+       detector: note kind=station ev=0 reason=0 a=1 b=0 text="station CI.SRT opened"
+       detector: note kind=station ev=0 reason=0 a=1 b=0 text="station CI.WBM opened"
+       detector: note kind=fallback ev=0 reason=0 a=0 b=3 text="dense mode restored: 3 healthy >= k=2"
+       detector: note kind=event_end ev=1 reason=0 a=0 b=0 text="event 1 closed at level 0: no consensus"
+       detector: decision ev=2 level=2 prev=0 mode=vote fallback=0 ai=0 est_mmi=6.26 station=CI.SRT pd_cm=0.3751 tau_c_s=1.84 picks=0x7 healthy=0x7 k=2 n=3 onset_to_decision_ms=2960 decision_to_cmd_us=16 assets=1 rev=0
+       detector: note kind=fallback ev=2 reason=0 a=1 b=0 text="dense -> on-site fallback: 0 healthy < k=2"
+       detector: note kind=event_end ev=2 reason=0 a=2 b=0 text="event 2 closed at level 2: quiet"
+       detector: exit events=2 decisions=1 esc_accepted=0 esc_rejected=0 spike_vetoes=0 glitch_vetoes=0 hb_sent=2600 hb_late=0 hb_withheld=0 pulse_fail=1082 pulse_dropped=0 tick_gone=0 statusd_dropped=0 outq_dropped=0 log_dropped=0
+       statusd: ticks=0 replay_start=1 replay_end=1 replay_abort=0 health=3 other=0 held=0 hb=0 hb_max_gap_ms=0.0 dec_pulses=0 dec_max=-1 dec_last=-1 trig_pulses=0 st_dec=1 st_max_level=2 st_lat_ms=2960 st_mode=0 st_fallback=0 st_ai=0 st_trig=4 esc_acc=0 esc_rej_r1=0 esc_rej_r2=0 esc_rej_r3=0 esc_rej_r4=0 esc_rej_r5=0 fb_on=1 settings_ok=0 settings_rej=0 pulse_dropped=0 drop_euid=-1 drop_err=-1 spike_veto=0 glitch_veto=0 st_lost=0 st_opened=3 fc=0 fc_seq=-1 fc_src=-1 fc_kind=-1 fc_reason=-1 fc_level=-1 fc_esc=-1 fc_ver=-1 fc_est=-1.00 fc_lat_ms=-1 fc_win_ms=-1
+       qs_hog: start threads=4 prio=63 sched=FIFO seconds=50 pid=31735852 uid=4242
+       qs_hog: end threads=4 elapsed_ms=50000 iterations=18371440
+  ok   H: 4 spinners ran at FIFO 63 as uid 4242 (non-root)
+  ok   H: level 2 under the spinner, t_decision - first trigger = 2960 ms (case A: 2961 ms)
+  ok   H: detector heartbeats on time under the spinner (hb_late=0)
+== section 3: asset controllers (line /data/quakestop/line.conf, stop fixture hero-ridgecrest-38457511) ==
+  assets: T1
+T2
+E-CEN
+X-CEN
+D-CEN (trains: T1
+T2; killed mid-event: T2)
+  ok   asset_ctl T1 up at SCHED_FIFO 65 as its own uid 1010 (kind=train state=running)
+  ok   asset_ctl T2 up at SCHED_FIFO 65 as its own uid 1011 (kind=train state=running)
+  ok   asset_ctl E-CEN up at SCHED_FIFO 65 as its own uid 1012 (kind=elevator state=in_service)
+  ok   asset_ctl X-CEN up at SCHED_FIFO 65 as its own uid 1013 (kind=escalator state=running)
+  ok   asset_ctl D-CEN up at SCHED_FIFO 65 as its own uid 1014 (kind=doors state=normal)
+  ok   1: T1 running, wd=0, 50 statuses in ~5 s (startup wd_trips=1)
+  ok   1: T2 running, wd=0, 50 statuses in ~5 s (startup wd_trips=1)
+  ok   1: E-CEN in_service, wd=0, 50 statuses in ~5 s (startup wd_trips=1)
+  ok   1: X-CEN running, wd=0, 49 statuses in ~5 s (startup wd_trips=1)
+  ok   1: D-CEN normal, wd=0, 49 statuses in ~5 s (startup wd_trips=1)
+  ok   2: T1 protection_degraded, watchdog tripped 205 ms after the last heartbeat (<= 250)
+  ok   2: T2 protection_degraded, watchdog tripped 212 ms after the last heartbeat (<= 250)
+  ok   2: E-CEN protection_degraded, watchdog tripped 217 ms after the last heartbeat (<= 250)
+  ok   2: X-CEN protection_degraded, watchdog tripped 208 ms after the last heartbeat (<= 250)
+  ok   2: D-CEN protection_degraded, watchdog tripped 213 ms after the last heartbeat (<= 250)
+  ok   2: train T1 at restricted speed 250/10 km/h, never accelerated while degraded
+  ok   2: train T2 at restricted speed 250/10 km/h, never accelerated while degraded
+  ok   3: T1 recovered (protection_degraded>running)
+  ok   3: T2 recovered (protection_degraded>running)
+  ok   3: E-CEN recovered (protection_degraded>in_service)
+  ok   3: X-CEN recovered (protection_degraded>running)
+  ok   3: D-CEN recovered (protection_degraded>normal)
+  ok   4: detector decided level 2 (decision_to_cmd_us=19)
+  ok   4: QS_PC_RESET (root) during the event refused by T1 (RESET_REFUSED_EVENT_ACTIVE)
+  ok   4: forced QS_PC_RESET (root) during the event refused by T1 (force overrides only a lost detector)
+  ok   4: T1 t_cmd - t_decision = 27 us
+  ok   4: T1 reached its safe state stopped (t_safe - t_cmd 22222.2 ms; running>braking>stopped)
+  ok   4: T2 t_cmd - t_decision = 42 us
+  ok   4: T2 reached its safe state stopped (t_safe - t_cmd 22222.2 ms; running>braking>stopped)
+  ok   4: E-CEN t_cmd - t_decision = 67 us
+  ok   4: E-CEN reached its safe state parked (t_safe - t_cmd 0.0 ms; in_service>parked)
+  ok   4: X-CEN t_cmd - t_decision = 74 us
+  ok   4: X-CEN reached its safe state stopped (t_safe - t_cmd 1000.0 ms; running>stopping>stopped)
+  ok   4: D-CEN t_cmd - t_decision = 90 us
+  ok   4: D-CEN reached its safe state held (t_safe - t_cmd 500.0 ms; normal>holding>held)
+  ok   4: T2 restarted from its snapshot (age_ms=24.5 state=braking speed_kmh=69.5, same t_cmd, level 2)
+  ok   4: T2 resumed 61 m from where it started braking (<= 247 m stop distance)
+  ok   4: T2 reached its safe state after the restart
+  ok   5: detector closed the decided event (ev 2)
+  ok   5: QS_PC_RESET from uid 1001 dropped by T1's per-pulse sender check (pulse_dropped euid=1001); T1 still safe
+  KNOWN 5: uid 1001 connected to qs/asset/T1 (H1 wants name_open refused; QNX 8.0's name_open sends no _IO_CONNECT, so the connect check never runs) (known discrepancy, ruling pending, .superpowers/sdd/plan/qnx-smoke-fix-report.md; not a failure)
+  ok   5: T1 reset to running (level 0)
+  ok   5: T2 reset to running (level 0)
+  ok   5: E-CEN reset to in_service (level 0)
+  ok   5: X-CEN reset to running (level 0)
+  ok   5: D-CEN reset to normal (level 0)
+  ok   5: QS_PC_DECISION 2 from uid 1001 dropped by T1's per-pulse sender check (T1 kept running)
+  ok   5: DECISION on a connection opened as root, sent after setuid(1002): dropped as euid 1002 (ConnectClientInfo reads the uid at send time)
+  ok   6: 1.5 s after station_rm died every asset is still fed (the detector waits 2 s)
+  ok   6: by 4.5 s every asset is protection_degraded (heartbeats withheld: no station open)
+       asset: exit id=T1 state=protection_degraded level=0 hb=2198 decisions=1 resets=1 reset_refused=2 ticks=5736 pulse_dropped=3 bad_level=0 wd_trips=3 faults=0 status=1063 statusd_dropped=0 log_dropped=0
+       asset: exit id=T2 state=protection_degraded level=0 hb=699 decisions=0 resets=1 reset_refused=0 ticks=1934 pulse_dropped=0 bad_level=0 wd_trips=1 faults=0 status=358 statusd_dropped=0 log_dropped=0
+       asset: exit id=E-CEN state=protection_degraded level=0 hb=2198 decisions=1 resets=1 reset_refused=0 ticks=5738 pulse_dropped=0 bad_level=0 wd_trips=3 faults=0 status=1060 statusd_dropped=0 log_dropped=0
+       asset: exit id=X-CEN state=protection_degraded level=0 hb=2198 decisions=1 resets=1 reset_refused=0 ticks=5739 pulse_dropped=0 bad_level=0 wd_trips=3 faults=0 status=1062 statusd_dropped=0 log_dropped=0
+       asset: exit id=D-CEN state=protection_degraded level=0 hb=2198 decisions=1 resets=1 reset_refused=0 ticks=5740 pulse_dropped=0 bad_level=0 wd_trips=3 faults=0 status=1060 statusd_dropped=0 log_dropped=0
+       detector: decision ev=2 level=2 prev=0 mode=vote fallback=0 ai=0 est_mmi=6.26 station=CI.SRT pd_cm=0.3751 tau_c_s=1.84 picks=0x7 healthy=0x7 k=2 n=3 onset_to_decision_ms=2960 decision_to_cmd_us=19 assets=5 rev=0
+       detector: heartbeat withheld: no station open for 2001 ms
+       detector: exit events=2 decisions=1 esc_accepted=0 esc_rejected=0 spike_vetoes=0 glitch_vetoes=0 hb_sent=2198 hb_late=1 hb_withheld=76 pulse_fail=4 pulse_dropped=0 tick_gone=0 statusd_dropped=0 outq_dropped=0 log_dropped=0
+== section 4: statusd over TCP (port 5544, service uid 1002, replay hero-ridgecrest-38457511) ==
+  ok   statusd refuses the .env.example token
+  ok   statusd up (FIFO, uid 1002, gid 1002)
+  ok   token not in statusd's log
+  ok   first line from statusd is the challenge: {"challenge":"64e929363e0353a227e2d3d0ffe2f21e","boot_id":"0d50aef2e379d045"}
+  ok   right HMAC answer: ok, and statusd's server_proof verifies
+  ok   the token never crossed the socket
+  ok   unauthenticated command: E_AUTH, nothing else sent
+  ok   wrong token (its HMAC): one E_AUTH reply, closed
+  ok   the old raw {"auth":token} line: E_AUTH (the token alone no longer authenticates)
+  ok   a MAC one character off: E_AUTH
+  ok   a wrong answer's E_AUTH held 1088 ms, then closed
+  ok   a good client next to a failing one: challenge after 0 ms, reply after 0 ms (no per-address hold)
+  ok   no answer within 2 s: E_AUTH auth timeout, closed after 2095 ms
+  ok   pre-auth line over 300 bytes: E_SIZE
+  ok   4 unauthenticated squatters: the oldest evicted, real client admitted
+  ok   5th client: E_BUSY, closed
+  ok   authenticated client: reply ok, hello, settings
+  ok   settings: ok, settings.conf rewritten, settings line rev 1
+  ok   out-of-range settings E_ARG; validate E_CMD (the bridge's)
+  ok   mmi_stop 12 (would disable stops): E_ARG (H2b)
+  ok   reset force over TCP: E_ARG "force reset is target-local (qsctl)" (H2a)
+  ok   replay forwarded: no qs/supervisor yet -> E_BUSY "no supervisor"; starting the replayer by hand
+  ok   stream: decision level 2
+  ok   stream: asset line with t_cmd for all 5 assets
+  FAIL stream order: ''
+       {"type":"budget","seq":1974,"t":"1796935258682780398","event_id":"ev-1796935252032-0d50ae","final":true,"wave_s":3.25,"link_ms":0.7,"vote_s":2.951,"decide_to_cmd_us":{"T1":33,"T2":61,"E-CEN":68,"X-CEN":79,"D-CEN":86},"worst_us":86,"warning_s":0.759}
+  ok   qsctl reset (root): ok
+  ok   qsctl rejects a bad id locally (E_ARG)
+       statusd: client 0 closed (eof)
+       statusd: refused client from 127.0.0.1 (4 clients, none evictable)
+       statusd: client 0 closed (eof)
+       statusd: client 1 closed (eof)
+       statusd: client 2 closed (eof)
+       statusd: client 3 closed (eof)
+       statusd: client 0 closed (eof)
+       statusd: client 0 closed (eof)
+       statusd: client 0 closed (eof)
+       statusd: exit lines=1987 overflow=0 bad=0 late=0
+== section 5: supervisor (backoff, restart_storm, drills, reverse-order stop) ==
+  ok   crash loop: 10 deaths, backoff ms 100 200 400 800 1600 3200 5000 5000 5000 5000 
+  ok   restart_storm at 5 restarts in 30 s: restart_storm name=crasher restarts_30s=5 restarts=5 backoff_ms=1600
+  ok   supervisor up (FIFO 64, root, unused root abilities denied + locked)
+  ok   spawned: name=statusd pid=41009180 prio=30 policy=fifo uid=0 restarts=0
+  ok   spawned: name=asset-T1 pid=41009181 prio=65 policy=fifo uid=0 restarts=0
+  ok   spawned: name=station_rm pid=41009187 prio=68 policy=fifo uid=0 restarts=0
+  ok   spawned: name=detector pid=41025565 prio=70 policy=fifo uid=0 restarts=0
+  ok   spawned: name=forecaster pid=41025567 prio=20 policy=fifo uid=0 restarts=0
+  ok   supervisor child dropped root: 
+  ok   supervisor child dropped root: 
+  ok   supervisor child dropped root: 
+  ok   supervisor child dropped root: 
+  FAIL asset_ctl T1: no start line at FIFO 65 as its uid 1010
+  FAIL asset_ctl T2: no start line at FIFO 65 as its uid 1011
+  FAIL asset_ctl E-CEN: no start line at FIFO 65 as its uid 1012
+  FAIL asset_ctl X-CEN: no start line at FIFO 65 as its uid 1013
+  FAIL asset_ctl D-CEN: no start line at FIFO 65 as its uid 1014
+  ok   supervisor at FIFO 64, PROCMGR_AID_PRIORITY locked to 64..70
+            pid tid name                         prio STATE          Blocked                     
+         163853   1 system/bin/io-sock            21r SIGWAITINFO                                
+         163853   2 system/bin/io-sock            21r SIGWAITINFO                                
+         163853   3 system/bin/io-sock            21r SEM            3a08b561d8                  
+         163853   4 system/bin/io-sock            21r SEM            3a08b560d8                  
+         163853   5 system/bin/io-sock            21r SEM            3a08b55ed8                  
+         163853   6 system/bin/io-sock            21r SEM            3a08b55dd8                  
+         163853   7 system/bin/io-sock            21r SEM            3a08b55cd8                  
+  note io-sock lowest thread priority 21 (above the hog's 15)
+            pid tid name                         prio STATE          Blocked                     
+         249871   1 system/bin/sshd               10r SIGWAITINFO                                
+  WARN sshd has a thread at priority 10 (<= the hog's 15): the TCP stream / ssh may stall during cpu_hog
+  ok   TCP client on 10.0.2.15:5544 authenticated (challenge-response)
+  ok   statusd does not answer on 127.0.0.1 (bound to 10.0.2.15 only, L4: connect 127.0.0.1:5544: Connection refused)
+  ok   drill cpu_hog: name=cpu_hog result=pass detail=level 2=2, dt +0.5 ms, 5/5 safe (name=cpu_hog faults=0x1 event=hero-ridgecrest-38457511 baseline: clean replay first)
+  ok   drill cpu_hog detail (63 chars) carries the numbers: level 2=2, dt +0.5 ms, 5/5 safe
+  ok   telemetry under the hog: 8 asset lines, 200 state lines, no asset offline
+  ok   first drill ran its own clean baseline replay
+  ok   qs_hog ran at FIFO 15
+  ok   drill flatline_station: name=flatline_station result=pass detail=level 2=2, dt +0.2 ms, 5/5 safe (name=flatline_station faults=0x4 event=hero-ridgecrest-38457511 baseline: reused (clean replay 149 s ago))
+  ok   drill flatline_station detail (63 chars) carries the numbers: level 2=2, dt +0.2 ms, 5/5 safe
+  ok   flatline_station reused the baseline
+  FAIL drill kill_asset: name=kill_asset result=fail detail=drill asset not running (name=kill_asset faults=0x8 event=hero-ridgecrest-38457511 baseline: reused (clean replay 223 s ago))
+  FAIL drill kill_asset detail numbers: 'drill asset not running'
+  FAIL drill kill_asset: no 'T2=<n>' restart count in 'drill asset not running'
+  FAIL no kill_asset fault line
+  ok   drill kill_forecaster: name=kill_forecaster result=pass detail=level 2=2, dt +0.6 ms, 5/5 safe, rst fc=1 (name=kill_forecaster faults=0x2 event=hero-ridgecrest-38457511 baseline: reused (clean replay 223 s ago))
+  ok   drill kill_forecaster detail (63 chars) carries the numbers: level 2=2, dt +0.6 ms, 5/5 safe, rst fc=1
+  FAIL drill all: name=all result=fail detail=level 2=2, dt +0.2 ms, 5/5 safe, rst fc=1 T2=9; drill asset not running (name=all faults=0xf event=hero-ridgecrest-38457511 baseline: reused (clean replay 298 s ago))
+  ok   drill all detail (63 chars) carries the numbers: level 2=2, dt +0.2 ms, 5/5 safe, rst fc=1 T2=9; drill asset not
+  ok   drill all: T2 restarted (in the 63 chars)
+  FAIL left running: asset_ctl
+  ok   stop order (reverse procs.conf): detector station_rm forecaster detector station_rm forecaster detector station_rm forecaster detector station_rm forecaster detector station_rm forecaster detector station_rm forecaster statusd 
+== section 6: forecaster (hero-ridgecrest-38457511, decided event at CI.SRT) ==
+  -- N: normal run
+       forecaster: start model="gbm-c v1" model_ok=1 trees=200 depth=3 wcet_comparisons=600 training_sha256=c4394c13d5ebf419 source_sha256=440e235fa6b1e29c stations=3 mmi_slow=3.0 mmi_stop=4.0 prio=20 sched=FIFO uid=1007 gid=1002 detector_uid=1003 chan=fixed_priority
+       forecaster: pulse 4 value 1 dropped: sender is not the detector (euid 1003 only)
+       forecaster: forecast ev=1 station=CI.LRL model="gbm-c v1" reason=ok est_mmi=-0.05 level=0 log10_pga=-1.183 pd_cm=0.0076 tau_c_s=5.38 window_ms=3000 sent_after_trigger_ms=3000 eval_us=4.0 decided=0 escalated=0
+       forecaster: forecast ev=2 station=CI.SRT model="gbm-c v1" reason=ok est_mmi=5.67 level=2 log10_pga=1.965 pd_cm=0.3751 tau_c_s=1.84 window_ms=3000 sent_after_trigger_ms=2960 eval_us=3.4 decided=0 escalated=0
+       forecaster: exit triggers=2 decisions=1 wrong_seq=0 forecasts=2 gbm=2 fallbacks=0 nones=0 timeouts=0 escalations=0 max_eval_us=4.0 pulse_fail=0 pulse_dropped=1 statusd_dropped=0
+       detector: trigger ev=1 station=CI.LRL ratio=5.1 first=1 onsite=1 flags=0x0
+       detector: trigger ev=2 station=CI.SRT ratio=5.4 first=1 onsite=1 flags=0x0
+       detector: decision ev=2 level=2 prev=0 mode=vote fallback=0 ai=0 est_mmi=6.26 station=CI.SRT pd_cm=0.3751 tau_c_s=1.84 picks=0x7 healthy=0x7 k=2 n=3 onset_to_decision_ms=2960 decision_to_cmd_us=15 assets=1 rev=0
+       statusd: ticks=0 replay_start=1 replay_end=1 replay_abort=0 health=3 other=0 held=0 hb=0 hb_max_gap_ms=0.0 dec_pulses=0 dec_max=-1 dec_last=-1 trig_pulses=0 st_dec=1 st_max_level=2 st_lat_ms=2960 st_mode=0 st_fallback=0 st_ai=0 st_trig=4 esc_acc=0 esc_rej_r1=0 esc_rej_r2=0 esc_rej_r3=0 esc_rej_r4=0 esc_rej_r5=0 fb_on=1 settings_ok=0 settings_rej=0 pulse_dropped=0 drop_euid=-1 drop_err=-1 spike_veto=0 glitch_veto=0 st_lost=0 st_opened=3 fc=2 fc_seq=2 fc_src=1 fc_kind=1 fc_reason=0 fc_level=2 fc_esc=0 fc_ver=1 fc_est=5.67 fc_lat_ms=2960 fc_win_ms=3000
+mark n=1
+asset id=E-CEN kind=elevator n=716 state=parked level=2 wd=1 fault=0 speed10=0 states=parked wd_trips=1 wd_age_ms=2129 wd_accel=0 d2c_us=-76817036 cmd_src=1 safe_n=1 safe_ms=5047.4
+asset id=T1 kind=train n=717 state=stopped level=2 wd=1 fault=0 speed10=0 states=stopped wd_trips=1 wd_age_ms=2183 wd_accel=0 d2c_us=-76817063 cmd_src=1 safe_n=1 safe_ms=22222.2
+asset id=T2 kind=train n=715 state=stopped level=2 wd=1 fault=0 speed10=0 states=stopped wd_trips=1 wd_age_ms=2188 wd_accel=0 d2c_us=-76817048 cmd_src=1 safe_n=1 safe_ms=22222.2
+asset id=X-CEN kind=escalator n=717 state=stopped level=2 wd=1 fault=0 speed10=0 states=stopped wd_trips=1 wd_age_ms=2209 wd_accel=0 d2c_us=-76817083 cmd_src=1 safe_n=1 safe_ms=1000.0
+asset id=D-CEN kind=doors n=716 state=held level=2 wd=1 fault=0 speed10=0 states=held wd_trips=1 wd_age_ms=2270 wd_accel=0 d2c_us=-76817063 cmd_src=1 safe_n=1 safe_ms=500.0
+end n=1
+  ok   N: the detector decided ev 2 at level 2 (2 events opened)
+  ok   N: forecaster up: tree table ok, 200 trees x depth 3 = 600 comparisons, FIFO 20, uid 1007 gid 1002
+  ok   N: decided event's forecast (ev 2 at CI.SRT, gbm-c v1, est_mmi 5.67, level 2) at qs/statusd 2960 ms after the trigger sample (<= 3200)
+  ok   N: window = the 3 s after the trigger sample (3000 ms)
+  ok   N: forecaster logged ev 2 at CI.SRT from gbm-c v1
+  ok   N: level 2 by vote, no escalation needed, sent or accepted
+  ok   N: TRIGGER from uid 1001 refused (pulse sent name=qs/forecaster code=4 value=1 euid=1001)
+  ok   N: detector alive after the replay
+  -- K: forecaster SIGKILLed mid-event (the decided event, ev 2)
+       forecaster SIGKILLed after the TRIGGER pulse of ev 2 (the decided event)
+       forecaster: start model="gbm-c v1" model_ok=1 trees=200 depth=3 wcet_comparisons=600 training_sha256=c4394c13d5ebf419 source_sha256=440e235fa6b1e29c stations=3 mmi_slow=3.0 mmi_stop=4.0 prio=20 sched=FIFO uid=1007 gid=1002 detector_uid=1003 chan=fixed_priority
+       forecaster: forecast ev=1 station=CI.LRL model="gbm-c v1" reason=ok est_mmi=-0.05 level=0 log10_pga=-1.183 pd_cm=0.0076 tau_c_s=5.38 window_ms=3000 sent_after_trigger_ms=3001 eval_us=9.7 decided=0 escalated=0
+       detector: trigger ev=1 station=CI.LRL ratio=5.1 first=1 onsite=1 flags=0x0
+       detector: trigger ev=2 station=CI.SRT ratio=5.4 first=1 onsite=1 flags=0x0
+       detector: decision ev=2 level=2 prev=0 mode=vote fallback=0 ai=0 est_mmi=6.26 station=CI.SRT pd_cm=0.3751 tau_c_s=1.84 picks=0x7 healthy=0x7 k=2 n=3 onset_to_decision_ms=2961 decision_to_cmd_us=16 assets=1 rev=0
+       statusd: ticks=0 replay_start=1 replay_end=1 replay_abort=0 health=3 other=0 held=0 hb=0 hb_max_gap_ms=0.0 dec_pulses=0 dec_max=-1 dec_last=-1 trig_pulses=0 st_dec=1 st_max_level=2 st_lat_ms=2961 st_mode=0 st_fallback=0 st_ai=0 st_trig=4 esc_acc=0 esc_rej_r1=0 esc_rej_r2=0 esc_rej_r3=0 esc_rej_r4=0 esc_rej_r5=0 fb_on=1 settings_ok=0 settings_rej=0 pulse_dropped=0 drop_euid=-1 drop_err=-1 spike_veto=0 glitch_veto=0 st_lost=0 st_opened=3 fc=1 fc_seq=1 fc_src=0 fc_kind=1 fc_reason=0 fc_level=0 fc_esc=0 fc_ver=1 fc_est=-0.05 fc_lat_ms=3001 fc_win_ms=3000
+mark n=1
+asset id=E-CEN kind=elevator n=714 state=parked level=2 wd=1 fault=0 speed10=0 states=parked wd_trips=1 wd_age_ms=65535 wd_accel=0 d2c_us=-157925070 cmd_src=1 safe_n=1 safe_ms=5047.4
+asset id=T1 kind=train n=716 state=stopped level=2 wd=1 fault=0 speed10=0 states=stopped wd_trips=1 wd_age_ms=65535 wd_accel=0 d2c_us=-157925097 cmd_src=1 safe_n=1 safe_ms=22222.2
+asset id=X-CEN kind=escalator n=716 state=stopped level=2 wd=1 fault=0 speed10=0 states=stopped wd_trips=1 wd_age_ms=65535 wd_accel=0 d2c_us=-157925118 cmd_src=1 safe_n=1 safe_ms=1000.0
+asset id=D-CEN kind=doors n=706 state=held level=2 wd=1 fault=0 speed10=0 states=held wd_trips=1 wd_age_ms=65535 wd_accel=0 d2c_us=-157925097 cmd_src=1 safe_n=1 safe_ms=500.0
+asset id=T2 kind=train n=705 state=stopped level=2 wd=1 fault=0 speed10=0 states=stopped wd_trips=1 wd_age_ms=65535 wd_accel=0 d2c_us=-157925082 cmd_src=1 safe_n=1 safe_ms=22222.2
+end n=1
+  ok   K: decision unchanged with the forecaster killed: decision ev=2 level=2 prev=0 mode=vote fallback=0 ai=0 est_mmi=6.26 station=CI.SRT pd_cm=0.3751 tau_c_s=1.84 picks=0x7 healthy=0x7 k=2 n=3 assets=1 rev=0
+  ok   K: decision not delayed by the kill: onset_to_decision 2961 ms vs 2960 ms in N (within 50 ms)
+  ok   K: the same event (ev 2) decided
+  ok   K: no forecast for ev 2: killed inside its window (latest forecast: ev 1)
+  ok   K: detector alive, level 2 decided, the asset got the stop
+== 171 passed, 13 failed, 1 known discrepancies ==
+# exit status 0 (number of failed checks)
+# finished 2026-12-10T20:50:29Z
