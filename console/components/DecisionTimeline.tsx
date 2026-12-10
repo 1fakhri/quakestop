@@ -73,9 +73,12 @@ function Step({ step, first, live, className = "" }: { step: TimelineStep; first
         <span key={step.pending ? "p" : step.partial ? "c" : "v"} className={`font-mono text-em ${step.pending ? "text-ink-2" : "qs-step-in text-ink"}`}>
           {/* "+501 µs after decision" may wrap between its two halves in a phone cell, never inside one */}
           {step.value.split(" after ").map((part, i) => (
-            <span key={i} className="whitespace-nowrap">
-              {i > 0 && " after "}
-              {part}
+            <span key={i}>
+              {i > 0 && " "}
+              <span className="whitespace-nowrap">
+                {i > 0 && "after "}
+                {part}
+              </span>
             </span>
           ))}
         </span>
