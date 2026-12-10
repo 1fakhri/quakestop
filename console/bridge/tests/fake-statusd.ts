@@ -1,5 +1,7 @@
-// Test-only fake statusd. Follows docs/statusd-protocol.md. Never used outside tests.
+// Test-only fake statusd. Follows docs/statusd-protocol.md and the challenge-response of
+// build/security-review.md (M2). Never used outside tests.
 import net from "node:net";
+import { clientAuth, digestEqual, HEX32_RE, nonce, replyLine, serverProof } from "../statusd-auth.ts";
 
 export interface Script {
   level: 0 | 1 | 2;
@@ -50,6 +52,10 @@ export interface FakeOptions {
   /** the detector refuses every settings revision: the old object comes back with rejected_rev + detail */
   rejectSettings?: string;
   drill?: DrillScript;
+  /** an impostor: answers the client's auth with a server_proof made with this token instead */
+  proofToken?: string;
+  /** an impostor: sends hello before the server_proof reply */
+  helloBeforeProof?: boolean;
 }
 
 export interface FakeStatusd {
@@ -124,17 +130,20 @@ export async function startFake(opts: FakeOptions): Promise<FakeStatusd> {
       authed.delete(sock);
     });
     sock.on("error", () => {});
-    sock.write(
+    const hello = () =>
       line("hello", {
         version: 1,
-        boot_id: "boot-1",
+        boot_id: "0123456789abcdef",
         mode: "dense",
         stations: [],
         assets: [],
         ...(opts.source ? { source: opts.source } : {}),
         ...(opts.settings !== undefined ? { settings: opts.settings } : {}),
-      }),
-    );
+      });
+    // the challenge-response: nothing but the challenge before auth
+    const challenge = nonce();
+    const bootId = "0123456789abcdef";
+    sock.write(JSON.stringify({ challenge, boot_id: bootId }) + "\n");
     let buf = "";
     sock.on("data", (d) => {
       buf += d.toString("utf8");
@@ -149,14 +158,17 @@ export async function startFake(opts: FakeOptions): Promise<FakeStatusd> {
           continue;
         }
         if (!authed.has(sock)) {
-          if (msg.auth === opts.token) {
+          const good = typeof msg.cnonce === "string" && HEX32_RE.test(msg.cnonce) && digestEqual(msg.auth, clientAuth(opts.token, challenge, bootId));
+          if (good) {
             authed.add(sock);
-            sock.write(line("reply", { ok: true }));
+            if (opts.helloBeforeProof) sock.write(hello());
+            sock.write(replyLine(seq++, { ok: true, server_proof: serverProof(opts.proofToken ?? opts.token, challenge, msg.cnonce, bootId) }) + "\n");
+            sock.write(hello());
             if (opts.settings !== undefined) sock.write(line("settings", { settings: opts.settings, settings_rev: rev }));
             for (const e of ring) sock.write(line("event", { id: (e as any).id, event: e }));
           } else {
             nAuthFail++;
-            sock.write(line("reply", { ok: false, error: "E_AUTH" }));
+            sock.write(replyLine(seq++, { ok: false, error: "E_AUTH" }) + "\n");
             sock.end();
           }
           continue;

@@ -64,7 +64,7 @@ export interface StateLine extends WireLine {
 }
 
 export interface ConnInfo {
-  status: "connected" | "disconnected" | "auth_failed";
+  status: "connected" | "disconnected" | "auth_failed" | "identity_failed";
   retry_in_ms?: number;
   last_seen?: number;
 }
@@ -127,7 +127,7 @@ export interface ProcessLine extends WireLine {
   pid: number;
   prio: number;
   policy: string;
-  state: "running" | "dead" | "restarting" | "backoff";
+  state: "running" | "dead" | "restarting" | "backoff" | "stalled";
   restarts: number;
   /** wall ns of the last restart */
   last_restart?: string;
@@ -168,7 +168,7 @@ export type BridgeMsg =
   | { kind: "drill"; drill: unknown }
   | { kind: "event"; event: StoredEvent }
   | { kind: "run"; run: unknown }
-  | { kind: "settings"; settings: Record<string, unknown> | null; settings_hash: string; settings_rev?: number; rejected_rev?: number; detail?: string; from_hello?: true }
+  | { kind: "settings"; settings: Record<string, unknown> | null; settings_hash: string; settings_rev?: number; rejected_rev?: number; deferred_rev?: number; detail?: string; from_hello?: true }
   | { kind: "line"; line: WireLine }
   | { kind: "wave"; waves: WaveChunk[] };
 
@@ -200,6 +200,8 @@ export interface SettingsInfo {
   hash: string;
   /** the detector refused this revision; `values` is the unchanged old object */
   rejectedRev?: number;
+  /** H2b: the detector holds this valid revision until its open event closes (`values` is still the old object) */
+  deferredRev?: number;
   detail?: string;
   /** from the target's hello (a (re)connect), not a `settings` line: carries no revision */
   fromHello?: boolean;

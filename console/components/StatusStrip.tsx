@@ -12,7 +12,7 @@ import { STATUS_BORDER, STATUS_TINT, StatusIcon, iconWeight } from "./Status";
 export interface TargetInfo {
   /** host:port of statusd as the bridge expects it */
   addr: string;
-  status: "connecting" | "connected" | "disconnected" | "auth_failed" | "bridge_down";
+  status: "connecting" | "connected" | "disconnected" | "auth_failed" | "identity_failed" | "bridge_down";
   /** client ms of the next retry */
   retryAt?: number;
   /** client ms of the last data received */
@@ -62,12 +62,17 @@ function useSecondClock(fixed: number | undefined): number {
 
 export function StatusStrip({ system, systemLabel, systemHref, consoleMode = "live", mode, target, eventClock, eventName, devFixture, now: fixedNow }: StatusStripProps) {
   const now = useSecondClock(fixedNow);
-  const lost = target.status === "disconnected" || target.status === "bridge_down" || target.status === "auth_failed";
+  const lost = target.status === "disconnected" || target.status === "bridge_down" || target.status === "auth_failed" || target.status === "identity_failed";
   const retryS = target.retryAt !== undefined ? Math.max(0, Math.ceil((target.retryAt - now) / 1000)) : undefined;
   const who = target.status === "bridge_down" ? "bridge" : "target";
   const retry = retryS === undefined ? "retrying" : retryS === 0 ? "retrying now" : `retrying in ${retryS} s`;
   const since = target.lastDataAt !== undefined ? ` ${fmtClock(target.lastDataAt)}` : "";
-  const lostText = target.status === "auth_failed" ? "Target rejected the token · check QS_TOKEN" : `Not monitoring: ${who} lost${since} · ${retry}`;
+  const lostText =
+    target.status === "auth_failed"
+      ? "Target rejected the token · check QS_TOKEN"
+      : target.status === "identity_failed"
+        ? `Not monitoring: statusd identity check failed · ${retry}`
+        : `Not monitoring: ${who} lost${since} · ${retry}`;
   const notLive = consoleMode !== "live";
 
   return (

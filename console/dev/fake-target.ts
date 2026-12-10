@@ -1,6 +1,8 @@
 // DEV ONLY: a stand-in for statusd while the QNX target is unavailable. Never imported by app code.
 // Speaks docs/statusd-protocol.md exactly on 127.0.0.1:5544 (or QS_STATUSD_ADDR's port): hello with
-// "source":"dev-fixture" (the console then shows "Dev fixture · not from QNX"), token auth, the
+// "source":"dev-fixture" (the console then shows "Dev fixture · not from QNX"), the challenge-response auth of
+// build/security-review.md (M2) with its own dev token (L9: QS_DEV_TOKEN, never the target's QS_TOKEN; run the bridge
+// with QS_TOKEN set to the same dev value), nothing sent before a good answer, the
 // replay / stop / settings / reset / drill commands, and plays fixtures/dev-ridgecrest.jsonl (see dev/make-fixture.ts:
 // real waveforms and trigger times, synthetic decisions and assets).
 // Process lines follow the shipped procs.conf names and priorities (PIDs are made up). Drills follow the supervisor's
@@ -10,13 +12,15 @@
 // QS_FAKE_DRILL_SHIFT_MS shifts the faulted run's decision; QS_FAKE_DRILL_LIE=1 makes the "supervisor" report a pass
 // regardless (to see the console/target disagreement state). Neither is ever QNX behaviour.
 //
-// Usage: pnpm dev:fake-target
+// Usage: QS_DEV_TOKEN=<64 hex> pnpm dev:fake-target   (and QS_TOKEN=<the same> pnpm bridge)
 import net from "node:net";
 import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { assertToken, parseEnv } from "../bridge/token.ts";
+import { clientAuth, digestEqual, HEX32_RE, MAX_AUTH_LINE, nonce, serverProof } from "../bridge/statusd-auth.ts";
+// the auth reply is the standard reply line (docs/statusd-protocol.md "Authentication")
 import { MAX_LINE, validateStatusdCommand } from "../bridge/validate.ts";
 import type { FixtureHeader } from "./line-def.ts";
 
@@ -24,7 +28,14 @@ const here = dirname(fileURLToPath(import.meta.url));
 const envPath = join(here, "..", "..", ".env");
 const env = existsSync(envPath) ? parseEnv(readFileSync(envPath, "utf8")) : {};
 const get = (k: string, d: string) => process.env[k] ?? env[k] ?? d;
-const TOKEN = assertToken(process.env.QS_TOKEN ?? env.QS_TOKEN);
+// L9: the dev fake target never holds the real token: its own QS_DEV_TOKEN, from the environment only
+const devToken = process.env.QS_DEV_TOKEN;
+if (!devToken) {
+  console.error("[fake-target] QS_DEV_TOKEN is not set: the dev fake target uses its own dev token, never QS_TOKEN. Run the bridge with QS_TOKEN set to the same value.");
+  process.exit(1);
+}
+const TOKEN = assertToken(devToken);
+void env;
 const PORT = Number(get("QS_STATUSD_ADDR", "127.0.0.1:5544").split(":").pop());
 const fixturePath = join(here, "..", "fixtures", "dev-ridgecrest.jsonl");
 if (!existsSync(fixturePath)) {
@@ -54,7 +65,7 @@ const REJECT_SETTINGS = process.env.QS_FAKE_REJECT_SETTINGS === "1";
 /** QS_FAKE_SETTINGS_SILENT=1: statusd accepts a revision but the "detector" never confirms it (the pending state). */
 const SETTINGS_SILENT = process.env.QS_FAKE_SETTINGS_SILENT === "1";
 function crossKeyOk(s: Record<string, any>): boolean {
-  return s.lta_s >= 5 * s.sta_s && s.detrig_ratio < s.trigger_ratio && s.mmi_stop >= s.mmi_slow && s.vote_k <= H.stations.length;
+  return s.lta_s >= 5 * s.sta_s && s.detrig_ratio < s.trigger_ratio && s.mmi_stop > s.mmi_slow && s.vote_k <= H.stations.length;
 }
 
 const encode = (type: string, fields: Record<string, unknown>) => JSON.stringify({ type, seq: seq++, t: nowNs().toString(), ...fields }) + "\n";
@@ -361,19 +372,21 @@ const server = net.createServer((sock) => {
     authed.delete(sock);
   });
   sock.on("error", () => {});
-  send(sock, "hello", {
-    version: 1,
-    boot_id: BOOT,
-    mode: "dense",
-    source: "dev-fixture",
-    stations: H.stations,
-    assets: H.assets,
-    settings,
-    line: H.line,
-  });
+  // M2: the challenge first, nothing else until the client's answer checks out
+  const challenge = nonce();
+  sock.write(JSON.stringify({ challenge, boot_id: BOOT }) + "\n");
+  const authTimer = setTimeout(() => {
+    if (!authed.has(sock)) send(sock, "reply", { ok: false, error: "E_AUTH", detail: "auth timeout" }), sock.end();
+  }, 2000);
+  sock.on("close", () => clearTimeout(authTimer));
   let buf = "";
   sock.on("data", (d) => {
     buf += d.toString("utf8");
+    if (!authed.has(sock) && buf.length > MAX_AUTH_LINE && buf.indexOf("\n") < 0) {
+      send(sock, "reply", { ok: false, error: "E_SIZE" });
+      sock.end();
+      return;
+    }
     if (buf.length > MAX_LINE && buf.indexOf("\n") < 0) {
       send(sock, "reply", { ok: false, error: "E_SIZE" });
       sock.end();
@@ -390,9 +403,22 @@ const server = net.createServer((sock) => {
         continue;
       }
       if (!authed.has(sock)) {
-        if (msg?.auth === TOKEN) {
+        const cnonce = msg?.cnonce;
+        const good = typeof cnonce === "string" && HEX32_RE.test(cnonce) && digestEqual(msg?.auth, clientAuth(TOKEN, challenge, BOOT));
+        if (good) {
           authed.add(sock);
-          send(sock, "reply", { ok: true });
+          clearTimeout(authTimer);
+          send(sock, "reply", { ok: true, server_proof: serverProof(TOKEN, challenge, cnonce, BOOT) });
+          send(sock, "hello", {
+            version: 1,
+            boot_id: BOOT,
+            mode: "dense",
+            source: "dev-fixture",
+            stations: H.stations,
+            assets: H.assets,
+            settings,
+            line: H.line,
+          });
           send(sock, "settings", { settings, settings_rev: settingsRev });
           for (const e of ring) send(sock, "event", { id: e.id, event: e });
           for (const p of PROCESSES) send(sock, "process", p);

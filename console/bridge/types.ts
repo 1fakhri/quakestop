@@ -52,7 +52,7 @@ export interface ProcessLine extends Line {
   pid: number;
   prio: number;
   policy: "FIFO" | "RR" | "OTHER";
-  state: "running" | "dead" | "restarting" | "backoff";
+  state: "running" | "dead" | "restarting" | "backoff" | "stalled";
   restarts: number;
   last_restart?: string;
   backoff_ms?: number;
@@ -121,7 +121,7 @@ export interface DrillRecord {
 }
 
 export interface ConnInfo {
-  status: "connected" | "disconnected" | "auth_failed";
+  status: "connected" | "disconnected" | "auth_failed" | "identity_failed";
   retry_in_ms?: number;
   last_seen?: number;
 }

@@ -13,16 +13,22 @@ import { StatusdClient } from "../statusd-client.ts";
 import { runValidation } from "../runner.ts";
 import { Store } from "../db.ts";
 import { initialState, reduce, type ConsoleState } from "../../lib/ws.ts";
+import { clientAuth, digestEqual, nonce, replyLine, serverProof } from "../statusd-auth.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const GOLDEN = readFileSync(join(here, "../../fixtures/statusd-core.jsonl"), "utf8").split("\n").filter((l) => l.length > 0);
 const CORPUS_ID = "hero-ridgecrest-38457511";
 const token = randomBytes(32).toString("hex");
 
-// Lines up to and including the first `{"req":"b1"}` reply are the connect sequence + command reply.
-const authReply = GOLDEN[0];
+// Lines up to and including the first `{"req":"b1"}` reply are the connect sequence + command reply. The
+// golden stream starts with the auth reply; the peer below runs the M2 challenge-response itself and serves
+// the golden lines after its own server_proof reply (the auth reply carries no req, so it is skipped).
 const B1 = GOLDEN.findIndex((l) => l.includes('"req":"b1"'));
-const connectLines = GOLDEN.slice(1, B1);
+const isAuthReply = (l: string) => {
+  const m = JSON.parse(l);
+  return (m.type === "reply" || m.kind === "reply") && m.req === undefined;
+};
+const connectLines = GOLDEN.slice(0, B1).filter((l) => !isAuthReply(l));
 const replayLines = GOLDEN.slice(B1 + 1);
 
 let server: net.Server | undefined;
@@ -36,6 +42,9 @@ afterEach(async () => {
 /** A TCP peer that speaks only the golden lines: auth reply + connect lines, then the replay on `replay`. */
 async function serveGolden(seen: string[]): Promise<number> {
   server = net.createServer((sock) => {
+    const challenge = nonce();
+    const bootId = "0123abcd4567ef89";
+    sock.write(JSON.stringify({ challenge, boot_id: bootId }) + "\n");
     let buf = "";
     sock.on("data", (d) => {
       buf += d.toString("utf8");
@@ -45,8 +54,9 @@ async function serveGolden(seen: string[]): Promise<number> {
         seen.push(line);
         const msg = JSON.parse(line);
         if (msg.auth !== undefined) {
-          if (msg.auth !== token) { sock.end('{"type":"reply","ok":false,"error":"E_AUTH"}\n'); return; }
-          sock.write([authReply, ...connectLines].join("\n") + "\n");
+          if (!digestEqual(msg.auth, clientAuth(token, challenge, bootId))) { sock.end(replyLine(0, { ok: false, error: "E_AUTH" }) + "\n"); return; }
+          const proof = replyLine(1, { ok: true, server_proof: serverProof(token, challenge, msg.cnonce, bootId) });
+          sock.write([proof, ...connectLines].join("\n") + "\n");
         } else if (msg.cmd === "replay" && msg.args?.[0] === CORPUS_ID) {
           // the golden reply carries req "b1": the client's first request id
           sock.write([GOLDEN[B1], ...replayLines].join("\n") + "\n");
@@ -99,7 +109,9 @@ describe("statusd core output (fixtures/statusd-core.jsonl)", () => {
       if (Date.now() - t0 > 3000) throw new Error("not connected");
       await new Promise((r) => setTimeout(r, 10));
     }
-    expect(JSON.parse(seen[0])).toEqual({ auth: token });           // auth is the first line sent
+    const first = JSON.parse(seen[0]);                              // the challenge answer is the first line sent
+    expect(Object.keys(first).sort()).toEqual(["auth", "cnonce"]);
+    expect(seen.join("\n")).not.toContain(token);
     expect(hello).toMatchObject({ version: 1, mode: "dense", line: { id: "line-1" } });
     expect(hello.assets.map((a: any) => a.id)).toEqual(["T1", "E-CEN", "X-CEN", "D-CEN"]);
     expect(client.lastSettings).toMatchObject({ vote_k: 2, trigger_ratio: 5 });
@@ -116,7 +128,7 @@ describe("statusd core output (fixtures/statusd-core.jsonl)", () => {
     expect(run.summary.correct_stops).toBe(1);
 
     // every line the client received went through the console's reducer
-    expect(lines.length).toBe(GOLDEN.length);                      // none dropped
+    expect(lines.length).toBe(GOLDEN.filter((l) => !isAuthReply(l)).length); // none dropped (the auth reply is the handshake)
     let s: ConsoleState = initialState;
     s = reduce(s, { type: "msg", msg: { kind: "state", hello } as any, now: 1 });
     for (const l of lines) s = reduce(s, { type: "msg", msg: { kind: "line", line: l } as any, now: 2 });

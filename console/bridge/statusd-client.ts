@@ -2,6 +2,7 @@ import net from "node:net";
 import { EventEmitter } from "node:events";
 import { MAX_LINE, validateStatusdCommand } from "./validate.ts";
 import type { ConnInfo, Hello, Line, Reply, StateLine, EventLine } from "./types.ts";
+import { IDENTITY_FAILED, MAX_AUTH_LINE, clientAuth, digestEqual, isReply, nonce, parseChallenge, serverProof } from "./statusd-auth.ts";
 
 export interface StatusdClientOptions {
   addr: string; // host:port
@@ -74,7 +75,6 @@ export class StatusdClient extends EventEmitter<Events> {
   private stopped = true;
   private attempt = 0;
   private reqN = 0;
-  private authPending = false;
   private deadline?: NodeJS.Timeout;
   private pending = new Map<string, { resolve: (r: Reply) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }>();
   private host: string;
@@ -139,13 +139,65 @@ export class StatusdClient extends EventEmitter<Events> {
     const sock = net.createConnection({ host: this.host, port: this.port });
     this.socket = sock;
     sock.setNoDelay(true);
-    let authFailed = false;
+    let failure: "auth_failed" | "identity_failed" | undefined;
+    // the handshake (statusd-auth.ts): nothing but the challenge, then nothing but the proof reply
+    let phase: "challenge" | "proof" | "up" = "challenge";
+    let chal: { challenge: string; boot_id: string; cnonce: string } | undefined;
+    const identityFailed = (why: string) => {
+      this.log(`${IDENTITY_FAILED} (${why})`);
+      failure = "identity_failed";
+      sock.destroy();
+    };
+    const handshake = (text: string) => {
+      let m: Record<string, unknown>;
+      try {
+        m = JSON.parse(text);
+      } catch {
+        return identityFailed("non-JSON line before authentication");
+      }
+      if (!m || typeof m !== "object" || Array.isArray(m)) return identityFailed("unexpected line before authentication");
+      if (phase === "challenge") {
+        // a refused 5th client gets one E_BUSY reply before the close: not an identity problem
+        if (isReply(m) && m.ok === false && m.error === "E_BUSY") {
+          this.log("statusd is busy (connection slots full)");
+          return sock.destroy();
+        }
+        const c = parseChallenge(m);
+        if (!c) return identityFailed("no valid challenge");
+        chal = { ...c, cnonce: nonce() };
+        const answer = JSON.stringify({ auth: clientAuth(this.opts.token, c.challenge, c.boot_id), cnonce: chal.cnonce });
+        if (Buffer.byteLength(answer) + 1 > MAX_AUTH_LINE) return identityFailed("auth line too long");
+        phase = "proof";
+        sock.write(answer + "\n");
+        return;
+      }
+      // phase "proof": the reply, checked before anything else is acted on
+      if (!isReply(m)) return identityFailed("a line arrived before the server proof");
+      if (m.ok !== true) {
+        this.log("statusd rejected authentication");
+        failure = "auth_failed";
+        return sock.destroy();
+      }
+      if (!chal || !digestEqual(m.server_proof, serverProof(this.opts.token, chal.challenge, chal.cnonce, chal.boot_id))) return identityFailed("server_proof mismatch");
+      phase = "up";
+      chal = undefined;
+      clearTimeout(this.deadline);
+      this.lastSeen = Date.now();
+      this._connected = true;
+      this.attempt = 0;
+      this.emit("conn", { status: "connected", last_seen: this.lastSeen });
+    };
     const splitter = new LineSplitter(
       MAX_LINE,
       (l) => {
-        if (this.handleLine(l, sock)) authFailed = true;
+        if (this.socket !== sock || sock.destroyed) return;
+        if (phase === "up") this.handleLine(l);
+        else handshake(l);
       },
-      () => this.log("dropped oversize line (> 16 KB) from statusd"),
+      () => {
+        this.log("dropped oversize line (> 16 KB) from statusd");
+        if (phase !== "up") identityFailed("oversize line before authentication");
+      },
     );
     const deadline = setTimeout(() => {
       this.log("statusd connect/auth timed out");
@@ -153,10 +205,7 @@ export class StatusdClient extends EventEmitter<Events> {
     }, this.opts.connectTimeoutMs ?? 5000);
     sock.on("close", () => clearTimeout(deadline));
     this.deadline = deadline;
-    sock.on("connect", () => {
-      this.authPending = true;
-      sock.write(JSON.stringify({ auth: this.opts.token }) + "\n");
-    });
+    // the client speaks only after statusd's challenge
     sock.on("data", (d: Buffer) => splitter.push(d));
     sock.on("error", () => {}); // 'close' follows
     sock.on("close", () => {
@@ -164,11 +213,10 @@ export class StatusdClient extends EventEmitter<Events> {
       this.socket = undefined;
       const wasConnected = this._connected;
       this._connected = false;
-      this.authPending = false;
       this.failPending(new Error("statusd disconnected"));
       if (this.stopped) return;
       const retry = this.nextDelay();
-      const info: ConnInfo = { status: authFailed ? "auth_failed" : "disconnected", retry_in_ms: retry };
+      const info: ConnInfo = { status: failure ?? "disconnected", retry_in_ms: retry };
       if (this.lastSeen) info.last_seen = this.lastSeen;
       void wasConnected;
       this.emit("conn", info);
@@ -176,16 +224,15 @@ export class StatusdClient extends EventEmitter<Events> {
     });
   }
 
-  /** returns true when the line was a failed auth reply */
-  private handleLine(text: string, sock: net.Socket): boolean {
+  private handleLine(text: string): void {
     let msg: Line;
     try {
       msg = JSON.parse(text);
     } catch {
       this.log("dropped non-JSON line from statusd");
-      return false;
+      return;
     }
-    if (!msg || typeof msg !== "object" || typeof msg.type !== "string") return false;
+    if (!msg || typeof msg !== "object" || typeof msg.type !== "string") return;
     this.lastSeen = Date.now();
     if (msg.type === "reply") {
       const r = msg as Reply;
@@ -195,18 +242,6 @@ export class StatusdClient extends EventEmitter<Events> {
           clearTimeout(p.timer);
           this.pending.delete(r.req);
           p.resolve(r);
-        }
-      } else if (this.authPending) {
-        this.authPending = false;
-        clearTimeout(this.deadline);
-        if (r.ok) {
-          this._connected = true;
-          this.attempt = 0;
-          this.emit("conn", { status: "connected", last_seen: this.lastSeen });
-        } else {
-          this.log("statusd rejected authentication");
-          sock.destroy();
-          return true;
         }
       }
     } else if (msg.type === "hello") {
@@ -223,7 +258,6 @@ export class StatusdClient extends EventEmitter<Events> {
       this.emit("event", msg as EventLine);
     }
     this.emit("line", msg);
-    return false;
   }
 
   private nextDelay(): number {

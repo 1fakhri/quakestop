@@ -4,6 +4,7 @@ import net from "node:net";
 import { StatusdClient } from "../statusd-client.ts";
 import { Store } from "../db.ts";
 import { startFake, type FakeStatusd } from "./fake-statusd.ts";
+import { clientAuth, serverProof } from "../statusd-auth.ts";
 
 const token = randomBytes(32).toString("hex");
 const until = async (f: () => boolean, ms = 3000) => {
@@ -38,6 +39,82 @@ describe("StatusdClient", () => {
     expect(hello.version).toBe(1);
     fake.send({ type: "state", level: 0, detecting: false, stations: [], assets: [] });
     await until(() => client!.lastState?.level === 0);
+  });
+
+  it("challenge-response: the raw token never crosses the socket, and a good server proof connects", async () => {
+    // a raw TCP server that records what the client sends
+    let seen = "";
+    const srv = net.createServer((sock) => {
+      sock.write(JSON.stringify({ challenge: "0123456789abcdef0123456789abcdef", boot_id: "b-7" }) + "\n");
+      sock.on("data", (d) => (seen += d.toString("utf8")));
+    });
+    await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
+    const port = (srv.address() as net.AddressInfo).port;
+    client = mk(port);
+    client.start();
+    await until(() => seen.includes("\n"));
+    const answer = JSON.parse(seen.trim());
+    expect(Object.keys(answer).sort()).toEqual(["auth", "cnonce"]);
+    expect(answer.auth).toBe(clientAuth(token, "0123456789abcdef0123456789abcdef", "b-7"));
+    expect(answer.cnonce).toMatch(/^[0-9a-f]{32}$/);
+    expect(seen).not.toContain(token);
+    expect(Buffer.byteLength(seen)).toBeLessThan(300);
+    client.stop();
+    await new Promise<void>((r) => srv.close(() => r()));
+  });
+
+  it("matches the protocol's worked example (docs/statusd-protocol.md, target/statusd/tests/test_cmd.c)", () => {
+    const t = "0123456789abcdef0123456789abcdef-token";
+    expect(clientAuth(t, "00112233445566778899aabbccddeeff", "0123456789abcdef")).toBe("e68e8c66fb1274f6fe9e36d178ea7da315996baad963a2fccbb23e22ca5219ca");
+    expect(serverProof(t, "00112233445566778899aabbccddeeff", "ffeeddccbbaa99887766554433221100", "0123456789abcdef")).toBe(
+      "eb4a092b5c250429024ecff00e88dd03c26e216d6ae90c31790f583e66d4d3d5",
+    );
+  });
+
+  it("a successful reply without server_proof is an identity failure", async () => {
+    const srv = net.createServer((sock) => {
+      sock.on("error", () => {});
+      sock.write(JSON.stringify({ challenge: "0123456789abcdef0123456789abcdef", boot_id: "0123456789abcdef" }) + "\n");
+      sock.once("data", () => sock.write('{"type":"reply","seq":0,"t":"1","ok":true}\n{"type":"hello","seq":1,"t":"1","version":1}\n'));
+    });
+    await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
+    client = mk((srv.address() as net.AddressInfo).port);
+    const conns: string[] = [];
+    client.on("conn", (c) => conns.push(c.status));
+    client.start();
+    await until(() => conns.includes("identity_failed"));
+    expect(client.lastHello).toBeUndefined();
+    client.stop();
+    await new Promise<void>((r) => srv.close(() => r()));
+  });
+
+  it("rejects a wrong server_proof: never connected, reports the identity check", async () => {
+    fake = await startFake({ token, proofToken: randomBytes(32).toString("hex") });
+    const logs: string[] = [];
+    client = new StatusdClient({ addr: `127.0.0.1:${fake.port}`, token, backoffMinMs: 20, backoffMaxMs: 80, log: (m) => logs.push(m) });
+    const conns: string[] = [];
+    let hello = false;
+    client.on("conn", (c) => conns.push(c.status));
+    client.on("hello", () => (hello = true));
+    client.start();
+    await until(() => conns.includes("identity_failed"));
+    expect(client.connected).toBe(false);
+    expect(hello).toBe(false);
+    expect(logs.some((l) => l.startsWith("statusd identity check failed"))).toBe(true);
+  });
+
+  it("acts on no line before the server proof: a fake that sends hello first is cut off", async () => {
+    fake = await startFake({ token, helloBeforeProof: true });
+    const lines: string[] = [];
+    client = mk(fake.port);
+    const conns: string[] = [];
+    client.on("conn", (c) => conns.push(c.status));
+    client.on("line", (l) => lines.push(l.type));
+    client.start();
+    await until(() => conns.includes("identity_failed"));
+    expect(client.connected).toBe(false);
+    expect(lines).toEqual([]);
+    expect(client.lastHello).toBeUndefined();
   });
 
   it("reports auth_failed on a wrong token and never becomes connected", async () => {
@@ -108,16 +185,23 @@ describe("StatusdClient", () => {
     // hand-rolled server so we control byte boundaries
     const srv = net.createServer((s) => {
       s.on("error", () => {});
-      s.write('{"type":"hello","seq":0,"t":"1","vers');
-      setTimeout(() => s.write('ion":1}\n'), 30);
-      s.once("data", () => setTimeout(() => {
-        s.write('{"type":"reply","seq":1,"t":"1","ok":true}\n');
+      const ch = "0123456789abcdef0123456789abcdef";
+      // the challenge itself arrives in two pieces
+      s.write(`{"challenge":"${ch}","boo`);
+      setTimeout(() => s.write('t_id":"b-1"}\n'), 30);
+      s.once("data", (d) => setTimeout(() => {
+        const { cnonce } = JSON.parse(d.toString("utf8").trim());
+        s.write(JSON.stringify({ type: "reply", seq: 0, t: "1", ok: true, server_proof: serverProof(token, ch, cnonce, "b-1") }) + "\n");
+        s.write('{"type":"hello","seq":0,"t":"1","vers');
+        setTimeout(() => s.write('ion":1}\n'), 30);
         const big = JSON.stringify({ type: "event", seq: 2, t: "1", id: "big", event: { id: "big", pad: "x".repeat(20000) } }) + "\n";
-        s.write(big.slice(0, 9000));
         setTimeout(() => {
-          s.write(big.slice(9000));
-          s.write('{"type":"state","seq":3,"t":"1","level":1}\n');
-        }, 30);
+          s.write(big.slice(0, 9000));
+          setTimeout(() => {
+            s.write(big.slice(9000));
+            s.write('{"type":"state","seq":3,"t":"1","level":1}\n');
+          }, 30);
+        }, 60);
       }, 60));
     });
     await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
