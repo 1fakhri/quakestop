@@ -11,6 +11,7 @@ import { SETTINGS_SCHEMA } from "@/bridge/validate";
 import { FIELD_LABEL, GROUPS, VETOES, fmtSetting, formFrom, patchOf, shortHash, validateForm, type FieldDef, type FormValues } from "@/lib/settings";
 import { fmtDuration } from "@/lib/validation";
 import { Button } from "./ui";
+import { ConfirmButton } from "./Confirm";
 import { StatusIcon, iconWeight } from "./Status";
 
 type CmdResult = { ok: boolean; status: number; error?: string; detail?: string };
@@ -344,10 +345,18 @@ function Outcome({
           Validation runs started now are recorded under settings hash <code className="rounded-[4px] bg-page/60 px-1 font-mono">{shortHash(phase.hash)}</code>.
         </p>
         <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-2">
-          <Button variant="primary" className="border-ink-3!" onClick={onRun} disabled={runState.busy}>
+          <ConfirmButton
+            variant="primary"
+            className="border-ink-3!"
+            testId="run-validation"
+            disabled={runState.busy}
+            question={<>Replay {fullRun ? <><span className="font-mono">{fullRun.events}</span> recorded events</> : "the validation set"} on the target{fullRun ? <> (about <span className="font-mono">{fmtDuration(fullRun.durationMs)}</span>)</> : null}?</>}
+            confirmLabel="Run validation"
+            onConfirm={onRun}
+          >
             <PlayIcon size={14} weight={iconWeight(14)} aria-hidden />
             Run validation{fullRun ? <span className="font-normal"> · {fullRun.events} events · about {fmtDuration(fullRun.durationMs)}</span> : null}
-          </Button>
+          </ConfirmButton>
           <Link href="/validation" className="text-body text-ink underline decoration-ink-3 underline-offset-2 hover:decoration-ink">
             or run one class on Validation
           </Link>

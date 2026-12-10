@@ -220,8 +220,14 @@ function RunValidation({ set, corpus, blocked, onStart }: { set?: SetEventView[]
   const [error, setError] = useState<string | null>(null);
   const count = (id: string) => set?.filter((e) => e.class === id).length;
   const chosen = set?.filter((e) => e.class !== undefined && picked.includes(e.class)) ?? [];
-  const toggle = (id: string) => setPicked((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]));
+  const toggle = (id: string) => {
+    setArmed(false);
+    setPicked((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]));
+  };
+  // M3: Start run only arms the run; the confirm step starts it
+  const [armed, setArmed] = useState(false);
   const go = async () => {
+    setArmed(false);
     setBusy(true);
     setError(null);
     const r = await onStart(picked);
@@ -231,7 +237,7 @@ function RunValidation({ set, corpus, blocked, onStart }: { set?: SetEventView[]
   };
   return (
     <div className="flex min-w-0 flex-col items-start gap-1">
-      <Popover.Root open={open} onOpenChange={(o) => !blocked && setOpen(o)}>
+      <Popover.Root open={open} onOpenChange={(o) => { if (!blocked) setOpen(o); if (!o) setArmed(false); }}>
         <Popover.Trigger asChild>
           <Button variant="primary" disabled={!!blocked} aria-describedby={blocked ? "run-blocked" : undefined}>
             <PlayIcon size={14} weight={iconWeight(14)} aria-hidden />
@@ -268,11 +274,29 @@ function RunValidation({ set, corpus, blocked, onStart }: { set?: SetEventView[]
               <p className="text-body text-ink-2">
                 <span className="font-mono text-ink">{chosen.length}</span> events · about <span className="font-mono text-ink">{fmtDuration(setDurationMs(chosen, corpus))}</span>
               </p>
-              <Button variant="primary" onClick={go} disabled={busy || picked.length === 0}>
-                {busy && <CircleNotchIcon size={14} weight={iconWeight(14)} aria-hidden />}
-                Start run
-              </Button>
+              {!armed && (
+                <Button variant="primary" onClick={() => setArmed(true)} disabled={busy || picked.length === 0}>
+                  {busy && <CircleNotchIcon size={14} weight={iconWeight(14)} aria-hidden />}
+                  Start run
+                </Button>
+              )}
             </div>
+            {armed && (
+              <div data-testid="run-confirm" role="group" aria-label="Confirm the run" className="mt-3 flex flex-col gap-2 rounded-control border border-control-border px-3 py-2.5">
+                <p className="text-body text-ink">
+                  Replay <span className="font-mono">{chosen.length}</span> recorded {chosen.length === 1 ? "event" : "events"} on the target, one after another (about{" "}
+                  <span className="font-mono">{fmtDuration(setDurationMs(chosen, corpus))}</span>)?
+                </p>
+                <div className="flex items-center gap-2">
+                  <Button variant="primary" onClick={go} disabled={busy} autoFocus>
+                    Start run
+                  </Button>
+                  <Button variant="ghost" onClick={() => setArmed(false)} disabled={busy}>
+                    Back
+                  </Button>
+                </div>
+              </div>
+            )}
             {error && (
               <p role="alert" className="mt-2 flex items-start gap-1.5 text-body text-ink">
                 <WarningIcon size={14} weight={iconWeight(14)} className="mt-0.5 shrink-0 text-serious" aria-hidden />

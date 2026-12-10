@@ -380,26 +380,33 @@ const server = net.createServer((sock) => {
   }, 2000);
   sock.on("close", () => clearTimeout(authTimer));
   let buf = "";
+  let closed = false; // after a refusal nothing more in the buffer is evaluated
+  const refuse = (error: string) => {
+    send(sock, "reply", { ok: false, error });
+    closed = true;
+    buf = "";
+    sock.end();
+  };
   sock.on("data", (d) => {
+    if (closed) return;
     buf += d.toString("utf8");
-    if (!authed.has(sock) && buf.length > MAX_AUTH_LINE && buf.indexOf("\n") < 0) {
-      send(sock, "reply", { ok: false, error: "E_SIZE" });
-      sock.end();
-      return;
-    }
+    if (!authed.has(sock) && buf.length > MAX_AUTH_LINE && buf.indexOf("\n") < 0) return refuse("E_SIZE");
     if (buf.length > MAX_LINE && buf.indexOf("\n") < 0) {
       send(sock, "reply", { ok: false, error: "E_SIZE" });
       sock.end();
       return;
     }
     let i: number;
-    while ((i = buf.indexOf("\n")) >= 0) {
+    while (!closed && (i = buf.indexOf("\n")) >= 0) {
       const raw = buf.slice(0, i);
       buf = buf.slice(i + 1);
       let msg: any;
       try {
         msg = JSON.parse(raw);
       } catch {
+        // a non-JSON line fails: before auth it is a failed answer; after auth a bad command
+        if (!authed.has(sock)) return refuse("E_AUTH");
+        send(sock, "reply", { ok: false, error: "E_CMD" });
         continue;
       }
       if (!authed.has(sock)) {
@@ -423,8 +430,7 @@ const server = net.createServer((sock) => {
           for (const e of ring) send(sock, "event", { id: e.id, event: e });
           for (const p of PROCESSES) send(sock, "process", p);
         } else {
-          send(sock, "reply", { ok: false, error: "E_AUTH" });
-          sock.end();
+          return refuse("E_AUTH"); // nothing after a failed answer is evaluated
         }
         continue;
       }

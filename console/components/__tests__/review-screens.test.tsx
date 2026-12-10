@@ -103,6 +103,11 @@ describe("SettingsForm", () => {
     expect(ok).toHaveTextContent(/applied · revision 4/i);
     expect(ok).toHaveTextContent("3f2a9c1e0b7d");
     fireEvent.click(within(ok).getByRole("button", { name: /run validation/i }));
+    // M3: the banner's Run validation asks first; only the confirm starts the replays
+    expect(onValidate).not.toHaveBeenCalled();
+    const confirm = within(ok).getByTestId("run-validation-confirm");
+    expect(confirm).toHaveTextContent("Replay 75 recorded events on the target (about 3 h 08 m)?");
+    fireEvent.click(within(confirm).getByRole("button", { name: "Run validation" }));
     await waitFor(() => expect(onValidate).toHaveBeenCalledTimes(1));
   });
 
@@ -212,6 +217,20 @@ describe("ValidationTable", () => {
 const SET = { set_id: "validation", events: CORPUS.map((c) => ({ id: c.id, expected: c.id.startsWith("ls") ? "stop" : "no_stop", class: c.class })) };
 
 describe("Validation screen", () => {
+  it("Start run asks before any replay starts (M3)", async () => {
+    const { cmd } = withStore(live({ corpus: CORPUS }), <ValidationScreen />, (p) => (p.startsWith("/api/sets/") ? SET : undefined));
+    fireEvent.click(await screen.findByRole("button", { name: /run validation/i }));
+    fireEvent.click(await screen.findByRole("button", { name: "Start run" }));
+    expect(cmd).not.toHaveBeenCalled();
+    const confirm = await screen.findByTestId("run-confirm");
+    expect(confirm).toHaveTextContent(/Replay 4 recorded events on the target/);
+    fireEvent.click(within(confirm).getByRole("button", { name: "Back" }));
+    expect(screen.queryByTestId("run-confirm")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Start run" }));
+    fireEvent.click(within(screen.getByTestId("run-confirm")).getByRole("button", { name: "Start run" }));
+    await waitFor(() => expect(cmd).toHaveBeenCalledWith("validate", ["validation"]));
+  });
+
   it("shows the empty state before any run, with what a run does and how long it takes", async () => {
     withStore(live({ corpus: CORPUS }), <ValidationScreen />, (p) => (p.startsWith("/api/sets/") ? SET : undefined));
     expect(await screen.findByText("No validation run yet")).toBeInTheDocument();
