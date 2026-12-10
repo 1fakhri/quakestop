@@ -1,5 +1,7 @@
 "use client";
-// Process state marks (M26): running = a filled 6 px dot that ticks with the 1 Hz heartbeat; expected not running
+// Process state marks (M26): running = a filled 6 px dot; it ticks at 1 Hz while the target link is live (P3: the
+// tick says the link to statusd is live, not that this process answered; the state is the supervisor's last report,
+// sent on every change). Expected not running
 // (run-once processes between runs, optional binaries not installed) = a dashed circle; faults = the status icon.
 import type { StatusKind } from "@/lib/types";
 import { StatusIcon, STATUS_TINT } from "./Status";
@@ -18,7 +20,11 @@ export function ProcStatePill({ kind, label, stale = false }: { kind: StatusKind
   return (
     <span data-status={kind} data-mark={mark} className={`inline-flex min-h-5 items-center gap-1.5 rounded-full ${mark === "fault" && !stale ? `px-2 ${STATUS_TINT[kind]} text-ink` : "text-ink-2"}`}>
       {mark === "running" ? (
-        <span aria-hidden className={`h-1.5 w-1.5 shrink-0 rounded-full bg-ink-2 ${stale ? "" : "qs-heartbeat"}`} />
+        <span
+          aria-hidden
+          title={stale ? "Last reported running; the target link is down" : "Ticks while the target link is live. The state is the supervisor’s last report, not a per-process heartbeat."}
+          className={`h-1.5 w-1.5 shrink-0 rounded-full bg-ink-2 ${stale ? "" : "qs-heartbeat"}`}
+        />
       ) : mark === "fault" ? (
         stale ? null : <StatusIcon kind={kind} size={12} />
       ) : (

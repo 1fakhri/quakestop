@@ -140,6 +140,14 @@ export function ProcessesScreen({ procs }: { procs: ProcsInfo }) {
           <p className="mt-3 text-body text-ink-2">
             Roles and restart policy from the shipped <span className="font-mono">{procs.source}</span>; priorities, PIDs and states are what the target reports.
           </p>
+          {processes.length > 0 && (
+            <p data-testid="proc-dot-note" className="mt-1 flex items-center gap-1.5 text-body text-ink-2">
+              <span aria-hidden className="h-1.5 w-1.5 shrink-0 rounded-full bg-ink-2" />
+              {phase === "stale"
+                ? "Target link down: states are the last the supervisor reported."
+                : "The dot ticks while the target link is live. Each state is the supervisor’s last report, sent on every change, not a per-process heartbeat."}
+            </p>
+          )}
         </Panel>
 
         <div className="order-first flex min-w-0 flex-col gap-4 lg:order-none">
