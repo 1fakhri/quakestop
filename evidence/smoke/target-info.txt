@@ -1,0 +1,62 @@
+# captured 2026-12-10T19:45:28Z (host clock, UTC) over ssh qnx
+$ uname -a
+QNX quakestop 8.0.0 2026/10/30-09:10:05EDT x86pc x86_64
+$ pidin info
+CPU:X86_64 Release:8.0.0  FreeMem:1867MB/2047MB BootTime:Dec 10 19:40:35 UTC 2026
+Processes: 21, Threads: 115
+Processor1: 721582 Intel 686 F6M183S1 2421MHz FPU 
+Processor2: 721582 Intel 686 F6M183S1 2421MHz FPU 
+$ pidin -f an
+     pid name                                                                             
+       1 /proc/boot/procnto-smp-instr                                                     
+   16387 proc/boot/slogger2                                                               
+   28676 proc/boot/pci-server                                                             
+   49157 proc/boot/devc-ser8250                                                           
+   57351 proc/boot/ksh                                                                    
+   61446 proc/boot/fsevmgr                                                                
+   65544 proc/boot/devb-eide                                                              
+  131081 system/bin/random                                                                
+  143370 system/bin/pipe                                                                  
+  155659 system/bin/devc-pty                                                              
+  159756 system/bin/dumper                                                                
+  163853 system/bin/io-sock                                                               
+  225297 system/bin/dhcpcd                                                                
+  249871 system/bin/sshd                                                                  
+  253966 system/bin/qconn                                                                 
+  258064 system/bin/mqueue                                                                
+  282643 system/bin/io-usb-otg                                                            
+ 2052098 system/bin/sshd-session                                                          
+ 2064402 system/bin/sshd-session                                                          
+ 2064404 bin/sh                                                                           
+ 2068501 proc/boot/pidin                                                                  
+
+# captured after the smoke run 2026-12-10T20:04:57Z
+$ pidin -p 1 arg   (procnto: no -P, so the default 64)
+     pid Arguments
+       1 procnto-smp-instr -mr -d 0777 -u 0777 
+$ grep -E "PermitRootLogin|PasswordAuthentication|UsePAM" /system/etc/ssh/sshd_config   (no PermitRootLogin line: OpenSSH default prohibit-password)
+UsePAM yes
+PasswordAuthentication no
+$ ssh with keyboard-interactive/password only (expected refusal)
+root@127.0.0.1: Permission denied (publickey,keyboard-interactive).
+$ cut -d: -f1,2 /etc/shadow; cat /etc/passwd
+root:*
+root:x:0:0:root:/data/home/root:/bin/sh
+sshd:x:15:15:sshd:/data/var/chroot/sshd:/bin/false
+$ df -h /data /system; ls -l /data/quakestop
+/dev/hd0t179                1.0G       43M      988M       5%  /data/          
+/dev/hd0t178                 76M       57M       19M      75%  /system/        
+total 60
+drwxr-xr-x  2 root root      4096 2026-12-10 19:45 bin
+drwxr-xr-x  6 root root      4096 2026-12-10 19:45 corpus
+-rw-r--r--  1 root root      1020 2026-12-10 19:45 line.conf
+drwxr-xr-x  2 root root      4096 2026-12-10 19:45 model
+-rw-r--r--  1 root root      1322 2026-12-10 19:45 policy.conf
+-rw-r--r--  1 root root      4676 2026-12-10 19:45 procs.conf
+-rw-------  1 root root        74 2026-12-10 19:45 qs.env
+drwxr-x---  2 1002 quakestop 4096 2026-12-10 19:45 run
+-rwxr-xr-x  1 root root       244 2026-12-10 19:45 settings.conf.default
+-rwxr-xr-x  1 root root      3546 2026-12-10 19:45 start.sh
+drwxr-xr-x  2 root root      4096 2026-12-10 19:45 tests
+$ command -v nc
+nc: not found
