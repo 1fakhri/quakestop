@@ -13,6 +13,7 @@ import { budgetValues } from "@/lib/budget";
 import { KIND_LABEL, LEVEL_LABEL, assetLabel, assetStatus } from "@/lib/status";
 import { fmtRel, fmtS, fmtUs } from "@/lib/format";
 import { CLASS_LABEL } from "@/lib/validation";
+import { NEAR_KM, labelReason, networkOf, noVoteReason, type NetworkView } from "@/lib/network";
 import type { EventWaves, StoredEvent } from "@/lib/types";
 import { EventTimeline } from "../EventTimeline";
 import { BudgetBar } from "../BudgetBar";
@@ -144,6 +145,13 @@ function Review({ ev, waves, onRetryWaves, phase, onReplay }: {
   const processes = Object.values(s.processes);
   const budget = budgetValues(ev.budget);
   const warning = ev.budget?.warning_s;
+  const settings = (s.hello?.settings ?? {}) as Record<string, unknown>;
+  const voteK = typeof ev.vote?.k === "number" ? ev.vote.k : typeof settings.vote_k === "number" ? settings.vote_k : 2;
+  const windowS = typeof settings.vote_window_s === "number" ? settings.vote_window_s : 3;
+  const mmiStop = typeof settings.mmi_stop === "number" ? settings.mmi_stop : 4;
+  const net = useMemo(() => networkOf(w, m.picks, voteK), [w, m.picks, voteK]);
+  const noVote = !m.decision ? noVoteReason(net, windowS) : undefined;
+  const whyLabel = lvl === 0 ? labelReason(w, mmiStop) : undefined;
 
   const [replay, setReplay] = useState<{ busy: boolean; error?: string }>({ busy: false });
   const validating = s.runs.some((r) => r.status === "running");
@@ -171,6 +179,7 @@ function Review({ ev, waves, onRetryWaves, phase, onReplay }: {
   const title = corpusTitle(ev.corpus_id, s.corpus);
   const mag = w?.mag ?? (typeof ev.mag === "number" ? ev.mag : undefined);
   const sub = [
+    title?.place && title.site ? `site: ${title.site}` : undefined,
     mag !== undefined ? `M${mag.toFixed(1)} (catalogue)` : undefined,
     w?.origin_time ? `origin ${w.origin_time.slice(0, 19).replace("T", " ")} UTC` : undefined,
     w?.class ? CLASS_LABEL[w.class] ?? w.class : undefined,
@@ -249,14 +258,26 @@ function Review({ ev, waves, onRetryWaves, phase, onReplay }: {
                 )}
               </dl>
             ) : (
-              <>
-                <p className="text-em text-ink">No decision: the detector did not reach slow or stop.{expected && <span className="text-ink-2"> Expected: {expected === "stop" ? "stop" : "no stop"}.</span>}</p>
-                <p className="mt-1 text-body text-ink-2">
-                  {m.picks.length > 0 ? `${m.picks.length} ${m.picks.length === 1 ? "station" : "stations"} triggered; the vote and the intensity estimate stayed below the slow threshold.` : "No station triggered."}
+              <div data-testid="no-decision">
+                <p className="text-em text-ink">
+                  No action{expected === "no_stop" ? ", as labelled" : expected === "stop" ? ": the label was stop, so this is a miss" : ""}. The detector made no decision: it did not reach slow or stop.
                 </p>
-              </>
+                <p className="mt-1 text-body text-ink-2">
+                  {noVote ?? (net && net.triggered > 0
+                    ? `${net.triggered} of ${net.n} stations triggered; the vote and the intensity estimate stayed below the slow threshold.`
+                    : m.picks.length > 0
+                      ? `${m.picks.length} ${m.picks.length === 1 ? "station" : "stations"} triggered; the vote and the intensity estimate stayed below the slow threshold.`
+                      : "No station triggered.")}
+                </p>
+                {whyLabel && <p data-testid="label-reason" className="mt-1 text-body text-ink-2">{whyLabel}</p>}
+              </div>
             )}
           </Panel>
+          {net && (
+            <Panel title="Seismic network" meta={<span>distances to the site</span>}>
+              <Network net={net} site={w?.site} windowS={windowS} mode={s.hello?.mode} />
+            </Panel>
+          )}
           <Panel title="Budget">
             {budget ? (
               <>
@@ -322,9 +343,63 @@ function Citation({ ev, waves }: { ev: StoredEvent; waves: Load<EventWaves> }) {
           </span>
           {licences.length > 0 && <span className="min-w-0 max-w-full truncate text-ink-2" title={licences.join(" · ")}>{licences.join(" · ")}</span>}
           {retrieved.length > 0 && <span className="text-ink-2">retrieved {retrieved.join(", ")}</span>}
+          {w?.place && w.place_source_url && (
+            <span className="text-ink-2">
+              place:{" "}
+              <a href={w.place_source_url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-ink underline decoration-ink-3 underline-offset-2 hover:decoration-ink">
+                {/geofon/.test(w.place_source_url) ? "GEOFON" : /usgs/.test(w.place_source_url) ? "USGS ComCat" : "catalogue"}
+                <ArrowSquareOutIcon size={12} weight={iconWeight(12)} aria-hidden />
+              </a>
+            </span>
+          )}
         </>
       )}
     </section>
+  );
+}
+
+/** Typical crustal P-wave speed, for the sparse-network caption's travel-time estimate (stated in the caption). */
+const P_KM_S = 6;
+
+function Network({ net, site, windowS, mode }: { net: NetworkView; site?: string; windowS: number; mode?: "dense" | "sparse" }) {
+  const siteName = site ?? "the site";
+  const epi = net.stations.map((x) => x.epi_km).filter((x): x is number => x !== undefined);
+  const nearestEpi = epi.length ? Math.min(...epi) : undefined;
+  return (
+    <div data-testid="network" data-sparse={net.sparse || undefined}>
+      <p className="text-body text-ink">
+        <span className="font-mono">{net.near}</span> of <span className="font-mono">{net.n}</span> stations within <span className="font-mono">{NEAR_KM} km</span> of {siteName}
+        {net.nearestKm !== undefined && <> · nearest <span className="font-mono">{net.nearestKm.toFixed(1)} km</span></>}
+      </p>
+      <ul className="mt-2 flex flex-col gap-1 text-body">
+        {net.stations.map((st) => (
+          <li key={st.station} className="flex items-baseline justify-between gap-3">
+            <span className="min-w-0 truncate">
+              <span className="font-mono text-ink">{st.station}</span>{" "}
+              <span className="font-mono text-ink-2">{st.site_km !== undefined ? `${st.site_km.toFixed(1)} km` : "–"}</span>
+            </span>
+            <span className="shrink-0 text-ink-2">{st.rel !== undefined ? <>triggered <span className="font-mono text-ink">{fmtRel(st.rel)}</span></> : "no trigger in this event"}</span>
+          </li>
+        ))}
+      </ul>
+      <p className="mt-2 text-body text-ink-2">
+        {mode === "sparse" ? (
+          <>Mode: on-site (sparse), each station can decide on its own first seconds of P wave.</>
+        ) : (
+          <>Mode: vote, <span className="font-mono">{net.voteK}</span> of <span className="font-mono">{net.n}</span> stations within <span className="font-mono">{windowS} s</span>.</>
+        )}
+        {net.sparse && (
+          <span data-testid="sparse-caption" className="mt-1 block text-ink">
+            Sparse network: fewer than <span className="font-mono">{net.voteK}</span> stations near {siteName}.{" "}
+            {nearestEpi !== undefined ? (
+              <>The P wave needs about <span className="font-mono">{Math.round(nearestEpi / P_KM_S)} s</span> (at {P_KM_S} km/s) to reach the nearest station, <span className="font-mono">{nearestEpi.toFixed(0)} km</span> from the epicentre, so a site nearer the epicentre than that gets little or no warning.</>
+            ) : (
+              <>Detection waits for the P wave to reach a distant station, so a site nearer the epicentre gets little or no warning.</>
+            )}
+          </span>
+        )}
+      </p>
+    </div>
   );
 }
 
