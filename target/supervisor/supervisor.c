@@ -563,7 +563,9 @@ int main(int argc, char **argv)
         size_t len = info.msglen < (ssize_t)sizeof msg ? (size_t)info.msglen : sizeof msg;
         uid_t euid;
         pid_t spid;
-        if (msg.type == _IO_CONNECT) {                 /* root, statusd, or an asset (its ALIVE pulses only) */
+        if (msg.type == _IO_CONNECT) {                 /* root, statusd, or an asset (its ALIVE pulses only). Defence in
+                                                        * depth only: QNX 8.0's name_open sends no _IO_CONNECT; every
+                                                        * message is checked by sender_ok, ALIVE per pulse (KL-10) */
             struct _client_info ci;
             qs_uids_t u;
             qs_uids_default(&u);

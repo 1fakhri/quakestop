@@ -55,8 +55,10 @@
  *    QS_PC_TICK: a CLOCK_MONOTONIC timer (timer_create, SIGEV_PULSE at -p) every 20 ms on a side
  *    connection to the same channel steps the physics and the watchdog. The core integrates the
  *    monotonic clock, so an extra tick pulse from anyone only adds a step (harmless).
- *    _IO_CONNECT (name_open) is replied EOK only for root, the detector uid and the service uid
- *    (qs_ok_asset_peer; EPERM otherwise), disconnect pulses detach, other messages ENOSYS.
+ *    The per-pulse check is H1's enforcement: on QNX 8.0 name_open() sends no _IO_CONNECT, so any uid
+ *    holding PROCMGR_AID_CONNECTION connects, and its pulses are dropped here (security-review KL-10).
+ *    An _IO_CONNECT (a system that does send one) is replied EOK only for root, the detector uid and
+ *    the service uid (qs_ok_asset_peer; EPERM otherwise); disconnect pulses detach, other messages ENOSYS.
  *  - Liveness: QS_PC_ALIVE (QS_ALIVE_* bits: latched level, event on, watchdog) every 500 ms straight to
  *    qs/supervisor at the supervisor's priority (64), for its stall watch (security gate 1, N3). The
  *    main thread sends the pulses itself; a helper thread at FIFO 64 (above a non-root 63 spinner, below
@@ -655,7 +657,8 @@ int main(int argc, char **argv)
         }
         recv_fail = 0;
         if (rcvid == 0) handle_pulse(&msg.pulse, wall, mono);
-        else if (msg.type == _IO_CONNECT) {    /* name_open(): root, the detector, statusd only (H1) */
+        else if (msg.type == _IO_CONNECT) {    /* defence in depth only: never reached on QNX 8.0, whose name_open
+                                                * sends no _IO_CONNECT; the per-pulse check above is H1 (KL-10) */
             struct _client_info ci;
             if (ConnectClientInfo(info.scoid, &ci, 0) == 0 && qs_ok_asset_peer((long)ci.cred.euid, &g_uids))
                 MsgReply(rcvid, EOK, NULL, 0);

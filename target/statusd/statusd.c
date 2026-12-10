@@ -902,8 +902,8 @@ static void on_signal(int s) { (void)s; g_stop = 1; }
 
 /* Senders on qs/statusd (common/qs_senders.h): connection from root or a QuakeStop uid, then each
  * status type from its producer only (root may send any). QS_ST_CMD (qsctl): root only.
- * The euid comes from ConnectClientInfo, checked at _IO_CONNECT and at every message (a raw
- * ConnectAttach that skips _IO_CONNECT is checked at its first message); a non-root euid is cached
+ * The euid comes from ConnectClientInfo, checked at every message: that is the enforcement, since QNX
+ * 8.0's name_open sends no _IO_CONNECT (KL-10; the _IO_CONNECT check runs only where one is sent); a non-root euid is cached
  * per scoid, a root one is re-read every time (see sender_info). Refused senders get EPERM and are
  * logged once per pid. */
 #define SND_CACHE 64

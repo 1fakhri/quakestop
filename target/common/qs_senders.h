@@ -22,11 +22,16 @@
  *               supervisor's aborted end is root); PROCESS, DRILL, BUDGET (reserved) root only; CMD
  *               (qsctl, run as root) root only.
  *   supervisor  any message on qs/supervisor: root or the service uid (statusd's commands and copies).
- *               QS_PC_ALIVE: an asset uid only (and the supervisor matches the pid it spawned); so
- *               _IO_CONNECT also takes the asset uids (N3).
- *   connect     _IO_CONNECT on qs/detector: root, writer, service, forecaster; on qs/asset/<id>: root,
- *               detector, service (H1). qs/statusd: qs_ok_statusd_peer. Pulses are checked again
- *               per pulse (a raw ConnectAttach skips _IO_CONNECT).
+ *               QS_PC_ALIVE: an asset uid only (and the supervisor matches the pid it spawned).
+ *   connect     H1 is enforced PER PULSE / PER MESSAGE (ConnectClientInfo on the sender's scoid, by its
+ *               uid at send time): on QNX 8.0 name_open() sends the server no _IO_CONNECT, so ANY uid
+ *               holding PROCMGR_AID_CONNECTION can connect to qs/detector, qs/asset/<id>,
+ *               qs/forecaster, qs/supervisor and qs/statusd, and its pulses and messages are then
+ *               dropped (security-review KL-10). The *_peer functions below are the connect-time
+ *               rules for a system that does send _IO_CONNECT (defence in depth; never reached on
+ *               QNX 8.0): qs/detector root, writer, service, forecaster; qs/asset/<id> root,
+ *               detector, service; qs/supervisor root, service, the asset uids; qs/statusd
+ *               qs_ok_statusd_peer.
  * A uid field set to -1 matches nobody (root still matches where allowed). */
 #ifndef QS_SENDERS_H
 #define QS_SENDERS_H
@@ -41,12 +46,14 @@ int  qs_ok_asset_pulse(int code, int value, long euid, const qs_uids_t *u);
 int  qs_ok_detector_pulse(int code, long euid, const qs_uids_t *u);
 int  qs_ok_forecaster_pulse(int code, long euid, const qs_uids_t *u);
 int  qs_ok_statusd_peer(long euid, const qs_uids_t *u);       /* connect, before the type is known */
-/* _IO_CONNECT (name_open) on qs/detector and qs/asset/<id> (H1): only the uids that send to them */
+/* _IO_CONNECT on qs/detector and qs/asset/<id>: only the uids that send to them. Defence in depth: QNX 8.0's
+ * name_open sends no _IO_CONNECT, so H1's enforcement is the per-pulse check (qs_ok_*_pulse, KL-10). */
 int  qs_ok_detector_peer(long euid, const qs_uids_t *u);     /* root, writer, service, forecaster */
 int  qs_ok_asset_peer(long euid, const qs_uids_t *u);        /* root, detector, service */
 int  qs_ok_status(int type, long euid, const qs_uids_t *u);   /* QS_ST_* incl. QS_ST_CMD */
 int  qs_ok_supervisor(long euid, const qs_uids_t *u);              /* any message (commands, status copies) */
-/* _IO_CONNECT on qs/supervisor: root, statusd, or an asset (its QS_PC_ALIVE, N3); assets may only pulse */
+/* _IO_CONNECT on qs/supervisor: root, statusd, or an asset (its QS_PC_ALIVE, N3); assets may only pulse.
+ * Never reached on QNX 8.0 (no _IO_CONNECT): every message is checked by qs_ok_supervisor, ALIVE per pulse. */
 int  qs_ok_supervisor_peer(long euid, const qs_uids_t *u);
 int  qs_ok_supervisor_pulse(int code, long euid, const qs_uids_t *u);   /* QS_PC_ALIVE: an asset uid only */
 /* M4 (run 2): an asset uid speaks for one asset only. order[0..n) are the asset ids in procs.conf

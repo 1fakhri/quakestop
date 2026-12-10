@@ -29,8 +29,9 @@
  *    pulses from its FIFO 60 station thread, and a normal channel would run this thread at 60; here
  *    every forecaster instruction runs at -p. Pulses QS_PC_TRIGGER / QS_PC_DECISION are accepted only
  *    from the detector's effective uid (-d, default QS_UID_DETECTOR 1003; not root), checked with
- *    ConnectClientInfo at every pulse (common/qs_senders.h); _IO_CONNECT from any other uid gets
- *    EPERM. The detector opens this link after its own drop, so it connects as 1003.
+ *    ConnectClientInfo at every pulse (common/qs_senders.h): that is H1's enforcement, since QNX 8.0's
+ *    name_open sends no _IO_CONNECT and any uid holding PROCMGR_AID_CONNECTION connects (KL-10); an
+ *    _IO_CONNECT, where a system sends one, gets EPERM from any other uid. The detector opens this link after its own drop, so it connects as 1003.
  *  - outputs: QS_PC_ESCALATE is a MsgSendPulse on the qs_link connection to qs/detector (never
  *    blocks); QS_ST_FORECAST goes to qs/statusd through a qs_link (bounded MsgSend, drop-oldest).
  *    Both link threads run at -p too (nothing the forecaster does runs above 20).
@@ -301,7 +302,8 @@ static void *control_thread(void *arg)
             log_out(log, n);
             continue;
         }
-        if (msg.type == _IO_CONNECT) {                          /* name_open() by the detector's qs_link */
+        if (msg.type == _IO_CONNECT) {                          /* defence in depth only: never reached on QNX 8.0
+                                                                 * (no _IO_CONNECT); the per-pulse check is H1 (KL-10) */
             if (sender_is_detector(info.scoid, QS_PC_TRIGGER)) MsgReply(rcvid, EOK, NULL, 0);
             else MsgError(rcvid, EPERM);
             continue;
