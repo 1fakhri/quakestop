@@ -122,7 +122,7 @@ export function CommandSummary({ assets, live, eventHref, stale = false }: { ass
   return (
     <div data-testid="command-summary" className="flex flex-wrap items-center gap-x-5 gap-y-2 text-body">
       {sent.length === 0 ? (
-        <span className="text-ink-2">{live ? "No commands in this event yet." : "No event in this session."} Commands are listed in the order QNX sent them.</span>
+        <span className="text-ink-2">{live ? (live.phase === "running" ? "No commands in this event yet." : "No commands in this event.") : "No event in this session."} Commands are listed in the order QNX sent them.</span>
       ) : (
         <>
           <span className="text-ink-2">
