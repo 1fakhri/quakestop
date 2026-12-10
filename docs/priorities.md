@@ -4,7 +4,7 @@ This is the single source for the layout. The numbers live in `target/include/qs
 
 **The stop path runs in the privileged band** (security gate 1, H1). procnto's `-P` (default 64; the QSTI's `procnto-smp-instr` line passes none) leaves priorities 1–63 to any process, root or not. A non-root process spinning at FIFO 63 on every CPU would starve anything at or below 63. So everything a stop needs runs above 63, where only a process with `PROCMGR_AID_PRIORITY` can go:
 
-**detector 70 > station_rm 68 > replayer 67 > assets 65 > supervisor 64 > (unprivileged band) statusd 30 > telemetry 25 > forecaster 20 > statusd wave reader 18 > qs_hog 15 > log threads 10.**
+**detector 70 > station_rm 68 > replayer 67 > assets 65 > supervisor 64 (+ each asset's qs/supervisor-open helper) > (unprivileged band) statusd 30 > telemetry 25 > forecaster 20 > statusd wave reader 18 > qs_hog 15 > log threads 10.**
 
 | prio | who | why there |
 |---|---|---|
@@ -12,7 +12,7 @@ This is the single source for the layout. The numbers live in `target/include/qs
 | 68 | station_rm (resmgr pool, health timer) | It feeds the detector. Below the detector so a busy feed never delays a decision. |
 | 67 | replayer (replay loop) | It stands in for the sensor feed (station_rm's writer). |
 | 65 | asset_ctl ×5 (control loop, tick timer; plus a helper thread at 64 that only runs name_open of qs/supervisor) | It acts on the decision within one tick, below the detector so a decision is never preempted by its own effect. |
-| 64 | supervisor | Above all the load it must survive (statusd, the forecaster, the hog, any local non-root spinner), so restarts and drill faults land on time. Below the stop path, so supervising never preempts a decision. |
+| 64 | supervisor (and each asset's helper thread that only runs the qs/supervisor `name_open`) | Above all the load it must survive (statusd, the forecaster, the hog, any local non-root spinner), so restarts and drill faults land on time. Below the stop path, so supervising never preempts a decision. |
 | 30 | statusd (main, worker, network) | The operator's view and commands. Responsive under the hog; never competes with the stop path. |
 | **25** | **telemetry: every qs_link / status sender thread** (`QS_TELEMETRY_PRIO`): detector→statusd/forecaster/assets, asset_ctl→statusd, station_rm→statusd, replayer→statusd/detector, statusd→supervisor, supervisor→statusd/assets | These threads carry status lines, the drill evidence and the re-open (`name_open`) of a restarted peer. The pulses themselves (decisions, heartbeats, ticks, resets) are sent by the caller's own thread at the receiver's priority, not by the link thread. Above the hog, the console and the drills keep flowing under its load. Below statusd, so telemetry cannot starve the operator. MsgSend is bounded (200 ms) and the queues are drop-oldest, so a stuck peer costs only queue slots. |
 | 20 | forecaster, its control channel and its two qs_link threads | The AI escalation. It is advisory: the vote decides without it. |

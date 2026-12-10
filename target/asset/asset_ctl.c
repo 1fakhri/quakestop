@@ -166,7 +166,10 @@ static void *sup_open_thread(void *arg)
 {
     (void)arg;
     for (;;) {
-        if (sem_wait(&g_sup_sem) == -1) continue;      /* EINTR */
+        if (sem_wait(&g_sup_sem) == -1) {              /* EINTR; anything else must not spin at 64 (N4) */
+            if (errno != EINTR) { struct timespec t = { 0, 100000000L }; nanosleep(&t, NULL); }
+            continue;
+        }
         if (atomic_load_explicit(&g_sup_state, memory_order_acquire) != SUP_REQ) continue;
         int c = name_open(QS_CH_SUPERVISOR, 0);
         if (c == -1) atomic_store_explicit(&g_sup_err, errno, memory_order_relaxed);
@@ -679,6 +682,7 @@ int main(int argc, char **argv)
             } else if (st == SUP_REQ && !sup_pend_logged && !sup_logged && mono >= sup_req_at + SUP_RETRY_NS) {
                 log_text("asset: qs/supervisor open pending for over 2 s (it has not answered the connect)");   /* M2: once */
                 sup_pend_logged = 1;
+                sup_logged = 1;                        /* N2: a later success logs 'reopened', a later failure stays silent */
             }
         }
         if (mono >= next_alive) {              /* the supervisor's stall watch: straight to it, not via statusd */
