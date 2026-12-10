@@ -6,9 +6,10 @@
 //   Line idle, the decision moment, all safe and the last-event strip; Events titles; Event review (Ridgecrest);
 //   the replay picker; Validation after a real dev run (the empty chart state); Processes (the dot note).
 // Seeded (file names start with "seeded-", and a visible chip on the page says what was seeded):
-//   - Event review of Cianjur: an event record written into the bridge store, built from the committed detector core's
-//     host run on the Cianjur recording (shipped settings: dense, 2 of 3): GE.BBJI triggers at origin + 14.50 s and
-//     again at + 18.23 s; no second station inside 3 s, no decision. The fake target cannot replay Cianjur.
+//   - Event review of Cianjur: two event records written into the bridge store, built from the committed detector
+//     core's host run on the Cianjur recording (shipped settings: dense, 2 of 3): the earthquake's event, where only
+//     GE.BBJI triggers (origin + 14.50 s and + 18.23 s), no second station inside 3 s, no decision; and the separate
+//     event a later GE.UGM trigger opens (+ 57.79 s and + 62.46 s), also level 0. The fake target cannot replay Cianjur.
 //   - Validation chart: a run written into the store from host-run results (QS_HOST_RESULTS: one JSON line per
 //     validation event, {event_id, expected, got_level, warning_s}); skipped when the variable is not set.
 //
@@ -34,21 +35,26 @@ const env = { QS_BRIDGE_DB: db, QS_STATUSD_ADDR: STATUSD };
 
 // ---------------------------------------------------------------- seeded records
 function seedCianjur(store: Store): string {
-  // a replay "now": origin at replay start + 5 s, picks at origin + the host run's trigger times
+  // a replay "now": origin at replay start + 5 s, picks at origin + the host run's trigger times. The host run (and the
+  // committed host_replay tool) shows two events in the recording: GE.BBJI (the earthquake's own event) and, later,
+  // GE.UGM, which opens a separate event; both close at level 0.
   const startMs = Date.now() - 600_000;
   const originNs = BigInt(startMs + 5000) * 1_000_000n;
   const at = (s: number) => (originNs + BigInt(Math.round(s * 1e9))).toString();
-  const id = `ev-${startMs + 5000 + 14500}-seeded`;
-  store.upsertEvent({
-    id, source: "replay", corpus_id: "hero-cianjur-20221121", started_at: startMs + 5000 + 14500,
-    picks: [{ station: "GE.BBJI", t: at(14.5) }, { station: "GE.BBJI", t: at(18.23) }],
-    // statusd closes every event with its final budget: wave_s (first trigger - origin, the host run's 14.50 s),
-    // the event.conf link delay (40 ms), no vote_s without a decision
-    budget: { wave_s: 14.5, link_ms: 40, vote_s: null as unknown as number, decide_to_cmd_us: {} },
-    forecast: [], commands: [], final_level: 0, escalated_by_ai: false, mode_fallback: false, settings_rev: 0,
+  const ev = (first: number, station: string, again: number) => ({
+    id: `ev-${startMs + 5000 + Math.round(first * 1000)}-seeded`, source: "replay" as const, corpus_id: "hero-cianjur-20221121",
+    started_at: startMs + 5000 + Math.round(first * 1000),
+    picks: [{ station, t: at(first) }, { station, t: at(again) }],
+    // statusd closes every event with its final budget: wave_s (first trigger - origin), the event.conf link delay
+    // (40 ms), no vote_s without a decision
+    budget: { wave_s: first, link_ms: 40, vote_s: null as unknown as number, decide_to_cmd_us: {} },
+    forecast: [], commands: [], final_level: 0 as const, escalated_by_ai: false, mode_fallback: false, settings_rev: 0,
     label: "no_stop", mag: 5.49, name: "Cianjur", site_mode: "fixed", dev_fixture: true,
   });
-  return id;
+  const quake = ev(14.5, "GE.BBJI", 18.23);
+  store.upsertEvent(quake);
+  store.upsertEvent(ev(57.79, "GE.UGM", 62.46));
+  return quake.id;
 }
 
 function seedHostRun(store: Store, path: string): string {
@@ -155,13 +161,13 @@ try {
     const p = pages[w];
     await p.goto(`${BASE}/events`);
     await connected(p);
-    await p.getByText(/Ridgecrest Earthquake Sequence/).filter({ visible: true }).first().waitFor({ timeout: 20000 });
+    await p.getByText(/18km W of Searles Valley/).filter({ visible: true }).first().waitFor({ timeout: 20000 });
     await sleep(500);
     await shot(p, `events-places-${w}`);
   }
 
   // ---- Event review: the Ridgecrest dev replay (real path), then the seeded Cianjur record
-  await desk.getByText(/Ridgecrest Earthquake Sequence/).filter({ visible: true }).first().click();
+  await desk.getByText(/18km W of Searles Valley/).filter({ visible: true }).first().click();
   await desk.getByTestId("event-level").waitFor({ timeout: 20000 });
   await sleep(1200);
   await shot(desk, "event-review-ridgecrest-1440", true);
@@ -179,6 +185,8 @@ try {
     await shot(p, `seeded-event-review-cianjur-${w}`, true);
   }
 
+  // QS_WOW_ONLY_LINE_EVENTS=1: stop here (Line, picker, Events, Event review), for a re-shoot of those screens only
+  if (process.env.QS_WOW_ONLY_LINE_EVENTS === "1") throw new Error("SKIP_REST");
   // ---- Validation: a real dev run of the Local stop class (one recording replays, the rest are refused)
   await desk.goto(`${BASE}/validation`);
   await connected(desk);
@@ -228,6 +236,9 @@ try {
   await desk.getByTestId("proc-dot-note").waitFor({ timeout: 20000 });
   await sleep(500);
   await shot(desk, "processes-dot-note-1440");
+} catch (e) {
+  if (!(e instanceof Error && e.message === "SKIP_REST")) throw e;
+  console.error("  (validation and processes skipped: QS_WOW_ONLY_LINE_EVENTS=1)");
 } finally {
   await browser.close();
   await stopAll();

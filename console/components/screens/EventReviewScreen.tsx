@@ -13,7 +13,7 @@ import { budgetValues } from "@/lib/budget";
 import { KIND_LABEL, LEVEL_LABEL, assetLabel, assetStatus } from "@/lib/status";
 import { fmtRel, fmtS, fmtUs } from "@/lib/format";
 import { CLASS_LABEL } from "@/lib/validation";
-import { NEAR_KM, labelReason, networkOf, noVoteReason, type NetworkView } from "@/lib/network";
+import { NEAR_KM, labelReason, networkOf, noVoteReason, siblingEvents, type NetworkView, type SiblingEvent } from "@/lib/network";
 import type { EventWaves, StoredEvent } from "@/lib/types";
 import { EventTimeline } from "../EventTimeline";
 import { BudgetBar } from "../BudgetBar";
@@ -152,6 +152,10 @@ function Review({ ev, waves, onRetryWaves, phase, onReplay }: {
   const net = useMemo(() => networkOf(w, m.picks, voteK), [w, m.picks, voteK]);
   const noVote = !m.decision ? noVoteReason(net, windowS) : undefined;
   const whyLabel = lvl === 0 ? labelReason(w, mmiStop) : undefined;
+  const siblings = useMemo(
+    () => siblingEvents(ev, s.events, s.corpus.find((c) => c.id === ev.corpus_id)?.duration_s),
+    [ev, s.events, s.corpus],
+  );
 
   const [replay, setReplay] = useState<{ busy: boolean; error?: string }>({ busy: false });
   const validating = s.runs.some((r) => r.status === "running");
@@ -269,6 +273,7 @@ function Review({ ev, waves, onRetryWaves, phase, onReplay }: {
                       ? `${m.picks.length} ${m.picks.length === 1 ? "station" : "stations"} triggered; the vote and the intensity estimate stayed below the slow threshold.`
                       : "No station triggered.")}
                 </p>
+                {siblings.length > 0 && <Siblings siblings={siblings} />}
                 {whyLabel && <p data-testid="label-reason" className="mt-1 text-body text-ink-2">{whyLabel}</p>}
               </div>
             )}
@@ -355,6 +360,22 @@ function Citation({ ev, waves }: { ev: StoredEvent; waves: Load<EventWaves> }) {
         </>
       )}
     </section>
+  );
+}
+
+/** Later (or earlier) events the same replay of this recording opened: said plainly, each linked. */
+function Siblings({ siblings }: { siblings: SiblingEvent[] }) {
+  return (
+    <ul data-testid="sibling-events" className="mt-1 flex flex-col gap-1 text-body text-ink-2">
+      {siblings.map((x) => (
+        <li key={x.id}>
+          {x.t_s >= 0 ? "Later" : "Earlier"} in the same recording, a trigger at <span className="font-mono text-ink">{x.stations.join(", ")}</span> (
+          <span className="font-mono">{x.fromOrigin ? `origin ${x.t_s < 0 ? "−" : "+"}${Math.abs(x.t_s).toFixed(1)} s` : `${x.t_s < 0 ? "−" : "+"}${Math.abs(x.t_s).toFixed(1)} s after this event’s first trigger`}</span>) opened a{" "}
+          <Link href={`/events/${encodeURIComponent(x.id)}`} className="text-ink underline decoration-ink-3 underline-offset-2 hover:decoration-ink">separate event</Link>
+          {x.level === 0 ? ", which closed with no action." : `, which closed at ${x.level === 2 ? "stop" : "slow"}.`}
+        </li>
+      ))}
+    </ul>
   );
 }
 
