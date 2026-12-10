@@ -21,17 +21,26 @@ QuakeStop reads the seismometers near a metro line, decides from the first secon
 - **Console:** Next.js on the host, connected to `statusd` on the target over an authenticated TCP link. Screens: Line, Timing, Settings, Validation, Events, Processes & drills.
 
 ## Run it
-Requirements: QNX SDP 8.0 (`qcc`) on Windows; the QNX 8.0 QSTI for x86_64, run in QEMU/KVM inside a WSL2 Ubuntu 24.04 distro (`qnx-ubuntu`); Git Bash, Node.js and pnpm.
+**You need:** Windows with QNX SDP 8.0 (`qcc`) and the QNX 8.0 Quick Start Target Image (QSTI) for x86_64, both from the QNX Software Center; a WSL2 Ubuntu 24.04 distro named `qnx-ubuntu` (QEMU uses KVM when `/dev/kvm` is present); Git Bash, Node.js, pnpm and uv. QuakeStop runs on the QSTI in QEMU: no hardware.
 
-One-time setup:
-1. `wsl.exe -d qnx-ubuntu -u root -- bash /mnt/c/.../app/scripts/wsl-setup.sh` installs QEMU, socat and the build tools, and creates the SSH key `/root/.ssh/qs_qnx` and the SSH alias `qnx` (127.0.0.1:2222).
-2. Install that public key on the target once: open the QEMU serial console (`socat - UNIX-CONNECT:/root/qsti/qemu/serial.sock`), log in, and append the key to the target's `/root/.ssh/authorized_keys`. Check with `ssh qnx uname -a` in WSL.
-3. Nothing to do for the token: if `app/.env` is missing, `run-quakestop.sh` creates it from `.env.example` with a fresh random `QS_TOKEN`, readable by your user only and never printed.
-4. `cd console && pnpm install && pnpm build`, then `scripts/build-target.sh qnx` (`qcc`, `-Werror`, output in `target/build/qnx/`).
+Run the commands below from `app/` in Git Bash, except where it says WSL. `<app>` is this folder's path seen from WSL, for example `/mnt/c/src/quakestop`.
 
-**Run:** `scripts/run-quakestop.sh` (or `./run-quakestop.sh` in `app/`). It boots QEMU if needed, checks SSH, deploys the build and the replay events if they changed, starts the supervisor on the target, then starts the bridge and the console on 127.0.0.1 and prints a one-time console link (http://127.0.0.1:4310/#k=…). `scripts/run-quakestop.sh stop` stops everything.
+**Once**
+1. **WSL tools and the SSH key:** `wsl.exe -d qnx-ubuntu -u root -- bash <app>/scripts/wsl-setup.sh`. It installs QEMU, socat and the build tools, creates the key `/root/.ssh/qs_qnx` and the SSH alias `qnx` (127.0.0.1:2222). It is safe to re-run.
+2. **Boot the QSTI:** `wsl.exe -d qnx-ubuntu -u root -- bash <app>/scripts/qemu-run.sh`. It boots the image in the background with a copy-on-write overlay (the downloaded image is never written). Set `QSTI_SRC` to the folder holding the QSTI's `disk-qemu.vmdk` if it isn't in the default SDP location.
+3. **Put the key on the target (the only manual step):** in WSL as root, `cat /root/.ssh/qs_qnx.pub` and copy the line. Open the target's serial console with `socat - UNIX-CONNECT:/root/qsti/qemu/serial.sock`, press Enter, log in as root, and run:
+   ```
+   mkdir -p /root/.ssh && chmod 700 /root/.ssh
+   echo '<the public key line>' >> /root/.ssh/authorized_keys && chmod 600 /root/.ssh/authorized_keys
+   ```
+   Leave with Ctrl+C. Check from WSL: `ssh qnx uname -a` prints the target's QNX version.
+4. **Fetch the recordings:** in `corpus/`, `uv run qs-corpus build --set sets/hero.json --out out/hero` (the demo events) and `uv run qs-corpus build --set sets/validation.json --out out/` (the 75-event validation set). They download from the public FDSN services and are cached.
+5. **Build:** `scripts/build-target.sh qnx` (`qcc` from SDP 8.0, `-Werror`, output in `target/build/qnx/`), then `cd console && pnpm install && pnpm build`.
 
-**Smoke test:** `scripts/smoke.sh` builds, deploys and runs the on-target tests (`target/tests/target_smoke.sh`: station_rm, detector, assets, statusd, supervisor and drills, forecaster; about 30 min). It then drives QuakeStop through the console's API: the Ridgecrest replay must stop the line, the Napa replay must not, and `drill all` must reach the same decision as the clean run. The last line is `SMOKE OK <commit>`.
+**Every time**
+- **Run:** `scripts/run-quakestop.sh`. It boots QEMU if it isn't running, checks SSH (and says how to fix it if it fails), deploys the build and the demo events with `scripts/deploy-target.sh` when they changed, starts the supervisor on the target, then starts the bridge and the console on 127.0.0.1. It prints a one-time console link (http://127.0.0.1:4310/#k=…): open it, pick **Replay event ▸**, and replay M7.1 Searles Valley. The token in `app/.env` is created on the first run, readable by your user only and never printed. `scripts/run-quakestop.sh stop` stops everything.
+- **Quick smoke:** `scripts/smoke.sh --no-target-tests`. It builds, deploys and starts QuakeStop, then checks through the console's API that the Ridgecrest replay stops the line (decision level 2, a train at 0 km/h, the timing budget stored), the Napa replay doesn't, and `drill all` reaches the same decision as the clean run. It skips the 30-minute on-target unit tests. The last line is `SMOKE OK <commit>`.
+- **Full smoke:** `scripts/smoke.sh` adds the on-target tests (`target/tests/target_smoke.sh`: station_rm, detector, assets, statusd, supervisor and drills, forecaster; about 30 min). `--sections "2"` runs one section, for example section 2, whose case H runs four non-root threads at FIFO 63 on every CPU through a stop and compares the decision time with the clean run.
 
 **Validation:** on QNX, from the console's Validation screen, or `scripts/deploy-target.sh --set validation` then `node scripts/smoke-api.mjs --validate validation` while QuakeStop runs. On the host, `scripts/build-target.sh host` replays the same 75 events through the same detector and forecaster C cores (gcc in WSL).
 
@@ -39,7 +48,7 @@ One-time setup:
 
 ## QNX evidence
 - **On-target logs and results:** [[NEEDS REAL: on-target evidence folder in the repo (app/evidence/: smoke log ending SMOKE OK, the 75-event validation results, drill results) | user/QNX run]]
-- **In the video:** the QNX terminal at 0:50 (`uname -a`, `pidin` with the priorities, the `/dev/qs/station` devices, the named channels) and the drill with a restarted process at 1:20.
+- **In the video:** the QNX terminal at 0:50 (`uname -a`, `pidin` with the priorities, the `/dev/qs/station` devices, the named channels), the non-root FIFO 63 spinner case at 1:12, and the drill with a restarted process at 1:27.
 - **In the code:** the section below maps each QNX mechanism to its file and function.
 
 ## Where QNX is used
