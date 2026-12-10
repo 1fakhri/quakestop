@@ -94,6 +94,7 @@ export function ConfirmButton({ children, question, consequence, confirmLabel, o
           sideOffset={8}
           avoidCollisions
           collisionPadding={padding}
+          aria-label={`Confirm: ${confirmLabel}`}
           className="z-50 w-[min(400px,calc(100vw-24px))] rounded-panel border border-control-border bg-raised p-4"
         >
           <ConfirmBar

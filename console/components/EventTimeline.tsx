@@ -417,7 +417,7 @@ function TraceStrip({ st, start, from, to, color, label, quiet = false }: { st?:
       flush();
       ctx.stroke();
       // a plain decimal, never an exponent: "±0.00015 m/s²"
-      const amp = `±${scale < 0.01 ? String(Number(scale.toPrecision(2))) : scale.toFixed(scale < 1 ? 3 : 2)} m/s²${quiet ? " · auto-scaled" : ""}`;
+      const amp = `±${scale < 0.01 ? String(Number(scale.toPrecision(2))) : scale.toFixed(scale < 1 ? 3 : 2)} m/s²`;
       ctx.font = "11px var(--font-geist-mono), ui-monospace, monospace";
       const tw = ctx.measureText(amp).width;
       ctx.fillStyle = "rgba(21,23,26,0.85)";
@@ -443,7 +443,8 @@ function TraceStrip({ st, start, from, to, color, label, quiet = false }: { st?:
     <>
       <canvas ref={canvas} className="block h-full w-full rounded-[4px]" role="img" aria-label={placed ? `${label} vertical acceleration from the recording${quiet ? ", no trigger, auto-scaled" : ""}` : `${label}: no recording`} />
       {placed && quiet && (
-        <span data-testid="strip-quiet" className="label-micro absolute left-1.5 top-1 rounded-[3px] bg-panel px-1">no trigger · auto-scaled</span>
+        // bottom-left, clear of the amplitude chip in the top-right corner
+        <span data-testid="strip-quiet" className="label-micro absolute bottom-1 left-1.5 rounded-[3px] bg-panel px-1">no trigger · auto-scaled</span>
       )}
       {!placed && (
         <span className="absolute inset-0 flex items-center justify-center text-body text-ink-3">
