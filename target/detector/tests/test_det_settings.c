@@ -116,6 +116,20 @@ static void heartbeat_rule(void)
     }
     CHECK(first_off == 21);                                                                  /* 2.1 s */
     CHECK(QS_DET_NO_STATION_NS == 2000000000ull && QS_DET_HB_STALL_NS == 150000000ull);
+    /* What an asset sees (target_smoke §2 F): station_rm dies at T, its devices reopen at T + 3.15 s, the
+     * heartbeat thread ticks every 50 ms. The heartbeats go on through the 2 s grace, then stop until the
+     * reopen: ONE gap of dead time - grace (1.15 s here, not >= 2 s), = (withheld periods + 1) x 50 ms. The
+     * target measured exactly this: gap 1149.8 ms, hb_withheld=22. */
+    uint64_t reopen = T + 3150 * MS, last_hb = 0, max_gap = 0;
+    int withheld = 0;
+    for (uint64_t t = T - 1000 * MS; t <= T + 6000 * MS; t += 50 * MS) {
+        uint64_t open_seen = t < T ? t : t < reopen ? T : t;
+        if (!qs_det_heartbeat_ok(t, t, open_seen, NULL)) { withheld++; continue; }
+        if (last_hb && t - last_hb > max_gap) max_gap = t - last_hb;
+        last_hb = t;
+    }
+    CHECK(withheld == 22 && max_gap == 1150 * MS && max_gap == (uint64_t)(withheld + 1) * 50 * MS);
+    CHECK(max_gap > 200 * MS);                                  /* still trips the assets' 200 ms watchdog */
 }
 
 int main(void)
