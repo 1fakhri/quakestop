@@ -55,7 +55,7 @@ if ! mkdir "$LOCK" 2>/dev/null; then
 fi
 echo $$ >"$LOCK/pid.$$" && mv -f "$LOCK/pid.$$" "$LOCK/pid"    # whole or absent, never half-written
 mkdir -p "$TMP"
-chmod 755 "$TMP"     # the detector (uid 1003) and the forecaster (1002) read $TMP/settings.conf after their drop
+chmod 755 "$TMP"     # the detector (uid 1003) and the forecaster (1007) read $TMP/settings.conf after their drop
 # asset_ctl drops to uid 1005 before it opens /qs_asset_<id>: a snapshot an older root-run controller left
 # cannot be opened (no resume). Remove root-owned ones; a live 1005-owned one is left for the restart.
 for f in /dev/shmem/qs_asset_*; do [ -f "$f" ] && [ -O "$f" ] && rm -f "$f"; done
@@ -278,7 +278,7 @@ write_conf() { # write_conf <file> [key=value ...]: defaults + overrides
         echo "mode=dense"; echo "event_close_s=20"
         for kv in "$@"; do echo "$kv"; done
     } >"$f"
-    chmod 644 "$f"       # read after the drop (detector uid 1003, forecaster 1002)
+    chmod 644 "$f"       # read after the drop (detector uid 1003, forecaster 1007)
 }
 
 # det_case <label> <event> <replay_s> <hook>: runs one case; <hook> is called with the phase
@@ -909,14 +909,15 @@ section5() {
     fi
     # every child the supervisor spawned (as root) reports the uid/gid it dropped to (their stdout is
     # the supervisor's: this log). Only the supervisor stays root.
-    for pat in "statusd: start .* uid=1002 gid=1002 |statusd 1002/1002" \
-               "detector: start .* uid=1003 gid=1002 |detector 1003/1002" \
+    U5=${QS_SERVICE_UID:-1002}; G5=${QS_SERVICE_GID:-1002}   # procs.conf's, checked by deploy-target.sh
+    for pat in "statusd: start .* uid=$U5 gid=$G5 |statusd $U5/$G5" \
+               "detector: start .* uid=1003 gid=$G5 |detector 1003/$G5" \
                "station_rm: .* uid 1004 gid 1004\$|station_rm 1004/1004" \
                "asset: start .* uid=1005 gid=1005 |asset_ctl 1005/1005" \
-               "forecaster: start .* uid=1007 gid=1002 |forecaster 1007/1002"; do
+               "forecaster: start .* uid=1007 gid=$G5 |forecaster 1007/$G5"; do
         re=${pat%|*}; who=${pat##*|}
         if grep -Eq "$re" "$S5/sup.log"; then ok "supervisor child dropped root: $who"
-        elif [ "$who" = "forecaster 1007/1002" ] && [ "$FC" != pass ]; then :
+        elif [ "$who" = "forecaster 1007/$G5" ] && [ "$FC" != pass ]; then :
         else bad "supervisor child $who: no start line with that uid/gid"; grep -E "${re%% .*}" "$S5/sup.log" | head -2 | sed 's/^/       /'; fi
     done
     na=$(grep -Ec "asset: start .* uid=1005 gid=1005 " "$S5/sup.log")

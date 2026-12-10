@@ -123,6 +123,7 @@ static int g_prio = 60;
 static int g_verbose;
 static volatile sig_atomic_t g_stop;
 static _Atomic uint32_t g_hb_sent, g_hb_late, g_hb_withheld, g_pulse_fail, g_pulse_dropped;
+static _Atomic uint32_t g_tick_gone;     /* TICKs from a sender already gone: dropped without a note */
 static _Atomic uint64_t g_progress;     /* station loop's last pass (qs_now_ns) */
 static qs_uids_t g_uids;                /* -u: the service uid allowed (with root) to ESCALATE / SETTINGS */
 static long g_run_uid = QS_UID_DETECTOR, g_run_gid = QS_GID_SERVICE;   /* -U / -G: the drop */
@@ -419,6 +420,10 @@ static void *control_thread(void *arg)
             int cerr;
             if ((msg.pulse.code == QS_PC_ESCALATE || msg.pulse.code == QS_PC_SETTINGS || msg.pulse.code == QS_PC_TICK) &&
                 !pulse_sender_ok(&msg.pulse, &euid, &cerr)) {
+                /* A TICK whose sender is already gone (the replayer exits right after its last tick,
+                 * so ConnectClientInfo fails) is dropped silently: a dead sender cannot be a forger and
+                 * a tick carries no command. Any other refusal is logged and noted. */
+                if (msg.pulse.code == QS_PC_TICK && cerr != 0) { atomic_fetch_add(&g_tick_gone, 1); continue; }
                 pulse_dropped(&msg.pulse, euid, cerr);
                 continue;
             }
@@ -831,10 +836,10 @@ int main(int argc, char **argv)
     }
     pthread_mutex_lock(&g_mu);
     log_text("detector: exit events=%u decisions=%u esc_accepted=%u esc_rejected=%u spike_vetoes=%u glitch_vetoes=%u hb_sent=%u"
-             " hb_late=%u hb_withheld=%u pulse_fail=%u pulse_dropped=%u statusd_dropped=%u outq_dropped=%u log_dropped=%u",
+             " hb_late=%u hb_withheld=%u pulse_fail=%u pulse_dropped=%u tick_gone=%u statusd_dropped=%u outq_dropped=%u log_dropped=%u",
              g_det.events, g_det.decisions, g_det.esc_accepted, g_det.esc_rejected, g_det.vetoes, g_det.glitch_vetoes,
              atomic_load(&g_hb_sent), atomic_load(&g_hb_late), atomic_load(&g_hb_withheld), atomic_load(&g_pulse_fail),
-             atomic_load(&g_pulse_dropped), qs_link_dropped(g_statusd), g_det.q_dropped, atomic_load(&g_log_dropped));
+             atomic_load(&g_pulse_dropped), atomic_load(&g_tick_gone), qs_link_dropped(g_statusd), g_det.q_dropped, atomic_load(&g_log_dropped));
     pthread_mutex_unlock(&g_mu);
     atomic_store(&g_log_final, 1);         /* the log thread writes the rest and stops */
     for (int i = 0; i < 50 && !atomic_load(&g_log_done); i++) {

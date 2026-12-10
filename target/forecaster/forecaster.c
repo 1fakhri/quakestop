@@ -28,9 +28,9 @@
  *    ("qs/forecaster"), MsgReceive. The channel is fixed-priority on purpose: the detector sends its
  *    pulses from its FIFO 60 station thread, and a normal channel would run this thread at 60; here
  *    every forecaster instruction runs at -p. Pulses QS_PC_TRIGGER / QS_PC_DECISION are accepted only
- *    from root or the detector's effective uid (-d, default QS_UID_DETECTOR 1003), checked with
+ *    from the detector's effective uid (-d, default QS_UID_DETECTOR 1003; not root), checked with
  *    ConnectClientInfo at every pulse (common/qs_senders.h); _IO_CONNECT from any other uid gets
- *    EPERM. (Root: the detector opens this link before its own drop.)
+ *    EPERM. The detector opens this link after its own drop, so it connects as 1003.
  *  - outputs: QS_PC_ESCALATE is a MsgSendPulse on the qs_link connection to qs/detector (never
  *    blocks); QS_ST_FORECAST goes to qs/statusd through a qs_link (bounded MsgSend, drop-oldest).
  *    Both link threads run at -p too (nothing the forecaster does runs above 20).
@@ -287,7 +287,7 @@ static void *control_thread(void *arg)
             if (code != QS_PC_TRIGGER && code != QS_PC_DECISION) continue;
             if (!sender_is_detector(msg.pulse.scoid, code)) {
                 if (atomic_fetch_add(&g_pulse_dropped, 1) < 8)
-                    printf("forecaster: pulse %d value %d dropped: sender is not the detector (root or euid %ld only)\n", code,
+                    printf("forecaster: pulse %d value %d dropped: sender is not the detector (euid %ld only)\n", code,
                            msg.pulse.value.sival_int, g_uids.detector);
                 continue;
             }

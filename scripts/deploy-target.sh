@@ -33,10 +33,10 @@
 #   QS_WSL_DIST       WSL distro      (default qnx-ubuntu)
 #   QS_SERVICE_UID    statusd service uid (default 1002; owner of run/)
 #   QS_SERVICE_GID    statusd service gid (default 1002; group of run/, added to /etc/group as quakestop).
-#                     The detector runs as uid 1003 in this group (procs.conf -G 1002) to read
-#                     run/settings.conf (0640): change both together.
-# uids (target/include/qs_proto.h; numeric, no /etc/passwd entries needed): replayer 1001, statusd and
-# forecaster 1002, detector 1003, station_rm 1004, asset_ctl 1005, qs_hog 1006. Each process but the
+#                     The detector (uid 1003, procs.conf -G 1002) and the forecaster (uid 1007, -g 1002)
+#                     run in this group to read run/settings.conf (0640): change them together (checked).
+# uids (target/include/qs_proto.h; numeric, no /etc/passwd entries needed): replayer 1001, statusd
+# 1002, detector 1003, station_rm 1004, asset_ctl 1005, qs_hog 1006, forecaster 1007. Each process but the
 # supervisor drops root itself after setup; only the quakestop group needs a name.
 set -euo pipefail
 DRY=0
@@ -96,10 +96,13 @@ done
 # procs.conf must match QS_SERVICE_UID / QS_SERVICE_GID: statusd drops to -u SUID -g SGID (it owns
 # run/), and the detector (-G) and the forecaster (-g) read run/settings.conf (0640) through group SGID.
 PROCS="$HERE/target/conf/procs.conf"
-procs_arg() { # procs_arg <role> <flag> <value>: does that role's line carry "<flag> <value>"?
-  grep -E "^proc .*role=$1( |\$)" "$PROCS" | grep -Eq -- " $2 $3( |\$)"
+procs_arg() { # procs_arg <role> <flag> <value>: does EVERY line of that role carry "<flag> <value>"?
+  local lines
+  lines=$(grep -E "^proc .*role=$1( |\$)" "$PROCS") || return 1
+  ! printf '%s\n' "$lines" | grep -Evq -- " $2 $3( |\$)"
 }
-for chk in "statusd -u $SUID" "statusd -g $SGID" "detector -G $SGID" "forecaster -g $SGID"; do
+# the detector (SETTINGS) and the assets (RESET) take those pulses only from their -u: it must be statusd's uid
+for chk in "statusd -u $SUID" "statusd -g $SGID" "detector -G $SGID" "forecaster -g $SGID" "detector -u $SUID" "asset -u $SUID"; do
   # shellcheck disable=SC2086
   set -- $chk
   procs_arg "$1" "$2" "$3" || { echo "target/conf/procs.conf: the $1 line has no '$2 $3' (QS_SERVICE_UID=$SUID, QS_SERVICE_GID=$SGID): fix one or the other" >&2; exit 1; }

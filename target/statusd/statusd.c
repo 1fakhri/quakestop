@@ -353,6 +353,13 @@ static int write_conf(const qs_det_settings_t *s, uint32_t rev, char *why, size_
     snprintf(tmp, sizeof tmp, "%s.tmp", g_conf);
     int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0640);   /* group 1002: the detector and the forecaster read it */
     if (fd == -1) { snprintf(why, wcap, "cannot write settings.conf (%s)", strerror(errno)); return -1; }
+    /* 0640 exactly, whatever the umask (which only removes bits) or an older tmp file's mode */
+    if (fchmod(fd, 0640) == -1) {
+        snprintf(why, wcap, "cannot chmod settings.conf (%s)", strerror(errno));
+        close(fd);
+        unlink(tmp);
+        return -1;
+    }
     ssize_t w = write(fd, text, (size_t)n);
     int bad = w != n || fsync(fd) == -1;
     int e = errno;
@@ -1059,9 +1066,10 @@ int main(int argc, char **argv)
     timer_t timer;
     if (timer_create(CLOCK_MONOTONIC, &ev, &timer) == -1) { perror("statusd: timer_create"); return 1; }
 
-    /* ---- threads (explicit SCHED_FIFO) while still root: a non-root process may be refused
-     * real-time scheduling. Only the main thread takes SIGINT/SIGTERM. The worker waits for g_ready
-     * so no command runs before the uid drop. */
+    /* ---- threads (explicit SCHED_FIFO 30 / 18; non-root could create them too: 1..63 is unprivileged
+     * under procnto's default -P 64). Created before the drop so that the network thread is up with
+     * the socket; only the main thread takes SIGINT/SIGTERM. The worker waits for g_ready so no
+     * command runs before the uid drop. */
     sigset_t blk;
     sigemptyset(&blk);
     sigaddset(&blk, SIGINT);

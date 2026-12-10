@@ -121,9 +121,12 @@ set +e
 # host side only: the deploy below stops the target's supervisor itself, so SSH is tried once per smoke
 bash "$HERE/scripts/run-quakestop.sh" stop --host-only 2>&1 | tee "$LOG/stop.log"
 # a pid file is no proof: a stale one (or one run-quakestop no longer owns, which it leaves alone) must
-# not let a foreign listener through. After the stop both ports must be free.
+# not let a foreign listener through. After the stop both ports must be free. stop sends TERM and
+# returns; the bridge and console close their sockets asynchronously, so each port gets about 5 s.
 for pp in "console:$(envval QS_CONSOLE_PORT 4310)" "bridge:$(envval QS_BRIDGE_PORT 4311)"; do
   name="${pp%%:*}" p="${pp#*:}"
+  n=0
+  while listening "$p" && [ $n -lt 10 ]; do sleep 0.5; n=$((n + 1)); done
   if listening "$p"; then
     set -e
     die "127.0.0.1:$p ($name port) is still in use after stopping run-quakestop.sh's processes: something else holds it; stop it, then run the smoke again"
