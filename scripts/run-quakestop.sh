@@ -15,6 +15,7 @@
 #                                                     (also ./run-quakestop.sh in app/)
 #        scripts/run-quakestop.sh stop     stops the bridge and console started here, then the
 #                                          target's supervisor (and its children)
+#        scripts/run-quakestop.sh stop --host-only   the bridge and console only (no ssh)
 #   --no-start    target part without step 5 (scripts/smoke.sh runs the on-target tests in between)
 #   --no-console  skip step 6 (the target only)
 # Environment (else app/.env, else the default): QS_WSL_DIST (qnx-ubuntu), QS_SSH_HOST (qnx),
@@ -119,16 +120,17 @@ target_part() {
 }
 
 # ------------------------------------------------------------------ arguments
-MODE=start DEPLOY=auto INNER=0 START=yes CONSOLE=yes
+MODE=start DEPLOY=auto INNER=0 START=yes CONSOLE=yes HOSTONLY=0
 for a in "$@"; do
   case "$a" in
     stop) MODE=stop ;;
+    --host-only) HOSTONLY=1 ;;
     --deploy) DEPLOY=yes ;;
     --no-deploy) DEPLOY=no ;;
     --no-start) START=no ;;
     --no-console) CONSOLE=no ;;
     --target-only) INNER=1 ;;
-    -h|--help) sed -n '2,24p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,23p' "$0"; exit 0 ;;
     *) fail "unknown argument: $a (see --help)" ;;
   esac
 done
@@ -144,6 +146,12 @@ stop_host() {
   pid="$(cat "$f")"
   rm -f "$f"
   [[ "$pid" =~ ^[0-9]+$ ]] || return 0
+  # a stale pid file (reboot, crash) may name an unrelated process now: kill only our own command
+  local cmd; cmd="$(tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null || true)"
+  case "$1:$cmd" in
+    bridge:*pnpm*bridge*|console:*pnpm*next*) ;;
+    *) [ -n "$cmd" ] && say "$1: pid $pid is no longer ours (${cmd:0:60}...): left alone"; return 0 ;;
+  esac
   case "$(uname -s)" in
     MINGW*|MSYS*|CYGWIN*)
       local w; w="$(cat "/proc/$pid/winpid" 2>/dev/null || true)"
@@ -153,7 +161,8 @@ stop_host() {
   esac
   return 0
 }
-if [ "$MODE" = stop ]; then stop_host console; stop_host bridge; fi
+if [ "$MODE" = stop ]; then stop_host console; stop_host bridge; [ "$HOSTONLY" -eq 1 ] && exit 0; fi
+[ "$HOSTONLY" -eq 0 ] || fail "--host-only goes with stop"
 
 if [ "$MODE" = start ]; then
   [ -f "$HERE/.env" ] || fail "app/.env missing: cp .env.example .env and set QS_TOKEN (32+ random characters)"

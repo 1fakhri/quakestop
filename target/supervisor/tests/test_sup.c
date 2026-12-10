@@ -756,6 +756,7 @@ static void drill_all_with(const char *conf)
     CHECK(F.ds[0].phase == QS_DRILL_START && !strncmp(F.ds[0].detail, "baseline: reused", 16));
     CHECK(drill_end(&e) && e.result == QS_DRILL_FAIL && !strcmp(e.detail, "level 2=2, dt +25.0 ms, 3/3 safe; dt > 20 ms"));
     printf("    drill cpu_hog (+25 ms): result fail detail \"%s\"\n", e.detail);
+    CHECK(F.n_rs == 0);                    /* every run here had its START and END: no supervisor end line */
 }
 
 static void drill_all_end_to_end(void) { drill_all_with(CONF_FULL); }
@@ -890,8 +891,11 @@ static void replay_waits_for_assets(void)
     CHECK(qs_sup_command(&SUP, QS_SUP_REPLAY, "hero-napa-72282711", d, sizeof d, NOW, W0 + NOW) == QS_SUP_OK);
     step(S(2));
     CHECK(spawns_of("replayer") == 1);
+    send_replay(QS_REPLAY_START, W0 + NOW, "hero-napa-72282711");
     die("replayer", 0, 0);
+    send_replay(QS_REPLAY_END, W0 + NOW, "hero-napa-72282711");
     step(MS(100));
+    CHECK(F.n_rs == 0);                    /* START and END came from the replayer: nothing from us */
     /* assets never fed: no replay, the run fails with a clear log line */
     F.no_hb = 1;
     CHECK(qs_sup_command(&SUP, QS_SUP_REPLAY, "hero-napa-72282711", d, sizeof d, NOW, W0 + NOW) == QS_SUP_OK);
@@ -915,7 +919,9 @@ static void replay_waits_for_assets(void)
     CHECK(qs_sup_command(&SUP, QS_SUP_REPLAY, "hero-napa-72282711", d, sizeof d, NOW, W0 + NOW) == QS_SUP_OK);
     step(S(3));
     CHECK(spawns_of("replayer") == 2);
+    send_replay(QS_REPLAY_START, W0 + NOW, "hero-napa-72282711");
     die("replayer", 0, 0);
+    send_replay(QS_REPLAY_END, W0 + NOW, "hero-napa-72282711");
     step(MS(100));
     CHECK(F.n_rs == 2 && !qs_sup_busy(&SUP));
 }
@@ -1015,6 +1021,28 @@ static void estimated_t0_not_baseline(void)
     step(S(1));
     CHECK(!qs_sup_busy(&SUP) && SUP.run.rec.t0_est && SUP.run.rec.max_level == 2);
     CHECK(!SUP.have_baseline && logged("not a baseline (t0 estimated"));
+    /* an estimated t0 is not a START: the console gets the aborted end line */
+    CHECK(F.n_rs == 1 && F.rs[0].phase == QS_REPLAY_ABORT && F.rs[0].source == QS_REPLAY_SRC_SUPERVISOR &&
+          logged("aborted (the replayer sent no START status)"));
+}
+
+/* The replayer is spawned but dies before its START status: one aborted end, sent by the supervisor.
+ * A replayer that sent START and END gets none (drill_all_with's runs: F.n_rs stays 0). */
+static void replayer_dies_before_start(void)
+{
+    start_full(CONF_FULL);
+    step(S(3));
+    char d[64];
+    CHECK(qs_sup_command(&SUP, QS_SUP_REPLAY, "hero-ridgecrest-38457511", d, sizeof d, NOW, W0 + NOW) == QS_SUP_OK);
+    for (int i = 0; i < 400 && spawns_of("replayer") == 0; i++) step(QS_SUP_TICK_NS);
+    CHECK(spawns_of("replayer") == 1 && F.n_rs == 0);
+    step(MS(500));
+    die("replayer", 0, 1);                 /* e.g. a corrupt .qsr: exits 1 before START */
+    step(S(1));
+    CHECK(!qs_sup_busy(&SUP) && SUP.run.rec.aborted && !SUP.run.rec.started);
+    CHECK(F.n_rs == 1 && F.rs[0].phase == QS_REPLAY_ABORT && F.rs[0].source == QS_REPLAY_SRC_SUPERVISOR &&
+          !strcmp(F.rs[0].corpus_id, "hero-ridgecrest-38457511"));
+    CHECK(logged("aborted (the replayer sent no START status)"));
 }
 
 /* Drives the faulted run of a single-fault drill with the baseline reused; die_hog: the hog exits
@@ -1283,6 +1311,7 @@ int main(int argc, char **argv)
     TH_RUN(stop_old_timeout_station_rm_back);
     TH_RUN(assets_fed_names_the_asset);
     TH_RUN(estimated_t0_not_baseline);
+    TH_RUN(replayer_dies_before_start);
     TH_RUN(drill_fault_not_in_effect);
     TH_RUN(drill_duration_checked);
     TH_DONE();

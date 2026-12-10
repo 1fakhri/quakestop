@@ -35,7 +35,9 @@
 #   QS_SERVICE_GID    statusd service gid (default 1002; group of run/, added to /etc/group as quakestop)
 set -euo pipefail
 DRY=0
-if [ "${1:-}" = --dry-run ]; then DRY=1; shift; fi
+ARGS=()                                   # --dry-run may come anywhere; the rest keep their order
+for a in "$@"; do if [ "$a" = --dry-run ]; then DRY=1; else ARGS+=("$a"); fi; done
+set -- ${ARGS[@]+"${ARGS[@]}"}
 
 case "$DRY:$(uname -s)" in
   0:MINGW*|0:MSYS*|0:CYGWIN*)

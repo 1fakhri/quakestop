@@ -33,6 +33,20 @@ TMP=${TMPDIR:-/tmp}/qs_smoke.$$
 PASS=0
 FAIL=0
 PIDS=""
+
+# one run at a time: an orphan left by a dropped ssh session must not overlap a re-run
+LOCK=$QS/.smoke.lock
+if ! mkdir "$LOCK" 2>/dev/null; then
+    op=$(cat "$LOCK/pid" 2>/dev/null)
+    if [ -n "$op" ] && kill -0 "$op" 2>/dev/null; then
+        echo "  FAIL another target_smoke.sh (pid $op) is running: wait for it, or kill $op and run again"
+        echo "== 0 passed, 1 failed, 0 known discrepancies =="
+        exit 1
+    fi
+    rm -rf "$LOCK"                      # stale: its owner is gone
+    mkdir "$LOCK" || { echo "  FAIL cannot create $LOCK"; echo "== 0 passed, 1 failed, 0 known discrepancies =="; exit 1; }
+fi
+echo $$ >"$LOCK/pid"
 mkdir -p "$TMP"
 
 S4_CONF=""          # section 4: run/settings.conf to restore on every exit path
@@ -49,10 +63,10 @@ s4_restore() {      # statusd is already stopped here (cleanup kills it first)
 cleanup() {
     for p in $PIDS; do kill "$p" 2>/dev/null; done
     s4_restore
-    rm -rf "$TMP"
+    rm -rf "$TMP" "$LOCK"
 }
 trap cleanup EXIT
-trap 'exit 130' INT TERM
+trap 'exit 130' INT TERM HUP
 
 bg() { PIDS="$PIDS $1"; }   # remember a background pid for cleanup
 

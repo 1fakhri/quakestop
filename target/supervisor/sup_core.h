@@ -137,8 +137,9 @@ typedef struct {
     void (*process_status)(void *ctx, const qs_process_status_t *m);
     void (*drill_status)(void *ctx, const qs_drill_status_t *m);
     void (*log)(void *ctx, const char *line);
-    /* a replay run that ended before its replayer was spawned (preparation failed, or the operator's
-     * stop): QS_REPLAY_ABORT from QS_REPLAY_SRC_SUPERVISOR, so statusd still sends `replay` end */
+    /* a replay run that ended with no START and no END status from its replayer (preparation failed,
+     * the operator's stop, or a replayer that died before START): QS_REPLAY_ABORT from
+     * QS_REPLAY_SRC_SUPERVISOR, so statusd still sends the `replay` end line */
     void (*replay_status)(void *ctx, const qs_replay_status_t *m);
 } qs_sup_ops_t;
 

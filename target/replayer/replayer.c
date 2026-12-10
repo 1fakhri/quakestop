@@ -1,6 +1,6 @@
 /* replayer: true-timing replay of a corpus event into the station devices (QNX 8.0).
  *
- *   replayer -e <event_id> -c <corpus_dir> [--speed 1.0] [--duration S] [--uid N]
+ *   replayer -e <event_id> -c <corpus_dir> [--speed 1.0] [--duration S] [--uid N] [--gid N]
  *            [--prio 50] [--lead-ms 200]
  *
  * Loads every .qsr file in <corpus_dir>/<event_id> (sorted by name; at most 32), opens
@@ -28,9 +28,11 @@
  *     SIGINT/SIGTERM/write error) at the end -> qs/statusd, queued to a SCHED_FIFO 25 link
  *     thread that bounds each MsgSend with TimerTimeout; at exit the replayer waits at most
  *     500 ms for the queue to drain. Non-fatal if statusd is absent or hung.
- * --uid N: before setuid(N) the replayer keeps PROCMGR_AID_CONNECTION for the non-root domain
- *   (QNX 8 grants it to root only, and it is needed to connect/pulse to root-owned channels
- *   such as qs/detector and qs/statusd), then denies and locks every root-domain ability.
+ * Privileges: started as root (the supervisor spawns it so), it reads the event and starts its link
+ *   threads, then always drops root with qs_drop_root (common/qs_priv.h): non-root domain keeps only
+ *   PROCMGR_AID_CONNECTION (locked), setgroups(0), setgid(--gid, default = --uid), setuid(--uid,
+ *   default QS_UID_WRITER 1001, the station_rm writer uid; 0 is refused), then every root ability
+ *   is denied and locked. It opens the station devices for writing only after the drop.
  * Exit status: 0 complete, 1 setup error, 3 aborted. */
 #include <ctype.h>
 #include <dirent.h>
@@ -53,6 +55,7 @@
 #include "qsr.h"
 #include "schedule.h"
 #include "qs_link.h"
+#include "qs_priv.h"
 #include <sys/procmgr.h>
 
 #define MAX_ST      32
@@ -152,17 +155,6 @@ static void send_tick(uint32_t tick)
     if (MsgSendPulse(coid, -1, QS_PC_TICK, (int)tick) == -1) qs_link_broken(g_detector, errno);
 }
 
-/* Keep only what a non-root replayer needs, then become uid. */
-static int drop_to_uid(uid_t uid)
-{
-    if (procmgr_ability(0, PROCMGR_ADN_NONROOT | PROCMGR_AOP_ALLOW | PROCMGR_AID_CONNECTION,
-                        PROCMGR_AID_EOL) != EOK)
-        fprintf(stderr, "replayer: procmgr_ability(CONNECTION) failed: ticks/status to root channels will fail\n");
-    if (setuid(uid) == -1) { perror("replayer: setuid"); return -1; }
-    if (procmgr_ability(0, PROCMGR_ADN_ROOT | PROCMGR_AOP_DENY | PROCMGR_AOP_LOCK | PROCMGR_AID_EOL) != EOK)
-        fprintf(stderr, "replayer: could not lock root abilities (continuing)\n");
-    return 0;
-}
 
 static struct timespec ts_of(uint64_t ns)
 {
@@ -173,7 +165,7 @@ static struct timespec ts_of(uint64_t ns)
 static void usage(void)
 {
     fprintf(stderr, "usage: replayer -e <event_id> -c <corpus_dir> [--speed 1.0] [--duration S]\n"
-                    "                [--uid N] [--prio 50] [--lead-ms 200]\n");
+                    "                [--uid 1001] [--gid uid] [--prio 50] [--lead-ms 200]\n");
     exit(1);
 }
 
@@ -181,27 +173,30 @@ int main(int argc, char **argv)
 {
     const char *event = NULL, *corpus = NULL;
     double speed = 1.0, duration = 0.0;
-    long uid = -1, lead_ms = 200;
+    long uid = QS_UID_WRITER, gid = -1, lead_ms = 200;
     int prio = 50;
     static const struct option lo[] = {
         { "event", required_argument, NULL, 'e' }, { "corpus", required_argument, NULL, 'c' },
         { "speed", required_argument, NULL, 's' }, { "duration", required_argument, NULL, 'd' },
         { "uid", required_argument, NULL, 'u' },   { "prio", required_argument, NULL, 'p' },
-        { "lead-ms", required_argument, NULL, 'l' }, { NULL, 0, NULL, 0 } };
+        { "lead-ms", required_argument, NULL, 'l' }, { "gid", required_argument, NULL, 'g' }, { NULL, 0, NULL, 0 } };
     int opt;
-    while ((opt = getopt_long(argc, argv, "e:c:s:d:u:p:l:", lo, NULL)) != -1) {
+    while ((opt = getopt_long(argc, argv, "e:c:s:d:u:g:p:l:", lo, NULL)) != -1) {
         switch (opt) {
         case 'e': event = optarg; break;
         case 'c': corpus = optarg; break;
         case 's': speed = atof(optarg); break;
         case 'd': duration = atof(optarg); break;
         case 'u': uid = atol(optarg); break;
+        case 'g': gid = atol(optarg); break;
         case 'p': prio = atoi(optarg); break;
         case 'l': lead_ms = atol(optarg); break;
         default: usage();
         }
     }
     if (!event || !corpus) usage();
+    if (gid < 0) gid = uid;
+    if (uid < 1 || uid > 65535 || gid < 1 || gid > 65535) { fprintf(stderr, "replayer: --uid/--gid must be 1..65535 (it never runs as root)\n"); return 1; }
     if (!valid_event_id(event)) { fprintf(stderr, "replayer: bad event id (want [a-z0-9_-]{1,64})\n"); return 1; }
     if (!(speed >= 0.1 && speed <= 20.0)) { fprintf(stderr, "replayer: --speed must be in [0.1, 20]\n"); return 1; }
     if (lead_ms < 10 || lead_ms > 5000) lead_ms = 200;
@@ -218,7 +213,7 @@ int main(int argc, char **argv)
     g_statusd = qs_link_start(QS_CH_STATUSD, LINK_PRIO, LINK_TMO_MS);
     g_detector = qs_link_start(QS_CH_DETECTOR, LINK_PRIO, LINK_TMO_MS);
     if (!g_statusd || !g_detector) { perror("replayer: link threads"); return 1; }
-    if (uid >= 0 && drop_to_uid((uid_t)uid) != 0) return 1;
+    if (qs_drop_root("replayer", (uid_t)uid, (gid_t)gid) != 0) return 1;
 
     for (int i = 0; i < g_n; i++) {
         rstation_t *s = &g_st[i];

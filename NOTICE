@@ -7,8 +7,8 @@ Networks used (the citation each manifest record carries):
 - Caltech/USGS Southern California Seismic Network (SCSN), doi:10.7914/SN/CI; open data via SCEDC FDSN
 - Berkeley Digital Seismic Network (BDSN), UC Berkeley Seismological Laboratory, doi:10.7932/BDSN;
   open data via NCEDC FDSN
-- USGS Northern California Seismic Network (NCSN); citation: see https://ncedc.org/ncsn/; open data
-  via NCEDC FDSN
+- USGS Northern California Seismic Network (NCSN), doi:10.7914/SN/NC (https://ncedc.org/ncsn/); open
+  data via NCEDC FDSN (the manifest records carry the NCEDC network-page citation)
 - GEOFON Data Centre, GFZ Potsdam, doi:10.14470/TR560404; open data via GEOFON FDSN (Cianjur hero event)
 
 Event catalogues: NCEDC, SCEDC and USGS (teleseisms), as named per event in corpus/sets/<set>.json;

@@ -43,7 +43,7 @@ ASSET_OBJ   := $(OUT)/port/asset_core.o $(OUT)/port/physics.o
 STATUSD_OBJ := $(OUT)/port/json.o $(OUT)/port/cmd.o $(OUT)/port/state.o
 SUP_OBJ     := $(OUT)/port/sup_core.o
 FC_OBJ      := $(OUT)/port/forecaster_core.o $(OUT)/port/gbm.o $(OUT)/port/gbm_model.o
-LINK_OBJ    := $(OUT)/qnx-only/qs_link.o $(MSGQ_OBJ)
+LINK_OBJ    := $(OUT)/qnx-only/qs_link.o $(OUT)/qnx-only/qs_priv.o $(MSGQ_OBJ)
 TESTS       := $(OUT)/test_dsp $(OUT)/test_station $(OUT)/test_replay $(OUT)/test_msgq $(OUT)/test_detector \
                $(OUT)/test_physics $(OUT)/test_asset $(OUT)/test_cmd $(OUT)/test_state $(OUT)/test_sup \
                $(OUT)/test_forecaster
@@ -117,6 +117,10 @@ $(OUT)/port/qs_msgq.o: $(HERE)common/qs_msgq.c $(HDRS)
 	$(CC) $(FLAGS) -c $< -o $@
 
 $(OUT)/qnx-only/qs_link.o: $(HERE)common/qs_link.c $(HDRS)
+	@mkdir -p $(dir $@)
+	$(CC) $(QNXFLAGS) -c $< -o $@
+
+$(OUT)/qnx-only/qs_priv.o: $(HERE)common/qs_priv.c $(HDRS)
 	@mkdir -p $(dir $@)
 	$(CC) $(QNXFLAGS) -c $< -o $@
 

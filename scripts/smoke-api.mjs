@@ -102,14 +102,22 @@ function waitFor(pred, ms, from = seen.length) {
 }
 const lineOf = (m) => (m.kind === "line" ? m.line : null);
 
+// every HTTP call is bounded: a hung bridge fails the smoke instead of stalling it
+const HTTP_TIMEOUT_MS = 15_000;
+const post = (path, body) =>
+  fetch(`${BASE}${path}`, {
+    method: "POST",
+    headers: { "content-type": "application/json", origin: ORIGIN, "x-qs-key": KEY },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(HTTP_TIMEOUT_MS),
+  });
+
 async function command(cmd, args) {
   // E_BUSY right after start-up (the supervisor's boot run) or after the previous run: retried for 60 s
   for (let tries = 0; ; tries++) {
-    const res = await fetch(`${BASE}/api/commands`, {
-      method: "POST",
-      headers: { "content-type": "application/json", origin: ORIGIN, "x-qs-key": KEY },
-      body: JSON.stringify({ cmd, args }),
-    });
+    let res;
+    try { res = await post("/api/commands", { cmd, args }); }
+    catch (e) { return { ok: false, status: 0, error: `POST /api/commands: ${e.name === "TimeoutError" ? `no reply within ${HTTP_TIMEOUT_MS / 1000} s` : e.message}` }; }
     const body = await res.json().catch(() => ({}));
     if (res.ok && body.ok) return body;
     if (body.error === "E_BUSY" && tries < 30) { await sleep(2000); continue; }
@@ -118,7 +126,7 @@ async function command(cmd, args) {
 }
 
 async function getJson(path) {
-  const res = await fetch(`${BASE}${path}`, { headers: { origin: ORIGIN } });
+  const res = await fetch(`${BASE}${path}`, { headers: { origin: ORIGIN }, signal: AbortSignal.timeout(HTTP_TIMEOUT_MS) });
   if (!res.ok) throw new Error(`GET ${path}: HTTP ${res.status}`);
   return res.json();
 }
@@ -159,7 +167,10 @@ function trainsStopped(r) {
 const ws = new WebSocket(`ws://127.0.0.1:${BPORT}/ws`, [`qs-key.${KEY}`], { origin: ORIGIN });
 ws.on("message", (d) => { try { onMsg(JSON.parse(String(d))); } catch { /* not JSON: ignored */ } });
 ws.on("error", (e) => bail(`bridge WebSocket: ${e.message} (is the bridge up on 127.0.0.1:${BPORT}?)`));
-await new Promise((r) => ws.once("open", r));
+await new Promise((r) => {
+  const t = setTimeout(() => bail(`bridge WebSocket: not open within 15 s (is the bridge up on 127.0.0.1:${BPORT}?)`), 15_000);
+  ws.once("open", () => { clearTimeout(t); r(); });
+});
 const deadline = Date.now() + 60_000;
 while ((!connected || !hello) && Date.now() < deadline) await sleep(250);
 if (!connected || !hello) bail("the bridge did not report statusd connected with a hello within 60 s (console/.run/bridge.log)");
@@ -168,11 +179,7 @@ console.log(`smoke-api: bridge 127.0.0.1:${BPORT}, statusd connected (boot ${Str
 
 // ---- validation mode: one run of a whole set, then exit
 if (opt.validate) {
-  const res = await fetch(`${BASE}/api/commands`, {
-    method: "POST",
-    headers: { "content-type": "application/json", origin: ORIGIN, "x-qs-key": KEY },
-    body: JSON.stringify({ cmd: "validate", args: [opt.validate] }),
-  });
+  const res = await post("/api/commands", { cmd: "validate", args: [opt.validate] }).catch((e) => bail(`POST /api/commands validate: ${e.message}`));
   const body = await res.json().catch(() => ({}));
   if (!body.ok || typeof body.run_id !== "string") bail(`validate refused: ${body.error ?? res.status}${body.detail ? ` (${body.detail})` : ""}`);
   console.log(`-- validation run ${body.run_id} of set ${opt.validate} (one replay at a time; follow it on the console's Validation screen)`);
@@ -222,6 +229,7 @@ if (opt.nostop) {
   console.log(`-- replay ${opt.nostop} (labelled no_stop) through POST /api/commands`);
   const n = await replay(opt.nostop, 300_000);
   if (n.error) bad(n.error);
+  else if (!n.start) bad(`${opt.nostop}: no replay start line (the replay never ran, so "no stop" proves nothing)`);
   else if (n.end.aborted) bad(`${opt.nostop}: replay ended aborted`);
   else if (!n.top || n.top.level < 2) ok(`${opt.nostop}: no stop (highest decision level ${n.top ? n.top.level : "none"})`);
   else bad(`${opt.nostop}: decided level ${n.top.level} (labelled no_stop)`);

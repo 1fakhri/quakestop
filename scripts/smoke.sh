@@ -4,7 +4,8 @@
 #   0. preflight: app/.env has a real QS_TOKEN, node + pnpm + console dependencies
 #   1. builds: the QNX binaries (scripts/build-target.sh qnx, qcc -Werror) and the console's production
 #      build (pnpm build)
-#   2. run-quakestop.sh stop, then run-quakestop.sh --deploy --no-start --no-console: QEMU started if it
+#   2. run-quakestop.sh stop --host-only, then run-quakestop.sh --deploy --no-start --no-console (the deploy
+#      stops the target's supervisor first): QEMU started if it
 #      is not running, SSH checked (fails fast, naming the fix), the build and the fixtures deployed
 #   3. on the target, with QuakeStop stopped: sh /data/quakestop/tests/target_smoke.sh (sections 1-6 by
 #      default: station_rm, detector, assets, statusd, supervisor + drills, forecaster; about 30 min)
@@ -40,10 +41,11 @@ BUILD=1 SECTIONS="1 2 3 4 5 6" DRILL=all
 while [ $# -gt 0 ]; do
   case "$1" in
     --no-build) BUILD=0 ;;
-    --sections) shift; SECTIONS="${1:-}" ;;
+    --sections) [ $# -ge 2 ] && [ -n "$2" ] || { echo "smoke: --sections needs a value, e.g. --sections \"1 2 3\"" >&2; exit 2; }
+                shift; SECTIONS="$1" ;;
     --no-target-tests) SECTIONS="" ;;
     --no-drill) DRILL="" ;;
-    -h|--help) sed -n '2,24p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,25p' "$0"; exit 0 ;;
     *) echo "smoke: unknown argument $1 (see --help)" >&2; exit 2 ;;
   esac
   shift
@@ -59,15 +61,22 @@ STEP="preflight"
 
 say()  { printf '%s\n' "$*"; }
 step() { STEP="$1"; say ""; say "== smoke: $1  ($(( $(date +%s) - T_START )) s)"; }
-die()  { say "smoke: $*" >&2; say "logs: $LOG"; say "SMOKE FAILED $COMMIT: $STEP"; exit 1; }
+DONE=0
+die()  { say "smoke: $*" >&2; say "logs: $LOG"; say "SMOKE FAILED $COMMIT: $STEP"; DONE=1; exit 1; }
+# any other exit (set -e, a signal) still ends with the verdict line
+on_exit() { local rc=$?; [ "$DONE" -eq 1 ] && return; say ""; say "smoke: stopped (exit $rc) during: $STEP"; say "logs: $LOG"; say "SMOKE FAILED $COMMIT: $STEP"; }
+trap on_exit EXIT
+trap 'exit 130' INT TERM
 
 on_windows() { case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) return 0 ;; *) return 1 ;; esac; }
 # tssh <command>: run a command on the target (from WSL as root on Windows: the key is root's there)
+# tssh <command> [ssh option ...]
 tssh() {
+  local cmd="$1"; shift
   if on_windows; then
-    MSYS_NO_PATHCONV=1 wsl.exe -d "$DIST" -u root -- ssh -o BatchMode=yes -o ServerAliveInterval=15 "$SSH_HOST" "$1"
+    MSYS_NO_PATHCONV=1 wsl.exe -d "$DIST" -u root -- ssh -o BatchMode=yes -o ServerAliveInterval=15 "$@" "$SSH_HOST" "$cmd"
   else
-    ssh -o BatchMode=yes -o ServerAliveInterval=15 "$SSH_HOST" "$1"
+    ssh -o BatchMode=yes -o ServerAliveInterval=15 "$@" "$SSH_HOST" "$cmd"
   fi
 }
 listening() { (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
@@ -82,6 +91,13 @@ command -v pnpm >/dev/null 2>&1 || die "pnpm not found: install pnpm, then: cd c
 [ -d "$HERE/console/node_modules" ] || die "console dependencies missing: cd console && pnpm install"
 if ! on_windows && [ "$(id -u)" -ne 0 ]; then die "on Linux run as root (QEMU and the ssh key are root's), or from Git Bash on Windows"; fi
 say "  .env QS_TOKEN present (not shown); node $(node -v); pnpm $(pnpm -v)"
+# the ports: free, or held by the bridge/console run-quakestop.sh started (step 2 stops those)
+for pp in "console:$(envval QS_CONSOLE_PORT 4310)" "bridge:$(envval QS_BRIDGE_PORT 4311)"; do
+  name="${pp%%:*}" p="${pp#*:}"
+  if listening "$p" && [ ! -f "$HERE/console/.run/$name.pid" ]; then
+    die "127.0.0.1:$p ($name port) is in use by a process run-quakestop.sh did not start: stop it, then run the smoke again"
+  fi
+done
 
 # ------------------------------------------------------------------ 1. builds
 if [ $BUILD -eq 1 ]; then
@@ -101,29 +117,33 @@ fi
 # ------------------------------------------------------------------ 2. target: QEMU, SSH, deploy
 step "target: stop, QEMU, SSH, deploy"
 set +e
-bash "$HERE/scripts/run-quakestop.sh" stop 2>&1 | tee "$LOG/stop.log"   # may fail (no SSH yet): the next call says why
+# host side only: the deploy below stops the target's supervisor itself, so SSH is tried once per smoke
+bash "$HERE/scripts/run-quakestop.sh" stop --host-only 2>&1 | tee "$LOG/stop.log"
 bash "$HERE/scripts/run-quakestop.sh" --deploy --no-start --no-console 2>&1 | tee "$LOG/target-up.log"
 rc=${PIPESTATUS[0]}
 set -e
 if [ "$rc" -ne 0 ]; then
   grep -q "SSH to the target failed" "$LOG/target-up.log" &&
-    die "SSH to the target failed. Fix (once): append WSL root's /root/.ssh/qs_qnx.pub to the target's /root/.ssh/authorized_keys over the QEMU serial console, then: ssh qnx uname -a"
+    die "SSH to the target failed: see the reason and the fix above (log target-up.log)"
   die "QEMU / SSH / deploy failed (log target-up.log)"
 fi
-for p in "$(envval QS_CONSOLE_PORT 4310)" "$(envval QS_BRIDGE_PORT 4311)"; do
-  listening "$p" && die "127.0.0.1:$p is in use by a process run-quakestop.sh did not start: stop it, then run the smoke again"
-done
 
 # ------------------------------------------------------------------ 3. on-target tests
 if [ -n "${SECTIONS// /}" ]; then
   step "on the target: tests/target_smoke.sh $SECTIONS (QuakeStop stopped; sections 2 and 5 take minutes)"
   set +e
-  tssh "sh $DEST/start.sh stop >/dev/null 2>&1; sh $DEST/tests/target_smoke.sh $SECTIONS" 2>&1 | tr -d '\r' | tee "$LOG/target_smoke.log"
+  # -tt: a Ctrl-C here hangs up the remote shell; target_smoke.sh also refuses to run twice at once (lock)
+  tssh "sh $DEST/start.sh stop >/dev/null 2>&1; sh $DEST/tests/target_smoke.sh $SECTIONS" -tt 2>&1 | tr -d '\r' | tee "$LOG/target_smoke.log"
   rc=${PIPESTATUS[0]}
   set -e
-  summary="$(grep '^== [0-9]* passed' "$LOG/target_smoke.log" | tail -n 1)"
+  summary="$(grep '^== [0-9]* passed' "$LOG/target_smoke.log" | tail -n 1 || true)"
   [ -n "$summary" ] || die "target_smoke.sh did not finish (ssh exit $rc; log target_smoke.log)"
-  [ "$rc" -eq 0 ] || die "target_smoke.sh: $summary (the FAIL lines above; log target_smoke.log)"
+  # the summary line decides (the exit status is the failure count, which wraps at 256)
+  case "$summary" in
+    *", 0 failed,"*) ;;
+    *) die "target_smoke.sh: $summary (the FAIL lines above; log target_smoke.log)" ;;
+  esac
+  [ "$rc" -eq 0 ] || die "target_smoke.sh reported 0 failed but ssh exited $rc (log target_smoke.log)"
   say "  target_smoke.sh: $summary"
 else
   say ""; say "== smoke: on-target tests skipped (--no-target-tests)"
@@ -153,4 +173,12 @@ tssh "cat $DEST/log/supervisor.log" >"$LOG/supervisor.log" 2>/dev/null || true  
 say ""
 say "QuakeStop is still running: http://127.0.0.1:$(envval QS_CONSOLE_PORT 4310)/line  (stop: scripts/run-quakestop.sh stop)"
 say "start command: scripts/run-quakestop.sh   commit: $COMMIT   time: $(( $(date +%s) - T_START )) s   logs: target/build/smoke/$STAMP"
-say "SMOKE OK $COMMIT"
+partial=()
+[ "$BUILD" -eq 1 ] || partial+=("no build")
+[ "$SECTIONS" = "1 2 3 4 5 6" ] || partial+=("target sections: ${SECTIONS:-none}")
+[ -n "$NOSTOP_EV" ] || partial+=("no no-stop replay")
+[ -n "$DRILL" ] || partial+=("no drill")
+[ "$STOP_EV" = hero-ridgecrest-38457511 ] || partial+=("stop event $STOP_EV")
+DONE=1
+if [ ${#partial[@]} -eq 0 ]; then say "SMOKE OK $COMMIT"
+else say "SMOKE OK $COMMIT (partial: $(IFS=,; printf '%s' "${partial[*]}" | sed 's/,/, /g'))"; fi

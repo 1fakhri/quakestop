@@ -439,6 +439,12 @@ _Static_assert(sizeof(qs_det_note_t) <= QS_ST_MSG_MAX, "qs_det_note_t exceeds QS
  * QS_TELEMETRY_PRIO, so status lines and the detector's re-open of a restarted asset never starve
  * under the hog. */
 #define QS_TELEMETRY_PRIO      25
+
+/* ---- uid layout: every process but the supervisor drops root to its own uid after setup
+ * (common/qs_priv.h; the table: docs/priorities.md). The defaults of every -u / -d / --uid flag. */
+#define QS_UID_WRITER          1001   /* replayer: the only writer of /dev/qs/station/<id>          */
+#define QS_UID_SERVICE         1002   /* statusd and the forecaster; owns QS_RUN_DIR                 */
+#define QS_GID_SERVICE         1002   /* group quakestop: QS_RUN_DIR and settings.conf (0750 / 0640) */
 #define QS_CH_FORECASTER       "qs/forecaster"
 
 /* Detector settings, written by statusd (atomically: tmp + rename in the same directory) and read by

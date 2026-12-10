@@ -1114,8 +1114,9 @@ static void run_done(qs_sup_t *s)
     qs_sup_run_t *r = &s->run;
     clear_flat(s);
     r->active = 0;
-    if (!r->no_replay && !r->replayer_pid && s->ops->replay_status) {
-        /* no replayer, so no replay START/END from it: the console still gets the end line (aborted) */
+    if (!r->no_replay && (!r->rec.started || r->rec.t0_est) && !r->rec.ended && s->ops->replay_status) {
+        /* no START status ever came (no replayer spawned, or it died / stayed silent before START; an
+         * estimated t0 is not a START) and no END: the console still gets the end line (aborted) */
         qs_replay_status_t m;
         memset(&m, 0, sizeof m);
         m.type = QS_ST_REPLAY;
@@ -1126,7 +1127,8 @@ static void run_done(qs_sup_t *s)
         m.speed = 1.0f;
         snprintf(m.corpus_id, sizeof m.corpus_id, "%s", r->rec.event);
         s->ops->replay_status(s->ctx, &m);
-        slog(s, "replay end sent: event=%s aborted before the replayer started", r->rec.event);
+        slog(s, "replay end sent: event=%s aborted (%s)", r->rec.event,
+             r->replayer_pid ? "the replayer sent no START status" : "before the replayer started");
     }
     if (r->failed) slog(s, "run failed event=%s: %s", r->rec.event, r->note);
     else slog(s, "run done event=%s level=%d latency_ms=%.1f aborted=%d", r->rec.event, r->rec.max_level,
