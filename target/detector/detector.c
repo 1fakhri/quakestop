@@ -220,12 +220,16 @@ static void format_msg(const logged_t *l, char *buf, size_t cap)
 }
 
 /* ---- log ring: multi-producer / single-consumer, lock-free, bounded (D. Vyukov's scheme).
- * A producer never waits: a full ring drops the line (counted in g_log_dropped). */
+ * A producer never waits: a full ring drops the line (counted in g_log_dropped).
+ * A text line holds LOG_TEXT_MAX - 1 characters: every fixed-format line fits (the start line was cut
+ * before uid= at 176 on the target); only a start line with very long station/asset lists, which come
+ * last, can exceed it, and a cut line ends in "..." so it never reads as complete. */
+#define LOG_TEXT_MAX 512
 typedef struct {
     _Atomic uint32_t seq;
     int is_text;
     logged_t l;
-    char text[176];
+    char text[LOG_TEXT_MAX];
 } logslot_t;
 static logslot_t g_logq[LOGQ];
 static _Atomic uint32_t g_logq_head;     /* next slot to claim (producers) */
@@ -272,8 +276,9 @@ static void log_text(const char *fmt, ...)
     if (!sl) return;
     va_list ap;
     va_start(ap, fmt);
-    vsnprintf(sl->text, sizeof sl->text, fmt, ap);
+    int len = vsnprintf(sl->text, sizeof sl->text, fmt, ap);
     va_end(ap);
+    if (len >= (int)sizeof sl->text) memcpy(sl->text + sizeof sl->text - 4, "...", 4);   /* visibly cut */
     sl->is_text = 1;
     log_publish(sl, pos);
 }
@@ -282,7 +287,7 @@ static void log_text(const char *fmt, ...)
 static int log_drain(void)
 {
     int n = 0;
-    char buf[400];
+    char buf[LOG_TEXT_MAX];
     for (;;) {
         uint32_t pos = g_logq_tail;
         logslot_t *sl = &g_logq[pos & (LOGQ - 1)];
@@ -801,13 +806,15 @@ int main(int argc, char **argv)
     char slist[QS_DET_MAX_ST * QS_DET_NAME_MAX] = "", alist[QS_DET_MAX_ST * QS_DET_NAME_MAX] = "";
     for (int i = 0; i < g_nst; i++) { if (i) strcat(slist, ","); strcat(slist, g_st[i].name); }
     for (int i = 0; i < g_nas; i++) { if (i) strcat(alist, ","); strcat(alist, g_as[i].id); }
-    log_text("detector: start stations=%s assets=%s mode=%s k=%d window_s=%.1f sta_s=%.2f lta_s=%.1f trig=%.1f"
-           " detrig=%.1f mmi_slow=%.1f mmi_stop=%.1f spike_veto=%d glitch_veto=%d settings=%s prio=%d hb_ms=%llu uid=%d gid=%d svc_uid=%ld writer_uid=%ld fc_uid=%ld",
-           slist, g_nas ? alist : "-", conf.s.mode == QS_CFG_DENSE ? "dense" : "onsite", conf.s.vote_k,
+    /* identity first (priority, the uid/gid it dropped to, the sender uids), the variable-length lists last */
+    log_text("detector: start hb_ms=%llu prio=%d settings=%s uid=%d gid=%d svc_uid=%ld writer_uid=%ld fc_uid=%ld mode=%s k=%d"
+           " window_s=%.1f sta_s=%.2f lta_s=%.1f trig=%.1f detrig=%.1f mmi_slow=%.1f mmi_stop=%.1f spike_veto=%d glitch_veto=%d"
+           " stations=%s assets=%s",
+           (unsigned long long)(HB_NS / 1000000ull), g_prio, conf_status, (int)getuid(), (int)getgid(), g_uids.service,
+           g_uids.writer, g_uids.forecaster, conf.s.mode == QS_CFG_DENSE ? "dense" : "onsite", conf.s.vote_k,
            (double)conf.s.vote_window_s, (double)conf.s.sta_s, (double)conf.s.lta_s, (double)conf.s.trig_ratio,
            (double)conf.s.detrig_ratio, (double)conf.s.mmi_slow, (double)conf.s.mmi_stop, conf.s.spike_veto, conf.s.glitch_veto,
-           conf_status, g_prio, (unsigned long long)(HB_NS / 1000000ull), (int)getuid(), (int)getgid(), g_uids.service, g_uids.writer,
-           g_uids.forecaster);
+           slist, g_nas ? alist : "-");
 
     uint64_t next_tick = qs_now_ns() + TICK_NS, next_stat = qs_now_ns() + 10 * QS_NS_PER_S;
     int sel_fail = 0;

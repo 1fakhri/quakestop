@@ -112,7 +112,9 @@
 #define RECV_FAIL_MAX   10
 #define RECV_BACKOFF_NS 10000000L         /* after the receive fault: 10 ms per failure */
 #define LOGQ            128               /* log ring slots (power of two) */
-#define LOG_LINE        224
+#define LOG_LINE        512               /* every fixed-format line fits (the start line was cut before uid= at
+                                           * 224 on the target); a longer one (long line/policy paths, which
+                                           * come last) ends in "..." so it never reads as complete */
 
 static qs_asset_t g_a;
 static qs_link_t *g_statusd;
@@ -157,8 +159,9 @@ static void log_text(const char *fmt, ...)
     if (h - t >= LOGQ) { atomic_fetch_add(&g_ldrop, 1); return; }
     va_list ap;
     va_start(ap, fmt);
-    vsnprintf(g_logq[h & (LOGQ - 1)], LOG_LINE, fmt, ap);
+    int len = vsnprintf(g_logq[h & (LOGQ - 1)], LOG_LINE, fmt, ap);
     va_end(ap);
+    if (len >= LOG_LINE) memcpy(g_logq[h & (LOGQ - 1)] + LOG_LINE - 4, "...", 4);   /* visibly cut */
     atomic_store_explicit(&g_lhead, h + 1, memory_order_release);
 }
 
@@ -609,14 +612,16 @@ int main(int argc, char **argv)
                  c.id, (double)(mono - prev.mono_ns) / 1e6, prev.seq, g_a.level, qs_asset_state_str(&g_a),
                  qs_asset_pos_km(&g_a), qs_asset_speed_kmh(&g_a), (unsigned long long)g_a.t_cmd_ns,
                  (unsigned long long)g_a.t_safe_ns);
-    log_text("asset: start id=%s kind=%s index=%d name=%s station_km=%.3f pos_km=%.3f dir=%d speed_kmh=%.1f cruise_kmh=%.1f"
-             " line=%s policy=%s prio=%d sched=%s chan=fixed_priority tick_ms=%llu wd_ms=%llu uid=%d gid=%d svc_uid=%ld det_uid=%ld resumed=%d%s%s%s"
-             " state=%s",
-             c.id, qs_asset_kind_name(c.kind), c.index, name, c.station_km, qs_asset_pos_km(&g_a), c.dir,
-             qs_asset_speed_kmh(&g_a), g_a.pol.train_cruise_kmh, line_ok ? line_path : "-", pol_src, got.sched_priority,
-             policy_got == SCHED_FIFO ? "FIFO" : "other", (unsigned long long)(QS_ASSET_TICK_NS / 1000000ull),
-             (unsigned long long)(QS_WD_TIMEOUT_NS / 1000000ull), (int)getuid(), (int)getgid(), g_uids.service, g_uids.detector, resumed, resumed ? "" : " (",
-             resumed ? "" : resume_why, resumed ? "" : ")", qs_asset_state_str(&g_a));
+    /* identity first (priority, the uid/gid it dropped to, the sender uids, resumed, state), the paths last */
+    log_text("asset: start id=%s kind=%s index=%d name=%s prio=%d sched=%s uid=%d gid=%d svc_uid=%ld det_uid=%ld resumed=%d%s%s%s"
+             " state=%s chan=fixed_priority tick_ms=%llu wd_ms=%llu station_km=%.3f pos_km=%.3f dir=%d speed_kmh=%.1f"
+             " cruise_kmh=%.1f line=%s policy=%s",
+             c.id, qs_asset_kind_name(c.kind), c.index, name, got.sched_priority, policy_got == SCHED_FIFO ? "FIFO" : "other",
+             (int)getuid(), (int)getgid(), g_uids.service, g_uids.detector, resumed, resumed ? "" : " (",
+             resumed ? "" : resume_why, resumed ? "" : ")", qs_asset_state_str(&g_a),
+             (unsigned long long)(QS_ASSET_TICK_NS / 1000000ull), (unsigned long long)(QS_WD_TIMEOUT_NS / 1000000ull),
+             c.station_km, qs_asset_pos_km(&g_a), c.dir, qs_asset_speed_kmh(&g_a), g_a.pol.train_cruise_kmh,
+             line_ok ? line_path : "-", pol_src);
     report(wall);
     uint64_t next_status = mono + STATUS_NS, next_stats = mono + STATS_NS, next_alive = mono;
     /* S2 L6: qs/supervisor is opened by the helper thread, never by this loop */
