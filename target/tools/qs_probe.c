@@ -636,12 +636,12 @@ static int cmd_noaccess(int argc, char **argv)
     int e1 = stat(argv[2], &sb) == 0 ? 0 : errno;
     int fd = open(argv[2], O_ACCMODE);              /* QNX: ioflag = (oflag + 1) & 7 = 0: no access mode */
     int e2 = fd >= 0 ? 0 : errno;
-    char pr[64] = "none";
+    char pr[192] = "none";
     if (fd >= 0) {                                   /* N4-1, S2 L2: notification of ANY kind on it must fail */
         static const struct { short ev; const char *nm; } evs[] = {
             { POLLIN, "POLLIN" }, { POLLOUT, "POLLOUT" }, { POLLRDBAND, "POLLRDBAND" }, { POLLPRI, "POLLPRI" } };
         int nfail = 0;
-        char armed[96] = "";
+        char armed[192] = "";
         for (size_t k = 0; k < sizeof evs / sizeof evs[0]; k++) {
             struct pollfd pf = { fd, evs[k].ev, 0 };
             int r = poll(&pf, 1, 100);

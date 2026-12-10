@@ -214,7 +214,7 @@ scp -q $SCP_OPTS "$HERE/target/tests/target_smoke.sh" "$HOST:$DEST/tests/"
 scp -q $SCP_OPTS "$HERE/target/conf/line.conf" "$HERE/target/conf/policy.conf" "$HERE/target/conf/procs.conf" \
   "$HERE/target/start.sh" "$HOST:$DEST/"
 # the supervisor (root) trusts procs.conf only if root-owned and not group/world writable
-ssh "$HOST" "chown 0:0 $DEST/procs.conf $DEST/start.sh && chmod 644 $DEST/procs.conf $DEST/line.conf $DEST/policy.conf && chmod 755 $DEST/start.sh"
+ssh "$HOST" "chown 0:0 $DEST/procs.conf $DEST/start.sh $DEST/line.conf $DEST/policy.conf && chmod 644 $DEST/procs.conf $DEST/line.conf $DEST/policy.conf && chmod 755 $DEST/start.sh"
 # statusd's token: only the QS_TOKEN line of app/.env, piped (never on a command line or in the output)
 if [ -f "$HERE/.env" ] && grep -q '^QS_TOKEN=' "$HERE/.env"; then
   grep '^QS_TOKEN=' "$HERE/.env" | head -1 | ssh "$HOST" "umask 077; cat > $DEST/qs.env.tmp && mv $DEST/qs.env.tmp $DEST/qs.env"
