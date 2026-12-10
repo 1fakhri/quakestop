@@ -197,8 +197,8 @@ $(OUT)/detector: $(HERE)detector/detector.c $(DETECT_OBJ) $(LINK_OBJ) $(OUT)/lib
 $(OUT)/asset_ctl: $(HERE)asset/asset_ctl.c $(ASSET_OBJ) $(LINK_OBJ) $(HDRS)
 	$(CC) $(QNXFLAGS) $< $(ASSET_OBJ) $(LINK_OBJ) $(LIBM) -lslog2 -o $@
 
-$(OUT)/statusd: $(HERE)statusd/statusd.c $(STATUSD_OBJ) $(DETECT_OBJ) $(ASSET_OBJ) $(LINK_OBJ) $(OUT)/libqsdsp.a $(HDRS)
-	$(CC) $(QNXFLAGS) $< $(STATUSD_OBJ) $(DETECT_OBJ) $(ASSET_OBJ) $(LINK_OBJ) $(OUT)/libqsdsp.a $(LIBM) -lsocket -lslog2 -o $@
+$(OUT)/statusd: $(HERE)statusd/statusd.c $(STATUSD_OBJ) $(DETECT_OBJ) $(ASSET_OBJ) $(SUP_OBJ) $(LINK_OBJ) $(OUT)/libqsdsp.a $(HDRS)
+	$(CC) $(QNXFLAGS) $< $(STATUSD_OBJ) $(DETECT_OBJ) $(ASSET_OBJ) $(SUP_OBJ) $(LINK_OBJ) $(OUT)/libqsdsp.a $(LIBM) -lsocket -lslog2 -o $@
 
 $(OUT)/supervisor: $(HERE)supervisor/supervisor.c $(SUP_OBJ) $(LINK_OBJ) $(HDRS)
 	$(CC) $(QNXFLAGS) $< $(SUP_OBJ) $(LINK_OBJ) $(LIBM) -lslog2 -o $@

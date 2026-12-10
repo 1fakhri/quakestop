@@ -98,6 +98,7 @@
 #include "json.h"
 #include "cmd.h"
 #include "qs_sha256.h"
+#include "sup_core.h"
 #include "state.h"
 
 #define MAX_CLIENTS     4
@@ -127,31 +128,35 @@ static int g_naorder;
 static uint32_t g_asset_mismatch;
 
 static int read_file(const char *path, char *buf, size_t cap);
+static qs_uids_t g_uids;     /* (defined below; who may send what) */
 
-/* `proc ... role=asset ... asset=<id> ...` lines of procs.conf, in order. 0, or -1 (unreadable). */
-static int load_asset_order(const char *path, char *text, size_t cap)
+/* The asset uid -> id binding (security gate 1, M4; run 3, L-d): procs.conf parsed by the supervisor's
+ * own parser (sup_core.c qs_sup_conf_parse: the table the supervisor spawns from), checked against
+ * line.conf: the same asset ids in the same order, and asset k running as -U 1010 + k. Anything else:
+ * statusd does not start (why in *why). */
+static int load_asset_order(const char *path, const qs_line_t *line, char *text, size_t cap, char *why, size_t wcap)
 {
-    if (read_file(path, text, cap) < 0) return -1;
-    g_naorder = 0;
-    for (char *l = text; *l && g_naorder < AORDER_MAX; ) {
-        char *e = strchr(l, '\n');
-        if (e) *e = 0;
-        if (!strncmp(l, "proc ", 5) && strstr(l, " role=asset ")) {
-            const char *a = strstr(l, " asset=");
-            if (a) {
-                a += 7;
-                size_t n = strcspn(a, " \t\r");
-                if (n > 0 && n < QS_ASSET_ID_MAX) {
-                    memcpy(g_aorder[g_naorder], a, n);
-                    g_aorder[g_naorder][n] = 0;
-                    g_aorder_p[g_naorder] = g_aorder[g_naorder];
-                    g_naorder++;
-                }
-            }
+    static qs_sup_conf_t c;
+    char err[160];
+    if (read_file(path, text, cap) < 0) { snprintf(why, wcap, "%s: %s", path, strerror(errno)); return -1; }
+    if (qs_sup_conf_parse(text, &c, err, sizeof err) != 0) { snprintf(why, wcap, "%s: %s", path, err); return -1; }
+    const char *ids[AORDER_MAX];
+    long uids[AORDER_MAX];
+    int n = qs_sup_conf_assets(&c, ids, uids, AORDER_MAX);
+    if (n != line->n_as) { snprintf(why, wcap, "%s has %d assets, line.conf %d", path, n, line->n_as); return -1; }
+    for (int k = 0; k < n; k++) {
+        if (strcmp(ids[k], line->as[k].id)) {
+            snprintf(why, wcap, "asset %d is %s in %s but %s in line.conf", k + 1, ids[k], path, line->as[k].id);
+            return -1;
         }
-        if (!e) break;
-        l = e + 1;
+        if (uids[k] != g_uids.asset_lo + k) {
+            snprintf(why, wcap, "asset %s runs as -U %ld in %s, not %ld", ids[k], uids[k], path, g_uids.asset_lo + k);
+            return -1;
+        }
+        snprintf(g_aorder[k], sizeof g_aorder[k], "%s", ids[k]);
+        g_aorder_p[k] = g_aorder[k];
     }
+    g_naorder = n;
     return 0;
 }
 static char g_token[QS_TOKEN_MAX + 1];
@@ -1087,17 +1092,13 @@ int main(int argc, char **argv)
     char err[160];
     if (read_file(linep, text, sizeof text) < 0) { fprintf(stderr, "statusd: %s: %s\n", linep, strerror(errno)); return 1; }
     if (qs_line_parse(text, &line, err, sizeof err) != 0) { fprintf(stderr, "statusd: %s: %s\n", linep, err); return 1; }
-    {   /* asset uid -> asset id: procs.conf order (the supervisor gives asset k uid 1010 + k); without
-         * procs.conf (statusd run by hand), line.conf's order, which the shipped procs.conf follows */
+    {   /* asset uid -> asset id from procs.conf (the supervisor's parser), consistent with line.conf, or no start */
         static char ptext[16384];
-        if (load_asset_order(procsp, ptext, sizeof ptext) != 0 || g_naorder == 0) {
-            g_naorder = 0;
-            for (int i = 0; i < line.n_as && i < AORDER_MAX; i++) {
-                snprintf(g_aorder[i], sizeof g_aorder[i], "%s", line.as[i].id);
-                g_aorder_p[i] = g_aorder[i];
-                g_naorder++;
-            }
-            fprintf(stderr, "statusd: %s unreadable or without assets: asset uids follow %s's order\n", procsp, linep);
+        char why[256];
+        if (line.n_as > AORDER_MAX || load_asset_order(procsp, &line, ptext, sizeof ptext, why, sizeof why) != 0) {
+            fprintf(stderr, "statusd: refusing to start: asset uids cannot be bound: %s\n",
+                    line.n_as > AORDER_MAX ? "too many assets" : why);
+            return 1;
         }
     }
     memset(&g_conf_base, 0, sizeof g_conf_base);

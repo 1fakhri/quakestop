@@ -137,3 +137,9 @@ int qs_station_read_admit(long euid, const long *open_uids, int n, const qs_rm_u
     if (euid != 0 && mine >= QS_RM_PER_UID) return EBUSY;
     return others < QS_RM_MAX_READERS - QS_RM_DET_READERS ? 0 : EBUSY;
 }
+
+int qs_station_open_admit(long euid, int mode, const long *open_uids, int n, const qs_rm_uids_t *u)
+{
+    if (mode == QS_OPEN_WRITE) return u->writer > 0 && euid == u->writer ? 0 : EACCES;
+    return qs_station_read_admit(euid, open_uids, n, u);
+}

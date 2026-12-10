@@ -77,4 +77,10 @@ void     qs_station_info(const qs_station_t *s, uint64_t now_mono_ns, qs_health_
 typedef struct { long detector, forecaster, service, writer; } qs_rm_uids_t;
 /* 0 (admit), EACCES or EBUSY for a read-open by euid while open_uids[0..n) hold the read descriptors. */
 int      qs_station_read_admit(long euid, const long *open_uids, int n, const qs_rm_uids_t *u);
+/* Every open (run 3, L1): mode QS_OPEN_WRITE -> the writer uid only (EACCES; the single-writer EBUSY is
+ * the glue's); QS_OPEN_READ and QS_OPEN_NONE (no access mode: stat, devctl, notify) -> the same uid
+ * allow-list and caps as a read (qs_station_read_admit), counted with the open non-write descriptors,
+ * so an ioflag-0 open can neither bypass the allow-list nor grow the descriptor list without bound. */
+enum { QS_OPEN_NONE = 0, QS_OPEN_READ = 1, QS_OPEN_WRITE = 2 };
+int      qs_station_open_admit(long euid, int mode, const long *open_uids, int n, const qs_rm_uids_t *u);
 #endif

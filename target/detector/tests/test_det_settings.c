@@ -95,9 +95,33 @@ static void reload_deferred_during_event(void)
     CHECK(qs_det_apply_settings(&d, &s, W + 2, NULL) == 0 && d.cfg.mmi_stop == 4.5f);
 }
 
+/* L-b (run 3): no heartbeat once no station device has been open for 2 s, or the loop is wedged. */
+static void heartbeat_rule(void)
+{
+    const uint64_t T = 100000000000ull, MS = 1000000ull;
+    int why = -1;
+    CHECK(qs_det_heartbeat_ok(T, T, T, &why) && why == 0);
+    CHECK(qs_det_heartbeat_ok(T, T - 150 * MS, T - 2000 * MS, &why) && why == 0);            /* both at the limit */
+    CHECK(!qs_det_heartbeat_ok(T, T - 151 * MS, T, &why) && why == 1);                       /* wedged loop */
+    CHECK(!qs_det_heartbeat_ok(T, T, T - 2001 * MS, &why) && why == 2);                      /* no station open */
+    CHECK(!qs_det_heartbeat_ok(T, T - 500 * MS, T - 9000 * MS, &why) && why == 1);
+    /* idle stations (open, no data) keep the heartbeat: the loop passes every tick and a station is open */
+    for (uint64_t t = T; t < T + 10000 * MS; t += 100 * MS) CHECK(qs_det_heartbeat_ok(t, t, t, NULL));
+    /* station_rm dies at T: the loop still passes but nothing is open; withheld from T + 2 s on, so the
+     * assets' 200 ms watchdogs trip by about T + 2.2 s (protection_degraded) */
+    int first_off = -1;
+    for (int k = 0; k <= 30; k++) {
+        uint64_t t = T + (uint64_t)k * 100 * MS;
+        if (!qs_det_heartbeat_ok(t, t, T, NULL) && first_off < 0) first_off = k;
+    }
+    CHECK(first_off == 21);                                                                  /* 2.1 s */
+    CHECK(QS_DET_NO_STATION_NS == 2000000000ull && QS_DET_HB_STALL_NS == 150000000ull);
+}
+
 int main(void)
 {
     TH_RUN(ranges);
     TH_RUN(reload_deferred_during_event);
+    TH_RUN(heartbeat_rule);
     TH_DONE();
 }

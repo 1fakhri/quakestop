@@ -263,7 +263,8 @@ section1() {
 #     forecast, the asset gets DECISION 2). A reload sent during the event is deferred (H2b).
 #   F stop fixture, station_rm killed (SIGKILL) 10 s into the replay (the replayer then fails),
 #     restarted, the event replayed again: the detector notes the stations lost, reopens them,
-#     still stops (level 2), and the asset's heartbeat never gaps >= 200 ms meanwhile.
+#     still stops (level 2); its heartbeats stop once no station has been open for 2 s (the asset
+#     degrades: run 3, L-b) and resume after the reopen.
 #   R stop fixture after other uids tried to take every reader slot of every station before the
 #     detector started (security gate 1 run 2, N1): the forecaster, statusd and writer uids get 2
 #     each, then EBUSY; a stranger (4242) gets none (EACCES; the devices are 0640 group 1002); the
@@ -475,6 +476,12 @@ section2() {
             for u in 1007 1002 1001; do grep -q "fill uid=$u opened=2 refused=EBUSY" "$TMP/R.fill.$id.$u" && good=$((good + 1)); done
             grep -q "fill uid=4242 opened=0 refused=EACCES" "$TMP/R.fill.$id.4242" && good=$((good + 1))
         done
+        na=0
+        for id in $STS; do
+            grep -q "noaccess uid=4242 stat=EACCES open=" "$TMP/R.na.$id" && ! grep -q "open=ok" "$TMP/R.na.$id" && na=$((na + 1))
+        done
+        [ "$na" = "$nst" ] && ok "R: uid 4242 with no access mode (stat, O_ACCMODE open): refused on all $nst stations" \
+            || { bad "R: no-access opens by 4242 not refused"; cat "$TMP"/R.na.* | sed 's/^/       /'; }
         [ "$good" = $((nst * 4)) ] && ok "R: on $nst stations: 1007/1002/1001 got 2 readers each then EBUSY; 4242 got none (EACCES)" \
             || { bad "R: reader admission: $good of $((nst * 4)) as expected"; cat "$TMP"/R.fill.* | sed 's/^/       /' | head -12; }
         [ "$(f2 st_opened $TMP/R.stat)" -ge "$nst" ] 2>/dev/null && [ "$(f2 st_max_level $TMP/R.stat)" = 2 ] \
@@ -510,6 +517,9 @@ hook_R() {
                    done
                done
                sleep 1 ;;
+        pre)   for id in $STS; do     # an open with no access mode (stat, O_ACCMODE) by a stranger (run 3, L1)
+                   "$BIN/qs_probe" noaccess "/dev/qs/station/$id" 4242 4242 >"$TMP/R.na.$id" 2>&1
+               done ;;
     esac
 }
 
@@ -552,9 +562,12 @@ case_F() {
     if [ "${lost:-0}" -ge 1 ] && [ "${opened:-0}" -gt "$nst" ]; then ok "F: stations lost ($lost) and reopened ($opened opens for $nst stations)"
     else bad "F: st_lost=$lost st_opened=$opened (want >= 1 and > $nst)"; fi
     [ "$(f2 st_max_level $S)" = 2 ] && ok "F: still stops after the restart (level 2)" || bad "F: max level $(f2 st_max_level $S) after the restart"
+    # run 3, L-b: with no station open for 2 s the heartbeats stop (the asset degrades), and they come
+    # back once the stations reopen; a gap >= 2 s between two received heartbeats shows both
     g=$(f2 hb_max_gap_ms $TMP/F.asset)
-    if [ -n "$g" ] && [ "${g%.*}" -lt 200 ]; then ok "F: heartbeat max gap $g ms across the restart (< 200)"
-    else bad "F: heartbeat gap $g ms across the station_rm restart"; fi
+    if [ -n "$g" ] && [ "${g%.*}" -ge 2000 ] && grep -q 'heartbeat withheld: no station open' "$TMP/F.det" \
+       && grep -q 'heartbeat resumed' "$TMP/F.det"; then ok "F: heartbeats withheld while no station was open (gap $g ms), resumed after the reopen"
+    else bad "F: heartbeat gap $g ms across the station_rm restart (want >= 2000, withheld then resumed)"; grep heartbeat "$TMP/F.det" | sed 's/^/       /'; fi
 }
 
 # --------------------------------------------------------------------------------------------
@@ -577,6 +590,8 @@ case_F() {
 #     the detector and statusd may connect to qs/asset/<id>, H1), and
 #     so is a DECISION 2 sent as the service uid on a connection opened while still root (qs_probe
 #     --connect-first): the receiver judges the uid at send time, not at connect time
+#   6 station_rm SIGKILLed while idle: the assets are still fed 1 s later, and protection_degraded
+#     3.5 s later (the detector withholds heartbeats after 2 s with no station open, run 3 L-b)
 # --------------------------------------------------------------------------------------------
 avar() { echo "$1" | sed 's/[^A-Za-z0-9_]/_/g'; }                 # asset id -> shell variable suffix
 blk() { sed -n "/^mark n=$1\$/,/^end n=$1\$/p" "$S3STAT"; }      # blk <n>: that block of the listener
@@ -608,6 +623,7 @@ section3() {
     [ -f "$LINE" ] || { bad "$LINE missing (deploy-target.sh copies target/conf/line.conf)"; return; }
     [ -d "$CORPUS/$EV" ] || { bad "corpus event $CORPUS/$EV missing"; return; }
     ASSETS=$(sed -n 's/^asset=\([^,]*\),.*/\1/p' "$LINE")
+    NAS3=$(echo $ASSETS | wc -w)
     TRAINS=$(sed -n 's/^asset=\([^,]*\),train.*/\1/p' "$LINE")
     [ -n "$ASSETS" ] && [ -n "$TRAINS" ] || { bad "no assets / trains in $LINE"; return; }
     T1=""; last=""
@@ -755,6 +771,23 @@ section3() {
         ok "5: DECISION on a connection opened as root, sent after setuid(${QS_SERVICE_UID:-1002}): dropped as euid ${QS_SERVICE_UID:-1002} (ConnectClientInfo reads the uid at send time)"
     else bad "5: connect-as-root-then-setuid DECISION not judged by the sender's current uid: $(cat "$TMP/s3.cf")"
         grep "pulse_dropped" "$TMP/s3.$T1.log" | sed 's/^/       /'; fi
+
+    # ---- 6: station_rm dies while idle: after 2 s with no station open the detector withholds its
+    # heartbeats (run 3, L-b), so every asset goes protection_degraded (watchdog), none stays normal
+    kill -KILL $rm_pid 2>/dev/null; wait $rm_pid 2>/dev/null
+    s3_mark                                          # ~1 s after the kill: still fed
+    sleep 2
+    s3_mark                                          # ~3.5 s after the kill
+    n6=0; n7=0
+    for a in $ASSETS; do
+        [ "$(af 6 "$a" wd)" = 0 ] && n6=$((n6 + 1))
+        [ "$(af 7 "$a" wd)" = 1 ] && case $(af 7 "$a" state) in *degraded*) n7=$((n7 + 1)) ;; esac
+    done
+    [ "$n6" = "$NAS3" ] && ok "6: 1 s after station_rm died every asset is still fed (the detector waits 2 s)" \
+        || bad "6: only $n6 of $NAS3 assets fed 1 s after station_rm died"
+    if [ "$n7" = "$NAS3" ] && grep -q 'heartbeat withheld: no station open' "$TMP/s3.det"; then
+        ok "6: by 3.5 s every asset is protection_degraded (heartbeats withheld: no station open)"
+    else bad "6: $n7 of $NAS3 assets degraded 3.5 s after station_rm died"; grep 'heartbeat' "$TMP/s3.det" | sed 's/^/       /'; fi
 
     for a in $ASSETS; do eval "p=\$APID_$(avar "$a")"; kill -TERM "$p" 2>/dev/null; wait "$p" 2>/dev/null; done
     kill -TERM $DET 2>/dev/null; wait $DET

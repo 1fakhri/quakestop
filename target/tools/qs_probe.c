@@ -52,6 +52,9 @@
  *   qs_probe fill <dev> <n> <seconds> <uid> <gid>   as uid/gid (setgroups(0) first), open <dev> for
  *       reading up to n times and hold the descriptors for <seconds>: prints "fill uid=U opened=K
  *       refused=<errno name>" (N1: who may take reader slots, and how many).
+ *   qs_probe noaccess <dev> <uid> <gid>   as uid/gid: stat() (an open with no access mode, ioflag 0)
+ *       and open(dev, O_ACCMODE) (no read, no write); prints "noaccess uid=U stat=<errno|ok>
+ *       open=<errno|ok>" (run 3, L1: a stranger is refused either way).
  *   qs_probe tcp <ip> <port> <qs.env> <seconds> [--bad-mac | --raw-token]
  *       a statusd TCP client with the challenge-response authentication (docs/statusd-protocol.md):
  *       waits up to 10 s for the challenge (a held peer gets it late), answers with
@@ -78,6 +81,7 @@
 #include <sys/neutrino.h>
 #include <sys/procmgr.h>
 #include <sys/time.h>
+#include <sys/stat.h>
 
 #include "qs_proto.h"
 #include "qs_time.h"
@@ -617,6 +621,23 @@ static int cmd_fill(int argc, char **argv)
     return 0;
 }
 
+static const char *ename(int e) { return e == 0 ? "ok" : e == EACCES ? "EACCES" : e == EBUSY ? "EBUSY" : e == EPERM ? "EPERM" : strerror(e); }
+
+static int cmd_noaccess(int argc, char **argv)
+{
+    if (argc < 5) return 2;
+    uid_t uid = (uid_t)atol(argv[3]);
+    gid_t gid = (gid_t)atol(argv[4]);
+    if (setgroups(0, NULL) == -1 || setgid(gid) == -1 || setuid(uid) == -1) { printf("FAIL drop: %s\n", strerror(errno)); return 1; }
+    struct stat sb;
+    int e1 = stat(argv[2], &sb) == 0 ? 0 : errno;
+    int fd = open(argv[2], O_ACCMODE);
+    int e2 = fd >= 0 ? 0 : errno;
+    if (fd >= 0) close(fd);
+    printf("noaccess uid=%u stat=%s open=%s\n", (unsigned)uid, ename(e1), ename(e2));
+    return 0;
+}
+
 /* ------------------------------------------------------------------ tcp (statusd client) */
 static int json_field(const char *line, const char *key, char *out, size_t cap)   /* "key":"value" */
 {
@@ -768,6 +789,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[1], "pulse")) rc = cmd_pulse(argc, argv);
         else if (!strcmp(argv[1], "tcp")) rc = cmd_tcp(argc, argv);
         else if (!strcmp(argv[1], "fill")) rc = cmd_fill(argc, argv);
+        else if (!strcmp(argv[1], "noaccess")) rc = cmd_noaccess(argc, argv);
     }
     if (rc == 2 && argc < 3) fprintf(stderr, "usage: see the header of tools/qs_probe.c\n");
     return rc;

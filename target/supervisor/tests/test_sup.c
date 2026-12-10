@@ -342,6 +342,26 @@ static void shipped_procs_conf(const char *path)
     snprintf(want, sizeof want, "-U %d ", QS_UID_STATION);
     CHECK(strstr(c.p[rm].args, want) != NULL);
     CHECK(c.p[hog].uid == QS_UID_HOG && c.p[hog].gid == QS_UID_HOG);
+    /* run 3, L-d: statusd's binding reads this table with the same parser: ids in order, -U 1010 + k */
+    {
+        const char *ids[8];
+        long uids[8];
+        int na = qs_sup_conf_assets(&c, ids, uids, 8);
+        CHECK(na == 5);
+        const char *want_ids[5] = { "T1", "T2", "E-CEN", "X-CEN", "D-CEN" };
+        for (int k = 0; k < na && k < 5; k++) CHECK(!strcmp(ids[k], want_ids[k]) && uids[k] == QS_UID_ASSET_FIRST + k);
+        /* whitespace-tolerant: extra spaces and tabs in args, -U anywhere */
+        static qs_sup_conf_t w;
+        char err[160];
+        const char *txt = "proc name=a1 role=asset asset=A1 path=/q/asset_ctl prio=65 args=--id {asset}   -U\t1010 -p 65\n"
+                          "proc name=a2 role=asset asset=A2 path=/q/asset_ctl prio=65 args=-U 1011\n"
+                          "proc name=a3 role=asset asset=A3 path=/q/asset_ctl prio=65 args=--id {asset} -p 65\n";
+        int rc = qs_sup_conf_parse(txt, &w, err, sizeof err);
+        if (rc) printf("    %s\n", err);
+        CHECK(rc == 0);
+        na = qs_sup_conf_assets(&w, ids, uids, 8);
+        CHECK(na == 3 && uids[0] == 1010 && uids[1] == 1011 && uids[2] == -1 && !strcmp(ids[1], "A2"));
+    }
     /* M4: one uid per asset, QS_UID_ASSET_FIRST.. in table order */
     for (int i = 0, k = 0; i < c.n; i++) {
         if (c.p[i].role != QS_ROLE_ASSET) continue;

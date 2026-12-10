@@ -110,6 +110,10 @@ typedef struct {
 int qs_sup_conf_parse(const char *text, qs_sup_conf_t *c, char *err, size_t ecap);
 /* Index of the first entry with that role, or -1. */
 int qs_sup_conf_find_role(const qs_sup_conf_t *c, int role);
+/* The asset entries in table order: ids[k] = their line.conf id, uids[k] = the value of their `-U`
+ * argument (-1 if absent or not a number). Returns the count (<= max). statusd binds asset uid to id
+ * with this (security gate 1 run 3, L-d), on the same parse the supervisor spawns from. */
+int qs_sup_conf_assets(const qs_sup_conf_t *c, const char **ids, long *uids, int max);
 
 /* ---- argv expansion: {stations} {event} {corpus} {limit} {asset} ---- */
 typedef struct {

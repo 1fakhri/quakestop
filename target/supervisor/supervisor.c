@@ -78,7 +78,8 @@
 #define RESEND_2_NS    4000000000ull
 
 static volatile sig_atomic_t g_stop;
-static int g_prio = QS_PRIO_SUPERVISOR, g_verbose;   /* 64: the privileged band, under the stop path */
+static int g_prio = QS_PRIO_SUPERVISOR, g_verbose;
+static pid_t g_self_pid;                 /* its own tick / death pulses come from this pid (L-e) */   /* 64: the privileged band, under the stop path */
 static long g_svc_uid = 1002;
 static slog2_buffer_t g_slog;
 static qs_link_t *g_st_link;              /* -> qs/statusd */
@@ -414,6 +415,7 @@ int main(int argc, char **argv)
     }
     if (optind != argc) usage();
     setvbuf(stdout, NULL, _IOLBF, 0);
+    g_self_pid = getpid();
     if (geteuid() != 0) { fprintf(stderr, "supervisor: must run as root (spawns under other uids, process-death events)\n"); return 1; }
 
     /* ---- procs.conf: trusted (root-owned, not g/o-writable) and parsed before anything starts */
@@ -513,6 +515,11 @@ int main(int argc, char **argv)
         }
         if (rcvid == 0) {
             if (msg.pulse.code == QS_PC_TICK || msg.pulse.code == PC_DEATH) {
+                /* run 3, L-e: its own timer / death-event pulses only (they come on its own side-channel
+                 * connection); a tick sent by a peer is ignored. A death missed this way is still found
+                 * by the next own tick's reap(). */
+                struct _client_info ci;
+                if (ConnectClientInfo(msg.pulse.scoid, &ci, 0) != 0 || ci.pid != g_self_pid) continue;
                 reap();
                 if (msg.pulse.code == QS_PC_TICK) {
                     uint64_t now = qs_now_ns();

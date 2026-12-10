@@ -249,6 +249,24 @@ static void read_admission(void)
     CHECK(admit(1007, dets, 2) == 0);
 }
 
+/* run 3, L1: every open is admitted by uid, an open without access mode (ioflag 0) too. */
+static void open_admission_every_mode(void)
+{
+    const qs_rm_uids_t u = { 1003, 1007, 1002, 1001 };
+    long open[8] = { 1007, 1007 };
+    CHECK(qs_station_open_admit(4242, QS_OPEN_NONE, open, 0, &u) == EACCES);   /* stat / devctl / notify by a stranger */
+    CHECK(qs_station_open_admit(4242, QS_OPEN_READ, open, 0, &u) == EACCES);
+    CHECK(qs_station_open_admit(1010, QS_OPEN_NONE, open, 0, &u) == EACCES);   /* an asset uid: no reason to */
+    CHECK(qs_station_open_admit(0, QS_OPEN_NONE, open, 0, &u) == 0 && qs_station_open_admit(1003, QS_OPEN_NONE, open, 0, &u) == 0);
+    CHECK(qs_station_open_admit(1001, QS_OPEN_NONE, open, 0, &u) == 0);       /* the writer's inject devctl */
+    CHECK(qs_station_open_admit(1007, QS_OPEN_NONE, open, 2, &u) == EBUSY);   /* no-access opens count against the caps */
+    CHECK(qs_station_open_admit(1001, QS_OPEN_WRITE, open, 0, &u) == 0);
+    CHECK(qs_station_open_admit(0, QS_OPEN_WRITE, open, 0, &u) == EACCES);    /* root is not the writer */
+    CHECK(qs_station_open_admit(1003, QS_OPEN_WRITE, open, 0, &u) == EACCES);
+    const qs_rm_uids_t nowriter = { 1003, 1007, 1002, 0 };
+    CHECK(qs_station_open_admit(0, QS_OPEN_WRITE, open, 0, &nowriter) == EACCES);
+}
+
 int main(void)
 {
     TH_RUN(ring_every_reader_sees_every_packet);
@@ -262,5 +280,6 @@ int main(void)
     TH_RUN(inject_spike_is_one_shot);
     TH_RUN(stale_uses_monotonic_clock);
     TH_RUN(read_admission);
+    TH_RUN(open_admission_every_mode);
     TH_DONE();
 }

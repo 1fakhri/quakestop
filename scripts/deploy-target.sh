@@ -103,8 +103,10 @@ procs_arg() { # procs_arg <role> <flag> <value>: does EVERY line of that role ca
   ! printf '%s\n' "$lines" | grep -Evq -- "[[:space:]]$2[[:space:]]+$3([[:space:]]|\$)"
 }
 # the detector (SETTINGS) and the assets (RESET) take those pulses only from their -u: it must be statusd's uid
+# run 3, L-a: station_rm's reader uids (-d -f -s) are the detector's, the forecaster's and statusd's
 for chk in "statusd -u $SUID" "statusd -g $SGID" "detector -G $SGID" "forecaster -g $SGID" "detector -u $SUID" "asset -u $SUID" \
-           "station_rm -g $SGID"; do
+           "station_rm -g $SGID" "detector -U 1003" "station_rm -d 1003" "forecaster -u 1007" "station_rm -f 1007" \
+           "station_rm -s $SUID"; do
   # shellcheck disable=SC2086
   set -- $chk
   procs_arg "$1" "$2" "$3" || { echo "target/conf/procs.conf: the $1 line has no '$2 $3' (QS_SERVICE_UID=$SUID, QS_SERVICE_GID=$SGID): fix one or the other" >&2; exit 1; }

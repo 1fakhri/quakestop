@@ -315,6 +315,32 @@ int qs_sup_conf_parse(const char *text, qs_sup_conf_t *c, char *err, size_t ecap
     return 0;
 }
 
+int qs_sup_conf_assets(const qs_sup_conf_t *c, const char **ids, long *uids, int max)
+{
+    int n = 0;
+    for (int i = 0; i < c->n && n < max; i++) {
+        if (c->p[i].role != QS_ROLE_ASSET) continue;
+        long u = -1;
+        const char *a = c->p[i].args;                /* tokens separated by one space (the parser's form) */
+        while (*a) {
+            size_t tl = strcspn(a, " ");
+            if (tl == 2 && !strncmp(a, "-U", 2)) {
+                const char *v = a + tl + (a[tl] == ' ' ? 1 : 0);
+                char *end;
+                long x = strtol(v, &end, 10);
+                if (end != v && (*end == ' ' || *end == 0) && x > 0) u = x;
+                break;
+            }
+            a += tl;
+            while (*a == ' ') a++;
+        }
+        ids[n] = c->p[i].asset;
+        uids[n] = u;
+        n++;
+    }
+    return n;
+}
+
 int qs_sup_conf_find_role(const qs_sup_conf_t *c, int role)
 {
     for (int i = 0; i < c->n; i++) if (c->p[i].role == role) return i;

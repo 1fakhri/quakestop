@@ -40,7 +40,9 @@
  *    for name_open(), disconnect pulses detach.
  *  - heartbeat thread: a CLOCK_MONOTONIC timer (timer_create, SIGEV_PULSE) every 50 ms into a
  *    private channel; on each pulse QS_PC_HEARTBEAT (value = current level) to every asset, but
- *    only while the station loop's progress stamp is <= 150 ms old: a wedged station/decision
+ *    only while a station device was open within the last 2 s (security gate 1 run 3, L-b: with
+ *    nothing readable it cannot decide, so the assets must not look protected) and the station
+ *    loop's progress stamp is <= 150 ms old (qs_det_heartbeat_ok): a wedged station/decision
  *    loop stops the heartbeat, so the assets' 200 ms watchdogs trip (fail safe).
  *  - log thread (SCHED_FIFO 10): drains a lock-free bounded ring (drop-newest when full, counted)
  *    and writes each line to stdout and to slog2 (buffer set "quakestop_detector"). No other
@@ -92,7 +94,6 @@
 #define LINK_PRIO     QS_TELEMETRY_PRIO   /* every qs_link thread (docs/priorities.md) */
 #define LINK_TMO_MS   200
 #define HB_NS         50000000ull     /* heartbeat period (asset watchdog trips at 200 ms) */
-#define HB_STALL_NS   150000000ull    /* no heartbeat while the station loop is silent this long */
 #define LOG_PRIO      10
 #define LOGQ          256             /* log ring slots (power of two) */
 #define TICK_NS       100000000ull
@@ -128,6 +129,7 @@ static volatile sig_atomic_t g_stop;
 static _Atomic uint32_t g_hb_sent, g_hb_late, g_hb_withheld, g_pulse_fail, g_pulse_dropped;
 static _Atomic uint32_t g_tick_gone;     /* TICKs from a sender already gone: dropped without a note */
 static _Atomic uint64_t g_progress;     /* station loop's last pass (qs_now_ns) */
+static _Atomic uint64_t g_open_seen;    /* last pass with at least one station device open (L-b) */
 static qs_uids_t g_uids;                /* -u: the service uid allowed (with root) to ESCALATE / SETTINGS */
 static long g_run_uid = QS_UID_DETECTOR, g_run_gid = QS_GID_SERVICE;   /* -U / -G: the drop */
 static int g_hb_chid = -1;              /* the heartbeat thread's private channel (made in main) */
@@ -508,16 +510,19 @@ static void *heartbeat_thread(void *arg)
         uint64_t now = qs_now_ns();
         if (last && now - last > HB_NS + HB_NS / 5) atomic_fetch_add(&g_hb_late, 1);   /* > 60 ms */
         last = now;
-        uint64_t prog = atomic_load(&g_progress);
-        uint64_t age = now > prog ? now - prog : 0;
-        if (age > HB_STALL_NS) {           /* the station/decision loop is wedged: let the watchdogs trip */
-            if (!withheld) log_text("detector: heartbeat withheld: station loop silent for %llu ms",
-                                    (unsigned long long)(age / 1000000ull));
+        uint64_t prog = atomic_load(&g_progress), seen = atomic_load(&g_open_seen);
+        int why = 0;
+        if (!qs_det_heartbeat_ok(now, prog, seen, &why)) {
+            /* the loop is wedged, or no station has been open for 2 s (L-b): let the watchdogs trip,
+             * the assets go protection_degraded (detector_core.h qs_det_heartbeat_ok) */
+            if (!withheld)
+                log_text("detector: heartbeat withheld: %s for %llu ms", why == 1 ? "station loop silent" : "no station open",
+                         (unsigned long long)((now - (why == 1 ? prog : seen)) / 1000000ull));
             withheld = 1;
             atomic_fetch_add(&g_hb_withheld, 1);
             continue;
         }
-        if (withheld) log_text("detector: heartbeat resumed: station loop alive again");
+        if (withheld) log_text("detector: heartbeat resumed: station loop alive and a station open");
         withheld = 0;
         int level = atomic_load(&g_level);
         for (int i = 0; i < g_nas; i++) pulse(g_as[i].link, QS_PRIO_ASSET, QS_PC_HEARTBEAT, level);
@@ -767,6 +772,7 @@ int main(int argc, char **argv)
 
     log_init();
     atomic_store(&g_progress, qs_now_ns());
+    atomic_store(&g_open_seen, qs_now_ns());   /* 2 s from start to open a first station */
     if (heartbeat_setup() != 0) return 1;
 
     /* ---- drop root for good: the channel, the name and both timers exist. Everything below runs as
@@ -829,7 +835,9 @@ int main(int argc, char **argv)
             continue;
         }
         sel_fail = 0;
-        atomic_store(&g_progress, qs_now_ns());   /* a real pass: timeout, data, or EINTR */
+        uint64_t pass = qs_now_ns();
+        atomic_store(&g_progress, pass);   /* a real pass: timeout, data, or EINTR */
+        if (maxfd >= 0) atomic_store(&g_open_seen, pass);   /* some station is open */
         if (n > 0)
             for (int i = 0; i < g_nst; i++)
                 if (g_st[i].fd >= 0 && FD_ISSET(g_st[i].fd, &rfds)) read_station(i);

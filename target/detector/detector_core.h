@@ -206,6 +206,14 @@ int  qs_det_apply_settings(qs_det_t *d, const qs_det_settings_t *s, uint64_t now
 /* Report a settings reload that failed before validation (unreadable file, parse error): emits
  * the same QS_DN_SETTINGS rejection note; the active settings are unchanged. */
 void qs_det_settings_rejected(qs_det_t *d, uint32_t rev, const char *why, uint64_t now_wall);
+/* The heartbeat rule (the assets' watchdogs trip without it, 200 ms): a heartbeat goes out only if
+ * the station loop made a pass within QS_DET_HB_STALL_NS AND at least one station device was open
+ * within QS_DET_NO_STATION_NS (security gate 1 run 3, L-b: with nothing readable the detector could
+ * not decide, so it lets the assets go protection_degraded instead of looking healthy). 1 = send.
+ * Returns the reason otherwise in *why: 1 the loop is wedged, 2 no station open. */
+#define QS_DET_HB_STALL_NS    150000000ull
+#define QS_DET_NO_STATION_NS  2000000000ull
+int  qs_det_heartbeat_ok(uint64_t now_mono, uint64_t last_pass_mono, uint64_t last_open_mono, int *why);
 /* Feed one station packet (flags = station_rm's health flags). */
 void qs_det_packet(qs_det_t *d, int station, const qs_pkt_t *p, uint64_t now_wall, uint64_t now_mono);
 /* Time-based checks without data (staleness, fallback, event close). Call at >= 10 Hz. */

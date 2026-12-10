@@ -58,7 +58,8 @@
  *    _IO_CONNECT (name_open) is replied EOK only for root, the detector uid and the service uid
  *    (qs_ok_asset_peer; EPERM otherwise), disconnect pulses detach, other messages ENOSYS.
  *  - Liveness: QS_PC_ALIVE (QS_ALIVE_* bits: latched level, event on, watchdog) every 500 ms straight to
- *    qs/supervisor at the supervisor's priority (64), for its stall watch (security gate 1, N3).
+ *    qs/supervisor at the supervisor's priority (64), for its stall watch (security gate 1, N3). The
+ *    main thread opens qs/supervisor once, before its loop (run 3, L-c), and sends the pulses itself.
  *  - Status: QS_ST_ASSET (qs_status_t.u.asset) to qs/statusd on every state change and every
  *    100 ms, posted to a qs_link (SCHED_FIFO QS_TELEMETRY_PRIO 25, bounded MsgSend, drop-oldest): the control loop
  *    never blocks on statusd.
@@ -111,7 +112,9 @@
 
 static qs_asset_t g_a;
 static qs_link_t *g_statusd;
-static qs_link_t *g_sup;                  /* qs/supervisor: QS_PC_ALIVE every 500 ms (N3) */
+static int g_sup_coid = -1;               /* qs/supervisor: QS_PC_ALIVE every 500 ms (N3); opened once by
+                                           * the main thread before its loop (run 3, L-c: no link thread
+                                           * at 25 that a 63 spinner could starve) */
 #define ALIVE_NS 500000000ull
 static int g_prio = QS_PRIO_ASSET;     /* 65: the privileged band (docs/priorities.md) */
 static qs_uids_t g_uids;                  /* sender uids: -u service (RESET), -d detector (DECISION/HB) */
@@ -546,7 +549,6 @@ int main(int argc, char **argv)
      * and the snapshot come after, as the asset uid. */
     if (qs_drop_root("asset_ctl", (uid_t)g_run_uid, (gid_t)g_run_gid, g_prio, g_prio) != 0) return 1;
     g_statusd = qs_link_start(QS_CH_STATUSD, LINK_PRIO, LINK_TMO_MS);
-    g_sup = qs_link_start(QS_CH_SUPERVISOR, LINK_PRIO, LINK_TMO_MS);   /* pulses only; absent: harmless */
     if (!g_statusd) { perror("asset_ctl: statusd link"); return 1; }
 
     qs_asset_snap_t prev;
@@ -583,6 +585,8 @@ int main(int argc, char **argv)
              resumed ? "" : resume_why, resumed ? "" : ")", qs_asset_state_str(&g_a));
     report(wall);
     uint64_t next_status = mono + STATUS_NS, next_stats = mono + STATS_NS, next_alive = mono;
+    g_sup_coid = name_open(QS_CH_SUPERVISOR, 0);   /* the main thread, at -p (65); no supervisor: no pulses */
+    if (g_sup_coid == -1) log_text("asset: no qs/supervisor (%s): no QS_PC_ALIVE", strerror(errno));
     int recv_fail = 0;
 
     union { struct _pulse pulse; uint16_t type; char buf[256]; } msg;
@@ -624,10 +628,13 @@ int main(int argc, char **argv)
         }
         if (mono >= next_alive) {              /* the supervisor's stall watch: straight to it, not via statusd */
             next_alive = mono + ALIVE_NS;
-            int coid = qs_link_coid(g_sup);
             unsigned bits = (unsigned)(g_a.level & QS_ALIVE_LEVEL_MASK) | (g_a.hb_level >= 1 ? QS_ALIVE_EVENT : 0) |
                             (g_a.wd ? QS_ALIVE_WD : 0);
-            if (coid >= 0 && MsgSendPulse(coid, QS_PRIO_SUPERVISOR, QS_PC_ALIVE, (int)bits) == -1) qs_link_broken(g_sup, errno);
+            if (g_sup_coid >= 0 && MsgSendPulse(g_sup_coid, QS_PRIO_SUPERVISOR, QS_PC_ALIVE, (int)bits) == -1) {
+                log_text("asset: QS_PC_ALIVE: %s: no more pulses (the supervisor is gone)", strerror(errno));
+                name_close(g_sup_coid);
+                g_sup_coid = -1;
+            }
         }
         if (g_verbose && mono >= next_stats) {
             next_stats = mono + STATS_NS;

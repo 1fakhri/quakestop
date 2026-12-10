@@ -727,3 +727,12 @@ int qs_det_conf_read(const char *path, char *buf, size_t cap, char *err, size_t 
     buf[n] = 0;
     return (int)n;
 }
+
+int qs_det_heartbeat_ok(uint64_t now_mono, uint64_t last_pass_mono, uint64_t last_open_mono, int *why)
+{
+    uint64_t pass_age = now_mono > last_pass_mono ? now_mono - last_pass_mono : 0;
+    uint64_t open_age = now_mono > last_open_mono ? now_mono - last_open_mono : 0;
+    int w = pass_age > QS_DET_HB_STALL_NS ? 1 : open_age > QS_DET_NO_STATION_NS ? 2 : 0;
+    if (why) *why = w;
+    return w == 0;
+}

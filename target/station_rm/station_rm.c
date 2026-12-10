@@ -10,11 +10,13 @@
  *            root through). Production runs pass -u <replayer uid> (procs.conf: 1001) and start
  *            the replayer with --uid <same>. The writer's flags are
  *            ignored; station_rm recomputes them with qs_health_update(qs_wall_ns()).
- *   open     for reading: mode 0640 (owner the writer uid, group -g, default QS_GID_SERVICE 1002),
- *            and qs_station_read_admit (station_core.h; security gate 1 L5 and N1): only root, the
- *            detector, the forecaster, statusd and the writer uid may read (EACCES otherwise); the
- *            detector has 2 reserved slots; every other non-root uid at most 2, and at most 6
- *            non-detector readers in all (EBUSY otherwise).
+ *   open     mode 0640 (owner the writer uid, group -g, default QS_GID_SERVICE 1002). Every open
+ *            without write access, with or without read access (stat, devctl, notify), passes
+ *            qs_station_open_admit (station_core.h; security gate 1 L5, N1 and run 3 L1): only root,
+ *            the detector, the forecaster, statusd and the writer uid (-d -f -s -u) (EACCES
+ *            otherwise); the detector has 2 reserved slots; every other non-root uid at most 2, and
+ *            at most 6 non-detector descriptors in all (EBUSY otherwise). Input notification
+ *            (select) can be armed only on a descriptor opened for reading (EBADF).
  *   read()   blocking; returns exactly one qs_pkt_t (nbytes >= sizeof(qs_pkt_t), else EINVAL).
  *            Every reader sees every packet written after its open (per-descriptor cursor into
  *            a 64-packet ring, see station_core.h); O_NONBLOCK gives EAGAIN when empty.
@@ -41,7 +43,10 @@
  * served at their own priorities, above any non-root spinner. A non-root client is served at its
  * own (<= 63) priority. The devices stay owned by the writer uid.
  *
- * Usage: station_rm [-u 1001] [-g 1002] [-U 1004] [-G uid] [-p 68] [-v] NET.STA [NET.STA ...]
+ * Usage: station_rm [-u 1001] [-g 1002] [-d 1003] [-f 1007] [-s 1002] [-U 1004] [-G uid] [-p 68] [-v]
+ *                   NET.STA [NET.STA ...]
+ *   -d / -f / -s: the detector, forecaster and statusd uids, the only readers besides root and the
+ *   writer (procs.conf passes them; scripts/deploy-target.sh checks them).
  * The station index reported to statusd is the argument order (0-based). */
 #include <errno.h>
 #include <pthread.h>
@@ -164,25 +169,26 @@ static int client_euid(resmgr_context_t *ctp, uid_t *euid)
 static int st_open(resmgr_context_t *ctp, io_open_t *msg, station_t *st, void *extra)
 {
     if (!(msg->connect.ioflag & _IO_FLAG_WR)) {
-        if (!(msg->connect.ioflag & _IO_FLAG_RD)) return iofunc_open_default(ctp, msg, &st->hdr, extra);   /* stat etc. */
         uid_t euid;
         int rc = client_euid(ctp, &euid);
         if (rc != EOK) return rc;
-        /* read admission by uid (L5, N1): the count and the open together under open_mu, so no two
-         * opens slip past a cap; ocb_calloc records the opener's uid */
+        /* every non-write open, with or without read access (stat, devctl, notify: run 3, L1), passes the
+         * uid allow-list and the caps (L5, N1): the count and the open together under open_mu, so no
+         * two opens slip past a cap; ocb_calloc records the opener's uid */
+        int mode = (msg->connect.ioflag & _IO_FLAG_RD) ? QS_OPEN_READ : QS_OPEN_NONE;
         pthread_mutex_lock(&st->open_mu);
         long uids[64];
         int n = 0;
         pthread_mutex_lock(&st->mu);
         for (station_ocb_t *o = st->ocbs; o && n < 64; o = o->next) if (o->reader) uids[n++] = o->uid;
         pthread_mutex_unlock(&st->mu);
-        rc = qs_station_read_admit((long)euid, uids, n, &g_readers);
+        rc = qs_station_open_admit((long)euid, mode, uids, n, &g_readers);
         if (rc == EOK) {
             rc = iofunc_open_default(ctp, msg, &st->hdr, extra);
-            if (rc == EOK) {                   /* mark the new descriptor (the newest of this uid) a reader */
+            if (rc == EOK) {                   /* mark the new descriptor (the newest of this uid) as counted */
                 pthread_mutex_lock(&st->mu);
                 for (station_ocb_t *o = st->ocbs; o; o = o->next)
-                    if (!o->reader && o->uid == (long)euid && (o->hdr.ioflag & _IO_FLAG_RD)) { o->reader = 1; break; }
+                    if (!o->reader && o->uid == (long)euid && !(o->hdr.ioflag & _IO_FLAG_WR)) { o->reader = 1; break; }
                 pthread_mutex_unlock(&st->mu);
             }
         }
@@ -193,7 +199,7 @@ static int st_open(resmgr_context_t *ctp, io_open_t *msg, station_t *st, void *e
     uid_t euid;
     int rc = client_euid(ctp, &euid);
     if (rc != EOK) return rc;
-    if (euid != g_writer_uid) return EACCES;
+    if (qs_station_open_admit((long)euid, QS_OPEN_WRITE, NULL, 0, &g_readers) != EOK) return EACCES;
     pthread_mutex_lock(&st->open_mu);
     if (st->hdr.wcount > 0) rc = EBUSY;          /* single writer */
     else rc = iofunc_open_default(ctp, msg, &st->hdr, extra);
@@ -314,6 +320,9 @@ static int st_notify(resmgr_context_t *ctp, io_notify_t *msg, station_ocb_t *ocb
 {
     station_t *st = ocb->st;
     int trig = 0;
+    /* run 3, L1: input notification (select / ionotify for reading) only on a descriptor opened for
+     * reading; a no-access open cannot arm wake-ups on every packet */
+    if ((msg->i.flags & _NOTIFY_COND_INPUT) && !(ocb->hdr.ioflag & _IO_FLAG_RD)) return EBADF;
     pthread_mutex_lock(&st->mu);
     if ((ocb->hdr.ioflag & _IO_FLAG_RD) && qs_ring_ready(&st->core.ring, ocb->cursor))
         trig |= _NOTIFY_COND_INPUT;
@@ -421,7 +430,8 @@ static int valid_id(const char *s)
 
 static void usage(void)
 {
-    fprintf(stderr, "usage: station_rm [-u writer_uid] [-g dev_gid] [-U run_uid] [-G run_gid] [-p prio] [-v] NET.STA [NET.STA ...]\n");
+    fprintf(stderr, "usage: station_rm [-u writer_uid] [-g dev_gid] [-d detector_uid] [-f forecaster_uid] [-s service_uid]\n"
+                    "                  [-U run_uid] [-G run_gid] [-p prio] [-v] NET.STA [NET.STA ...]\n");
     exit(2);
 }
 
@@ -429,8 +439,16 @@ int main(int argc, char **argv)
 {
     int prio = QS_RM_PRIO, opt;
     long run_uid = QS_UID_STATION, run_gid = -1;
-    while ((opt = getopt(argc, argv, "u:g:U:G:p:v")) != -1) {
+    /* the readers' uids (run 3, L-a): procs.conf passes them explicitly (deploy checks them); the
+     * defaults are qs_proto.h's layout, for a hand-started station_rm */
+    g_readers.detector = QS_UID_DETECTOR;
+    g_readers.forecaster = QS_UID_FORECASTER;
+    g_readers.service = QS_UID_SERVICE;
+    while ((opt = getopt(argc, argv, "u:g:d:f:s:U:G:p:v")) != -1) {
         switch (opt) {
+        case 'd': g_readers.detector = atol(optarg); if (g_readers.detector < 1 || g_readers.detector > 65535) usage(); break;
+        case 'f': g_readers.forecaster = atol(optarg); if (g_readers.forecaster < 1 || g_readers.forecaster > 65535) usage(); break;
+        case 's': g_readers.service = atol(optarg); if (g_readers.service < 1 || g_readers.service > 65535) usage(); break;
         case 'u': g_writer_uid = (uid_t)strtoul(optarg, NULL, 10); break;
         case 'g': g_dev_gid = atol(optarg); if (g_dev_gid < 1 || g_dev_gid > 65535) usage(); break;
         case 'U': run_uid = atol(optarg); if (run_uid < 1 || run_uid > 65535) usage(); break;
@@ -442,11 +460,6 @@ int main(int argc, char **argv)
     }
     if (optind >= argc || argc - optind > QS_MAX_STATIONS) usage();
     if (run_gid < 0) run_gid = run_uid;
-    qs_uids_t su;
-    qs_uids_default(&su);
-    g_readers.detector = su.detector;
-    g_readers.forecaster = su.forecaster;
-    g_readers.service = su.service;
     g_readers.writer = (long)g_writer_uid;
     setvbuf(stdout, NULL, _IOLBF, 0);
 
