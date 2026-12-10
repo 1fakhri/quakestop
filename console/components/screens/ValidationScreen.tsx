@@ -13,6 +13,7 @@ import { ValidationSummary, type PlannedCounts } from "../ValidationSummary";
 import { FirstRun } from "../EmptyTarget";
 import { ConfirmButton } from "../Confirm";
 import { ValidationTable } from "../ValidationTable";
+import { WarningByDistance } from "../WarningByDistance";
 import { Button, Loading, Panel, Skel } from "../ui";
 import { StatusIcon, iconWeight } from "../Status";
 
@@ -137,6 +138,9 @@ export function ValidationScreen() {
             <span className="font-mono">{run.id}</span> · settings <span className="font-mono">{shortHash(run.settings_hash)}</span> · {fmtWhen(run.started_at)}
             {run.finished_at ? <> → {fmtWhen(run.finished_at).slice(11)}</> : null} · <span className="font-mono">{run.planned}</span> events, {classesLabel(run.classes)}
           </p>
+          <Panel title="Warning time by distance" meta={<span>stop-labelled events this run stopped</span>}>
+            <WarningByDistance run={run} corpus={s.corpus} />
+          </Panel>
           <Panel title="Per event" meta={<span>Open a row for its event review</span>}>
             <ValidationTable rows={rows} stale={phase === "stale"} />
           </Panel>
