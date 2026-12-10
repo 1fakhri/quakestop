@@ -5,7 +5,8 @@
 // page's bridge WebSocket and /api/events are intercepted and left unanswered; to show the error states,
 // /api/events or /api/corpus is answered with HTTP 500. Nothing in the decision path is touched.
 // Usage: QS_STATUSD_ADDR=127.0.0.1:5545 tsx e2e/states.ts [outDir]
-import { chromium, type BrowserContext, type Page } from "@playwright/test";
+import { type BrowserContext, type Page } from "@playwright/test";
+import { launchBrowser } from "./session.ts";
 import { spawn, type ChildProcess } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -41,7 +42,7 @@ async function shot(p: Page, name: string) {
 }
 const connected = (p: Page) => p.locator('[data-testid="strip"][data-conn="ok"]').waitFor({ timeout: 30000 });
 
-const browser = await chromium.launch();
+const browser = await launchBrowser();
 const ctx = (w: "1440" | "390"): Promise<BrowserContext> =>
   w === "1440"
     ? browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 })

@@ -8,7 +8,8 @@
 // bridge running. Names with `mock-` are reached by intercepting the page's bridge traffic (held, never answered) or
 // by a fake-target knob (QS_FAKE_SETTINGS_SILENT); everything else is the real fake-target -> bridge -> console path.
 // Usage: QS_STATUSD_ADDR=127.0.0.1:5545 tsx e2e/review-extra.ts [outDir]
-import { chromium, type BrowserContext, type Page } from "@playwright/test";
+import { type BrowserContext, type Page } from "@playwright/test";
+import { launchBrowser } from "./session.ts";
 import { spawn, type ChildProcess } from "node:child_process";
 import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -51,7 +52,7 @@ async function shot(p: Page, name: string, opts: { noAudit?: string } = {}) {
 }
 const connected = (p: Page) => p.locator('[data-testid="strip"][data-conn="ok"]').waitFor({ timeout: 30000 });
 
-const browser = await chromium.launch();
+const browser = await launchBrowser();
 const ctx = (w: "1440" | "390"): Promise<BrowserContext> =>
   w === "1440"
     ? browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 })
@@ -99,6 +100,7 @@ try {
   }
   await desk.getByRole("button", { name: /Replay event/ }).click();
   await desk.getByRole("button", { name: /hero-ridgecrest-38457511/ }).click();
+  await desk.getByTestId("replay-confirm").getByRole("button", { name: "Replay" }).click(); // M3: the confirm step
   await desk.locator('[data-testid="system-pill"][data-status="detecting"]').waitFor({ timeout: 30000 });
   await Promise.all(W.map((w) => pages[w].locator('[data-testid="system-pill"][data-status="detecting"]').waitFor({ timeout: 5000 })));
   for (const w of W) await shot(pages[w], `line-trigger-${w}`, { noAudit: "held 1.9 s by the fixture (first trigger to decision); the same components are audited in the decision and braking states" });
@@ -110,9 +112,11 @@ try {
   // ---- Line: a replay stopped by the operator before it ends (the fake reports it aborted)
   await desk.getByRole("button", { name: /Replay event/ }).click();
   await desk.getByRole("button", { name: /hero-ridgecrest-38457511/ }).click();
+  await desk.getByTestId("replay-confirm").getByRole("button", { name: "Replay" }).click(); // M3: the confirm step
   await desk.getByRole("button", { name: /Stop replay/ }).waitFor({ timeout: 15000 });
   await sleep(1000);
   await desk.getByRole("button", { name: /Stop replay/ }).click();
+  await desk.getByTestId("stop-replay-confirm").getByRole("button", { name: "Stop replay" }).click(); // M3
   for (const w of W) {
     await pages[w].getByTestId("replay-aborted").waitFor({ timeout: 15000 });
     await sleep(500);
@@ -167,6 +171,7 @@ try {
     await sleep(800);
     await p.getByLabel(/^Trigger ratio/).fill("6");
     await p.getByRole("button", { name: /Save and apply/ }).click();
+    await p.getByTestId("settings-confirm").getByRole("button", { name: "Apply" }).click(); // M3
   }
   await sleep(600);
   for (const w of W) await shot(pages[w], `mock-settings-pending-${w}`);
@@ -182,6 +187,7 @@ try {
   await sleep(800);
   await desk.getByRole("button", { name: /Run drill/ }).first().click();
   await desk.getByRole("button", { name: /^Kill forecaster/ }).click();
+  await desk.getByTestId("drill-confirm").getByRole("button", { name: "Run drill" }).click(); // M3
   await desk.getByTestId("drill-progress").waitFor({ timeout: 15000 });
   await sleep(4000);
   await stop("fake");

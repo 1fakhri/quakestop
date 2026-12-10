@@ -5,7 +5,8 @@
 // QS_FAKE_DRILL_LIE, QS_FAKE_PROC_DEMO) or from an intercepted reply (E_BUSY), for layout review only; they go to
 // `_mock-not-for-pitch/`. Everything else is the dev fake target's own output, which carries the dev-fixture chip.
 // Usage: QS_STATUSD_ADDR=127.0.0.1:5545 tsx e2e/t12.ts [outDir]
-import { chromium, type BrowserContext, type Page } from "@playwright/test";
+import { type BrowserContext, type Page } from "@playwright/test";
+import { launchBrowser } from "./session.ts";
 import { spawn, type ChildProcess } from "node:child_process";
 import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -51,7 +52,7 @@ async function shot(p: Page, name: string, full = false) {
 }
 const connected = (p: Page) => p.locator('[data-testid="strip"][data-conn="ok"]').waitFor({ timeout: 30000 });
 
-const browser = await chromium.launch();
+const browser = await launchBrowser();
 const ctx = (w: "1440" | "390"): Promise<BrowserContext> =>
   w === "1440"
     ? browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 })
@@ -69,6 +70,7 @@ async function runDrill(p: Page, label: RegExp, until: RegExp = /Same decision, 
   await open(p);
   await p.getByRole("button", { name: /Run drill/ }).first().click();
   await p.getByRole("button", { name: label }).click();
+  await p.getByTestId("drill-confirm").getByRole("button", { name: "Run drill" }).click(); // M3
   await p.getByTestId("drill-progress").waitFor({ timeout: 15000 });
   await p.getByText(until).first().waitFor({ timeout: 150000 });
   await sleep(800);
@@ -109,6 +111,7 @@ try {
   // ---- "all": fresh baseline, then the faulted run; preparing, running, pass
   await desk.getByRole("button", { name: /Run drill/ }).click();
   await desk.getByRole("button", { name: /^All four/ }).click();
+  await desk.getByTestId("drill-confirm").getByRole("button", { name: "Run drill" }).click(); // M3
   await desk.getByTestId("drill-progress").waitFor({ timeout: 15000 });
   await sleep(600);
   await shot(desk, "drill-preparing-1440");
@@ -186,6 +189,7 @@ try {
     await open(p);
     await p.getByRole("button", { name: /Run drill/ }).first().click();
     await p.getByRole("button", { name: /^Flat-line station/ }).click();
+    await p.getByTestId("drill-confirm").getByRole("button", { name: "Run drill" }).click(); // M3
     await p.getByRole("alert").filter({ hasText: /busy/ }).waitFor();
     await sleep(300);
     await shot(p, "mock-drill-busy-1440");

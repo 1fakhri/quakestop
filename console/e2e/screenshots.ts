@@ -2,7 +2,8 @@
 // Expects the console (pnpm dev or start) running with the same QS_STATUSD_ADDR and no bridge running:
 // this script starts/stops the bridge and the dev fake target itself to show every state.
 // Usage: QS_STATUSD_ADDR=127.0.0.1:5545 pnpm shots [outDir]
-import { chromium, type Page } from "@playwright/test";
+import { type Page } from "@playwright/test";
+import { launchBrowser } from "./session.ts";
 import { spawn, type ChildProcess } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -64,7 +65,7 @@ async function shot(p: Page, name: string, full = false) {
 }
 const connected = (p: Page) => p.locator('[data-testid="strip"][data-conn="ok"]').waitFor({ timeout: 30000 });
 
-const browser = await chromium.launch();
+const browser = await launchBrowser();
 try {
   const desk = await (await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 })).newPage();
   const phone = await (await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true })).newPage();
@@ -82,6 +83,7 @@ try {
   // replay through the UI on the desktop page; the phone follows the same live stream
   await desk.getByRole("button", { name: /Replay event/ }).click();
   await desk.getByRole("button", { name: /hero-ridgecrest-38457511/ }).click();
+  await desk.getByTestId("replay-confirm").getByRole("button", { name: "Replay" }).click(); // M3: the confirm step
   await desk.getByTestId("decision-banner").waitFor({ timeout: 30000 });
   await sleep(1800);
   for (const [w, p] of both) await shot(p, `line-decision-${w}`, w === "390");

@@ -5,7 +5,8 @@
 // Held states (loading, the no-decision event) intercept bridge HTTP in the page only; files named `mock-` show a
 // crafted event (for layout review), never anything from QNX, and are written to `_mock-not-for-pitch/`.
 // Usage: QS_STATUSD_ADDR=127.0.0.1:5545 tsx e2e/t11.ts [outDir]
-import { chromium, type BrowserContext, type Page } from "@playwright/test";
+import { type BrowserContext, type Page } from "@playwright/test";
+import { launchBrowser } from "./session.ts";
 import { spawn, type ChildProcess } from "node:child_process";
 import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -52,7 +53,7 @@ async function shot(p: Page, name: string, full = false) {
 }
 const connected = (p: Page) => p.locator('[data-testid="strip"][data-conn="ok"]').waitFor({ timeout: 30000 });
 
-const browser = await chromium.launch();
+const browser = await launchBrowser();
 const ctx = (w: "1440" | "390"): Promise<BrowserContext> =>
   w === "1440"
     ? browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 })
@@ -88,6 +89,7 @@ try {
   }
   await desk.getByLabel(/^Trigger ratio/).fill("5.5");
   await desk.getByRole("button", { name: /Save and apply/ }).click();
+  await desk.getByTestId("settings-confirm").getByRole("button", { name: "Apply" }).click(); // M3
   await desk.getByTestId("settings-applied").waitFor({ timeout: 10000 });
   await sleep(300);
   await shot(desk, "settings-applied-1440");
@@ -95,6 +97,7 @@ try {
   await connected(pages["390"]);
   await pages["390"].getByLabel(/^Trigger ratio/).fill("5");
   await pages["390"].getByRole("button", { name: /Save and apply/ }).click();
+  await pages["390"].getByTestId("settings-confirm").getByRole("button", { name: "Apply" }).click(); // M3
   await pages["390"].getByTestId("settings-applied").waitFor({ timeout: 10000 });
   await pages["390"].getByTestId("settings-applied").scrollIntoViewIfNeeded();
   await sleep(300);
@@ -111,6 +114,7 @@ try {
     await sleep(800);
     await p.getByLabel(/^Trigger ratio/).fill("6");
     await p.getByRole("button", { name: /Save and apply/ }).click();
+    await p.getByTestId("settings-confirm").getByRole("button", { name: "Apply" }).click(); // M3
     await p.getByText(/The detector rejected revision/).waitFor({ timeout: 10000 });
     await p.getByText(/The detector rejected revision/).scrollIntoViewIfNeeded();
     await sleep(300);
@@ -139,6 +143,7 @@ try {
   await desk.getByTestId("banner-summary").first().waitFor({ timeout: 20000 });
   await desk.getByRole("button", { name: /Replay event/ }).click();
   await desk.getByRole("button", { name: /hero-ridgecrest-38457511/ }).click();
+  await desk.getByTestId("replay-confirm").getByRole("button", { name: "Replay" }).click(); // M3: the confirm step
   await desk.getByTestId("decision-banner").waitFor({ timeout: 30000 });
   await sleep(26000); // the fixture closes its event ~29 s after the start
   for (const w of W) {
