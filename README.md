@@ -1,27 +1,48 @@
 # QuakeStop
 
-An earthquake early-warning safe-stop controller for a metro line, running as C processes on **QNX 8.0**. It replays real seismometer recordings, decides from the first seconds of P-wave shaking whether to slow or stop, and commands trains, elevators, escalators and platform doors to a safe state, while a CPU hog, a dead process or a flat-lined sensor is injected on the same box.
+**An earthquake safe-stop controller for a whole metro line, running as C processes on QNX 8.0.**
 
-## Build and run
+QuakeStop reads the seismometers near a metro line, decides from the first seconds of P-wave shaking whether to slow or stop, and commands every train, elevator, escalator and platform door on the line to a safe state. It keeps that decision on time while a CPU hog, a dead process or a flat-lined sensor is injected on the same box. An operator console on the host shows the line, the decision and its timing budget, and lets the line's safety engineer tune, validate and review every stop.
 
-Requirements: QNX SDP 8.0 (qcc) on Windows, the QNX 8.0 Quick Start Target Image (QSTI) for x86_64 run in QEMU/KVM inside a WSL2 Ubuntu 24.04 distro (`qnx-ubuntu`), Git Bash, Node.js and pnpm.
+- **Target:** QNX 8.0, the Quick Start Target Image (QSTI) for x86_64, in QEMU/KVM. **Toolchain:** QNX SDP 8.0 (`qcc`).
+- **Data:** real recordings from public seismic networks (SCEDC, NCEDC, GEOFON), replayed at their true timing.
+- **Demo video:** [[NEEDS REAL: YouTube link to the public demo video (under 3 min) | user]]
+
+[[NEEDS REAL: screenshot of the Line screen mid-stop during the Ridgecrest replay, connected to QuakeStop on the QNX 8.0 target | user/QNX run]]
+
+[[NEEDS REAL: screenshot of the Processes & drills screen showing the "Same decision, same time" verdict from the QNX target | user/QNX run]]
+
+## How it works
+- **Stations:** each seismometer is a QNX resource manager device, `/dev/qs/station/<NET>.<STA>`, which also reports its health (gaps, stale data, flat-lines, spikes).
+- **Decision:** a short-term/long-term average trigger per station and a 2-of-3 station vote, so one sensor, a distant quake or a glitch can't stop the line on its own. With too few healthy stations it falls back to an on-site estimate.
+- **AI that can only escalate:** a gradient-boosted model, compiled to C, estimates shaking from the first 3 s. It may turn "slow" into "stop"; it can never trigger, delay or cancel a stop.
+- **Assets:** one process per train, elevator, escalator and door set, each with its own watchdog. Their physics is simulated inside the controller; the decision path is not mocked.
+- **Supervisor:** starts every process at its priority, hears about deaths at once, restarts them, and runs the fault drills.
+- **Console:** Next.js on the host, connected to `statusd` on the target over an authenticated TCP link. Screens: Line, Timing, Settings, Validation, Events, Processes & drills.
+
+## Run it
+Requirements: QNX SDP 8.0 (`qcc`) on Windows; the QNX 8.0 QSTI for x86_64, run in QEMU/KVM inside a WSL2 Ubuntu 24.04 distro (`qnx-ubuntu`); Git Bash, Node.js and pnpm.
 
 One-time setup:
-1. `wsl.exe -d qnx-ubuntu -u root -- bash /mnt/c/.../app/scripts/wsl-setup.sh` installs QEMU, socat and the build tools, creates the ssh key `/root/.ssh/qs_qnx` and the ssh alias `qnx` (127.0.0.1:2222).
-2. Install that public key on the target once: over the QEMU serial console (`socat - UNIX-CONNECT:/root/qsti/qemu/serial.sock`), append it to the target's `/root/.ssh/authorized_keys`. Check with `ssh qnx uname -a` in WSL.
-3. Put `QS_TOKEN=<random hex>` in `app/.env` (see `.env.example`). The bridge and the deploy read it; nothing prints it.
-4. `cd console && pnpm install && pnpm build`; `scripts/build-target.sh qnx` (qcc, `-Werror`, output in `target/build/qnx/`).
+1. `wsl.exe -d qnx-ubuntu -u root -- bash /mnt/c/.../app/scripts/wsl-setup.sh` installs QEMU, socat and the build tools, and creates the SSH key `/root/.ssh/qs_qnx` and the SSH alias `qnx` (127.0.0.1:2222).
+2. Install that public key on the target once: open the QEMU serial console (`socat - UNIX-CONNECT:/root/qsti/qemu/serial.sock`), log in, and append the key to the target's `/root/.ssh/authorized_keys`. Check with `ssh qnx uname -a` in WSL.
+3. Nothing to do for the token: if `app/.env` is missing, `run-quakestop.sh` creates it from `.env.example` with a fresh random `QS_TOKEN`, readable by your user only and never printed.
+4. `cd console && pnpm install && pnpm build`, then `scripts/build-target.sh qnx` (`qcc`, `-Werror`, output in `target/build/qnx/`).
 
-**Run (one command):** `scripts/run-quakestop.sh` (also `./run-quakestop.sh` in `app/`). It boots QEMU if it is not running, checks SSH (and says how to fix it if it fails), deploys the build and the replay events if they changed, starts the supervisor on the target, then starts the bridge and the console on 127.0.0.1 and prints the console URL (default http://127.0.0.1:4310). `scripts/run-quakestop.sh stop` stops all of it.
+**Run:** `scripts/run-quakestop.sh` (or `./run-quakestop.sh` in `app/`). It boots QEMU if needed, checks SSH, deploys the build and the replay events if they changed, starts the supervisor on the target, then starts the bridge and the console on 127.0.0.1 and prints a one-time console link (http://127.0.0.1:4310/#k=…). `scripts/run-quakestop.sh stop` stops everything.
 
-**Validation (one command):** `scripts/build-target.sh host` builds and runs the host test suites (gcc in WSL). They replay the 75-event validation set through the same detector and forecaster cores the QNX binaries use and print the tables in "Results". The same set runs on QNX through the console's Validation screen, or from the shell: `scripts/deploy-target.sh --set validation`, then `node scripts/smoke-api.mjs --validate validation` with QuakeStop running.
+**Smoke test:** `scripts/smoke.sh` builds, deploys and runs the on-target tests (`target/tests/target_smoke.sh`: station_rm, detector, assets, statusd, supervisor and drills, forecaster; about 30 min). It then drives QuakeStop through the console's API: the Ridgecrest replay must stop the line, the Napa replay must not, and `drill all` must reach the same decision as the clean run. The last line is `SMOKE OK <commit>`.
 
-**Replay one recording through the detector core on the host:** `cd target && make HOST=1 host_replay`, then `build/host/host_replay <corpus record dir> [settings.conf]` (for example `build/host/host_replay ../corpus/out/hero/hero-cianjur-20221121`). It feeds the record's `.qsr` files through the same detector core as the QNX build, at the replayer's packet timing, and prints every trigger, decision (level, mode, estimated MMI) and event end, with times after the origin. Without a settings file it uses the shipped settings; a file with `mode=onsite` gives the sparse on-site mode.
+**Validation:** on QNX, from the console's Validation screen, or `scripts/deploy-target.sh --set validation` then `node scripts/smoke-api.mjs --validate validation` while QuakeStop runs. On the host, `scripts/build-target.sh host` replays the same 75 events through the same detector and forecaster C cores (gcc in WSL).
 
-**Smoke test:** `scripts/smoke.sh` builds everything, deploys, runs the on-target tests (`target/tests/target_smoke.sh`: station_rm, detector, assets, statusd, supervisor and drills, forecaster; about 30 min), starts QuakeStop, then drives it through the console's API: the Ridgecrest replay must reach decision level 2 with at least one train at 0 km/h and its latency budget stored, the Napa replay must not stop, and `drill all` must pass with the same decision as the clean baseline. The last line is `SMOKE OK <commit>`. It stops at the first failure with one line naming it.
+**One recording through the detector on the host:** `cd target && make HOST=1 host_replay`, then `build/host/host_replay <corpus record dir> [settings.conf]`. A settings file with `mode=onsite` gives the sparse on-site mode.
+
+## QNX evidence
+- **On-target logs and results:** [[NEEDS REAL: on-target evidence folder in the repo (app/evidence/: smoke log ending SMOKE OK, the 75-event validation results, drill results) | user/QNX run]]
+- **In the video:** the QNX terminal at 0:50 (`uname -a`, `pidin` with the priorities, the `/dev/qs/station` devices, the named channels) and the drill with a restarted process at 1:20.
+- **In the code:** the section below maps each QNX mechanism to its file and function.
 
 ## Where QNX is used
-
 Process priorities (SCHED_FIFO) and the reason for each are in `docs/priorities.md`. The stop path runs in the privileged band above 63, which no non-root process can reach (procnto's default `-P 64`): detector 70, station_rm 68, replayer 67, asset controllers 65, supervisor 64. Below it are statusd 30, telemetry links 25, forecaster 20, CPU hog 15 and log threads 10. Each stop-path process keeps `PROCMGR_AID_PRIORITY` for its own priority only, locked (station_rm 67–70, for priority inheritance from the replayer and the detector). Smoke §2 case H runs a non-root FIFO 63 spinner on every CPU through a stop and checks that the decision is not delayed.
 
 - **Resource managers:** `target/station_rm/station_rm.c` serves every seismometer as `/dev/qs/station/<NET>.<STA>` (`resmgr_attach`, `iofunc_func_init`, its own `st_read` / `st_write` / `st_notify` / `st_devctl` handlers, a `thread_pool` at FIFO 68). The devices are 0640, group 1002, and every open (read, or no access mode at all) is admitted by uid: only root, the detector, the forecaster, statusd and the writer, and the detector has slots no other uid can take. The detector reads packets with `select()` on these devices; `DCMD_QS_HEALTH` reports a station's health and `DCMD_QS_INJECT` (writer uid or root only) injects the drills' faults.
@@ -52,8 +73,9 @@ Process priorities (SCHED_FIFO) and the reason for each are in `docs/priorities.
 - **Logging:** `slog2` buffer sets for the detector, the asset controllers and the supervisor. The detector and the assets hand log lines to a FIFO 10 log thread through a ring, so a slow console never stalls the decision path.
 
 ## Results
+**On QNX 8.0 (QSTI in QEMU):** [[NEEDS REAL: the 75-event validation run on QNX 8.0 (correct stops, misses, false stops, warning by distance) | user/QNX run]]
 
-All numbers come from the host test runs of `make HOST=1 test` on the validation set (75 real events: 20 local stops, 39 local no-stops, 10 teleseisms, 6 injected glitches; labels from the site station's measured peak ground acceleration). The full 75-event run on QNX has not been done yet.
+**On the host** (`make HOST=1 test`, the same detector and forecaster C cores, gcc in WSL; not measured on QNX). The validation set is 75 real events: 20 local stops, 39 local no-stops, 10 teleseisms and 6 injected glitches, labelled by the peak ground acceleration measured at the site's station.
 
 | Validation, dense mode (2 of 3 stations vote) | stop correct (TP) | missed (FN) | false stop (FP) | no-stop correct (TN) |
 |---|---|---|---|---|
@@ -62,13 +84,12 @@ All numbers come from the host test runs of `make HOST=1 test` on the validation
 
 - The forecaster turned one miss into a stop (strong-ncedc-71508850) and added one false stop (scedc-38583335). On 2 events it stopped 0.30 s earlier than the detector's own level-2 decision.
 - Decision latency, from the first station trigger to the level-2 decision, over the 18 detected stops: min 2.91 s, median 2.97 s, max 7.40 s. This counts from the packet that crossed the trigger, so it understates the real latency by up to one packet (about 100 ms).
-- Warning time (strong shaking at the site minus decision time) over those 18 stops: median −0.9 s; beyond 17.7 km from the epicentre to the site's station, 5 of 5 warned (median +2.3 s). At these short station distances the decision usually comes after strong shaking has started at the site; the stop limits how long trains keep running through it.
+- Warning time (strong shaking at the site minus decision time): beyond 17.7 km from the epicentre to the site's station, 5 of 5 stops warned (median +2.3 s). Over all 18 stops the median is −0.9 s: at short distances the decision usually comes after strong shaking has started at the site, and the stop limits how long trains keep running through it. No system can warn at the epicentre.
 - No teleseism or injected glitch caused a stop (teleseisms: 9 no action, 1 slow; glitches: 6 no action). The glitch veto threshold was chosen with the validation set in view, so this is not an independent test of it.
 - Hero events: the 2019 Ridgecrest M7.1 mainshock (hero-ridgecrest-38457511, site MMI 7.60) is stopped by vote 2.96 s after its decided event's first trigger, estimate MMI 6.26. The 2014 Napa M6.0 at the Oakland site (hero-napa-72282711, site MMI 2.84, label no stop) reaches slow only (estimate 3.88 against the stop threshold 4.0).
 - Forecasts are sent a mean 2.959 s after the trigger sample (3 s window).
 
 ## Data
-
 Real recordings from public FDSN data centres: SCEDC (Southern California Seismic Network), NCEDC (Berkeley Digital Seismic Network and Northern California Seismic Network) and GEOFON (the Cianjur hero event). Sources, DOIs and licences are in `NOTICE`; each record's network, URL, licence and retrieval date are in the corpus manifest (`corpus/out/<set>/manifest.json`, built from `corpus/sets/<set>.json` by the corpus builder in `corpus/`).
 
 ## Layout
@@ -78,6 +99,8 @@ Real recordings from public FDSN data centres: SCEDC (Southern California Seismi
 - `console/` the operator console (Next.js) and its bridge to the target (Node, 127.0.0.1 only)
 - `scripts/` QEMU, build, deploy, run and smoke-test scripts
 - `docs/` priorities, process table, line config and the statusd protocol
+
+Development and review tooling (the dev stand-in for the target, review captures, console tests) is described in `DEVELOPING.md`.
 
 ## License
 MIT (see `LICENSE`). Third-party data keeps its own licences (see `NOTICE`).
