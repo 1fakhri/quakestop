@@ -52,3 +52,17 @@ describe("places merge", () => {
     expect(corpusDetail(dir, "hero-a")!.citations.map((c) => [c.station, c.site_dist_km])).toEqual([["CI.SRT", 10.8], ["CI.LRL", 15.6]]);
   });
 });
+
+describe("magnitude type and catalogue (UI gate 2, N10)", () => {
+  it("takes them only as the manifest states them, never retyped", async () => {
+    const { magMeta } = await import("../corpus.ts");
+    // the Cianjur hero: a manual entry whose note names the type beside this event's own value
+    expect(magMeta({ mag: 5.49, catalog: "manual: origin time/Mw from task brief (GEOFON, 2022-11-21 06:21:11 UTC, Mw 5.49); epicentre approximate" })).toEqual({ mag_type: "Mw", mag_catalog: "GEOFON" });
+    // a catalogue name and no type: the catalogue only
+    expect(magMeta({ mag: 7.1, catalog: "SCEDC" })).toEqual({ mag_catalog: "SCEDC" });
+    // an explicit mag_type wins; a type beside another value is not this event's
+    expect(magMeta({ mag: 6.4, mag_type: "Ml", catalog: "SCEDC" })).toEqual({ mag_type: "Ml", mag_catalog: "SCEDC" });
+    expect(magMeta({ mag: 5.2, catalog: "manual: (GEOFON, Mw 5.49)" })).toEqual({ mag_catalog: "GEOFON" });
+    expect(magMeta({})).toEqual({});
+  });
+});

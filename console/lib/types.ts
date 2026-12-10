@@ -67,6 +67,8 @@ export interface ConnInfo {
   status: "connected" | "disconnected" | "auth_failed" | "identity_failed";
   retry_in_ms?: number;
   last_seen?: number;
+  /** bridge ms when its statusd connection authenticated: the link's age, independent of this page (M4) */
+  since?: number;
 }
 
 export interface WaveChunk {
@@ -138,6 +140,8 @@ export interface ProcessLine extends WireLine {
   optional?: true;
   /** an optional binary that is not installed */
   missing?: true;
+  /** console-side: client ms when this line arrived (a stall's silence ticks from it) */
+  rx?: number;
 }
 
 export type DrillName = "cpu_hog" | "kill_forecaster" | "flatline_station" | "kill_asset" | "all";
@@ -196,6 +200,9 @@ export interface CorpusEvent {
   place?: string;
   place_source_url?: string;
   place_retrieved?: string;
+  /** magnitude type ("Mw") and its catalogue ("SCEDC", "GEOFON"), as the corpus manifest states them */
+  mag_type?: string;
+  mag_catalog?: string;
 }
 
 /** The active settings as the bridge reports them (kind "settings"). */
@@ -296,6 +303,8 @@ export interface EventWaves {
   place?: string;
   place_source_url?: string;
   place_retrieved?: string;
+  mag_type?: string;
+  mag_catalog?: string;
   stations: WaveStation[];
 }
 

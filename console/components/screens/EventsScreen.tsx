@@ -4,7 +4,7 @@
 import { useMemo } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { CaretRightIcon, WarningIcon } from "@phosphor-icons/react";
+import { CaretRightIcon, WarningOctagonIcon } from "@phosphor-icons/react";
 import { useConsole, useConsoleStore } from "../ConsoleProvider";
 import { corpusTitle, isDevFixture, phaseOf } from "@/lib/derive";
 import { allSafeBy, finalLevel } from "@/lib/review";
@@ -31,9 +31,9 @@ export function EventName({ ev, corpus }: { ev: StoredEvent; corpus: CorpusEvent
   const t = corpusTitle(ev.corpus_id, corpus);
   return (
     <span className="block min-w-0">
-      <span className="block truncate text-body font-medium text-ink">{t?.title ?? ev.corpus_id ?? (ev.source === "live" ? "Live event" : "Recorded event")}</span>
+      <span className="block text-body font-medium text-ink">{t?.title ?? ev.corpus_id ?? (ev.source === "live" ? "Live event" : "Recorded event")}</span>
       <span className="block truncate text-[12px] leading-4 text-ink-3">
-        {t?.place && t.site && <>site: {t.site} · </>}
+        {t?.site && !t.siteInTitle && <>site: {t.site} · </>}
         <span className="font-mono">{ev.corpus_id && t ? ev.corpus_id : ev.id}</span>
       </span>
     </span>
@@ -80,7 +80,7 @@ export function EventsScreen() {
         <FirstRun what="Closed events appear here once the target has run one." />
       ) : s.eventsError && events.length === 0 ? (
         <div role="alert" className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-panel border border-serious/50 bg-serious/16 px-4 py-3">
-          <WarningIcon size={16} weight={iconWeight(16)} className="shrink-0 text-serious" aria-hidden />
+          <WarningOctagonIcon size={16} weight={iconWeight(16)} className="shrink-0 text-serious" aria-hidden />
           <p className="min-w-0 flex-1 text-body text-ink">
             Couldn’t load events from the bridge <span className="font-mono text-ink-2">({s.eventsError})</span>.
           </p>
@@ -110,8 +110,8 @@ export function EventsScreen() {
                     <div className="min-w-0 flex-1">
                       <EventName ev={e} corpus={s.corpus} />
                       <dl className="mt-2 grid grid-cols-2 gap-x-4 gap-y-1 text-body">
-                        <dt className="text-ink-3">Magnitude</dt>
-                        <dd className="font-mono text-ink">{mag !== undefined ? `M${mag.toFixed(1)}` : "–"}</dd>
+                        <dt className="text-ink-3">Magnitude (M)</dt>
+                        <dd className="font-mono text-ink">{mag !== undefined ? mag.toFixed(1) : "–"}</dd>
                         <dt className="text-ink-3">Decision → command</dt>
                         <dd className="font-mono text-ink">{b?.decide_to_cmd_us != null ? fmtUs(b.decide_to_cmd_us) : "–"}</dd>
                         <dt className="text-ink-3">All safe by</dt>
@@ -158,7 +158,8 @@ export function EventsScreen() {
                         <EventName ev={e} corpus={s.corpus} />
                       </Link>
                     </td>
-                    <td className="px-3 font-mono text-ink">{mag !== undefined ? `M${mag.toFixed(1)}` : "–"}</td>
+                    {/* the header names the scale (M), so the cell is the number only */}
+                    <td className="px-3 font-mono text-ink">{mag !== undefined ? mag.toFixed(1) : "–"}</td>
                     <td className="px-3"><DecisionCell ev={e} /></td>
                     <td className="px-3 text-right font-mono text-ink">{b?.decide_to_cmd_us != null ? fmtUs(b.decide_to_cmd_us) : "–"}</td>
                     <td className="px-3 text-right font-mono text-ink">

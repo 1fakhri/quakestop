@@ -5,7 +5,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useConsole, useConsoleStore } from "../ConsoleProvider";
-import { isDevFixture, phaseOf } from "@/lib/derive";
+import { corpusTitle, isDevFixture, phaseOf } from "@/lib/derive";
 import { shortHash } from "@/lib/settings";
 import { setDurationMs } from "@/lib/validation";
 import { POLICY_GROUPS, type PolicyInfo } from "@/lib/policy";
@@ -95,6 +95,11 @@ export function SettingsScreen({ policy }: { policy: PolicyInfo }) {
               blocked={blocked}
               fullRun={fullRun}
               targetRev={s.state?.settings_rev}
+              openEvent={
+                s.live?.phase === "running" && s.live.event_id
+                  ? { href: `/events/${encodeURIComponent(s.live.event_id)}`, name: corpusTitle(s.live.corpus_id, s.corpus)?.short ?? s.live.event_id }
+                  : undefined
+              }
               onSave={(patch) => store.command("settings", [patch])}
               onValidate={async () => {
                 const r = await store.command("validate", [SET_ID]);

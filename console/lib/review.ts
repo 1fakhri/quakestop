@@ -146,18 +146,19 @@ export function placeLabels(marks: LaneMark[], widthPx: number | undefined): Rec
     for (const m of marks) out[m.key] = m.at > 70 ? "left" : "right";
     return out;
   }
-  const taken: [number, number][] = [];
-  const free = (a: number, b: number) => a >= 0 && b <= widthPx && taken.every(([x, y]) => b + 4 <= x || a >= y + 4);
+  // every bar is reserved first, so no label is ever drawn across another mark's bar
+  const taken: { r: [number, number]; key?: string }[] = marks.map((m) => ({ r: [(m.at / 100) * widthPx - 2, (m.at / 100) * widthPx + 2], key: m.key }));
+  const free = (a: number, b: number, self: string) => a >= 0 && b <= widthPx && taken.every(({ r: [x, y], key }) => key === self || b + 4 <= x || a >= y + 4);
   for (const m of marks) {
     const px = (m.at / 100) * widthPx;
     const w = m.label.length * 7 + 8;
     const right: [number, number] = [px + 4, px + 4 + w];
     const left: [number, number] = [px - 4 - w, px - 4];
     const order = m.at > 70 ? [left, right] : [right, left];
-    const pick = order.find(([a, b]) => free(a, b));
+    const pick = order.find(([a, b]) => free(a, b, m.key));
     if (!pick) out[m.key] = "none";
     else {
-      taken.push(pick, [px - 2, px + 2]);
+      taken.push({ r: pick });
       out[m.key] = pick === right ? "right" : "left";
     }
   }

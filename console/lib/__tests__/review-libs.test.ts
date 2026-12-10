@@ -188,7 +188,8 @@ describe("timeline label placement", () => {
       { key: "trig", at: 25, label: "3 triggers", tone: "warning" as const },
       { key: "origin", at: 18, label: "origin", tone: "muted" as const },
     ];
-    expect(placeLabels(marks, 800)).toEqual({ decision: "right", trig: "left", origin: "none" });
+    // every bar is reserved first: the trigger label would cross the origin's bar on its left, so it is dropped
+    expect(placeLabels(marks, 800)).toEqual({ decision: "right", trig: "none", origin: "left" });
     expect(placeLabels(marks, 2000)).toEqual({ decision: "right", trig: "right", origin: "right" });
     expect(ticksOf(-7, 28, 220).length).toBeLessThanOrEqual(4);
     expect(ticksOf(-7, 28, 800).length).toBeGreaterThan(5);

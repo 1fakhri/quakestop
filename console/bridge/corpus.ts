@@ -122,6 +122,34 @@ export interface CorpusEntry {
   place?: string;
   place_source_url?: string;
   place_retrieved?: string;
+  /** magnitude type ("Mw"), from the manifest's mag_type or stated beside the same value in its catalog note */
+  mag_type?: string;
+  /** the catalogue the magnitude comes from (manifest `catalog`: "SCEDC", or the source named in a manual note) */
+  mag_catalog?: string;
+}
+
+const MAG_TYPE_RE = /^M[a-zA-Z]{1,3}$/;
+const CATALOG_RE = /^[A-Z][A-Za-z0-9-]{1,15}$/;
+
+/**
+ * Magnitude type and catalogue of a manifest event, only as the manifest states them (UI gate 2, N10: never retyped
+ * from memory). The type comes from `mag_type`, or from the catalog note when it names a type beside this event's
+ * own magnitude ("… Mw 5.49 …"); the catalogue is `catalog` when it is a name, or the first name in its parentheses.
+ */
+export function magMeta(e: { mag?: unknown; mag_type?: unknown; catalog?: unknown }): { mag_type?: string; mag_catalog?: string } {
+  const mag = num(e.mag);
+  const cat = typeof e.catalog === "string" && e.catalog.length <= 256 ? e.catalog : undefined;
+  let type = typeof e.mag_type === "string" && MAG_TYPE_RE.test(e.mag_type) ? e.mag_type : undefined;
+  if (!type && cat && mag !== undefined) {
+    for (const m of cat.matchAll(/\b(M[a-zA-Z]{1,3})\s+(\d+(?:\.\d+)?)\b/g)) {
+      if (MAG_TYPE_RE.test(m[1]) && Math.abs(Number(m[2]) - mag) < 0.005) {
+        type = m[1];
+        break;
+      }
+    }
+  }
+  const catalog = cat && CATALOG_RE.test(cat) ? cat : cat ? /\(([A-Z][A-Za-z0-9-]{1,15})\b/.exec(cat)?.[1] : undefined;
+  return { ...(type ? { mag_type: type } : {}), ...(catalog ? { mag_catalog: catalog } : {}) };
 }
 
 const num = (x: unknown): number | undefined => (typeof x === "number" && Number.isFinite(x) ? x : undefined);
@@ -213,6 +241,7 @@ function entryOf(e: any, places?: Map<string, PlaceEntry>): CorpusEntry {
     site_station: STATION_RE.test(st0Id) ? st0Id : undefined,
     site_station_km: STATION_RE.test(st0Id) ? num(st0?.dist_km) : undefined,
     ...(place ? { place: place.place, place_source_url: place.source_url, place_retrieved: place.retrieved } : {}),
+    ...magMeta(e),
   };
 }
 

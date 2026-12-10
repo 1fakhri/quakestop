@@ -120,3 +120,48 @@ export function labelReason(w: EventWaves | null | undefined, mmiStop: number): 
   if (typeof km === "number" && km > NEAR_KM && w.site) text += ` That describes shaking at the station, not in ${w.site} itself, which no station in this recording covers.`;
   return text;
 }
+
+export interface SparseLead {
+  /** "No warning possible here: 0 of 3 stations within 50 km of Cianjur. The nearest, GE.BBJI (90.7 km from the site), saw the P wave 14.5 s after origin." */
+  lead: string;
+  /** "Labelled no-stop for this site (MMI 1.5 at GE.BBJI). A network this sparse cannot protect Cianjur." */
+  label?: string;
+}
+
+/**
+ * N14: the lead for a sparse network (fewer stations near the site than the vote needs), every number computed from
+ * the record: the near count, the nearest station and its distance from the site, and when it saw the P wave (its
+ * first trigger after the origin, the origin being t − wave_s). Undefined when the network is not sparse.
+ */
+export function sparseLead(net: NetworkView | null, originRel: number | undefined, w: EventWaves | null | undefined): SparseLead | undefined {
+  if (!net || !net.sparse) return undefined;
+  const site = w?.site ?? "the site";
+  const nearest = net.stations.find((s) => s.site_km !== undefined);
+  let lead = `No warning possible here: ${net.near} of ${net.n} stations within ${NEAR_KM} km of ${site}.`;
+  if (nearest && nearest.site_km !== undefined) {
+    const km = `${nearest.site_km.toFixed(1)} km from the site`;
+    const saw =
+      nearest.rel !== undefined && originRel !== undefined
+        ? `saw the P wave ${(nearest.rel - originRel).toFixed(1)} s after origin`
+        : nearest.rel !== undefined
+          ? "triggered first"
+          : "did not trigger in this event";
+    lead += ` The nearest, ${nearest.station} (${km}), ${saw}.`;
+  }
+  let label: string | undefined;
+  if (w?.expected === "no_stop" && typeof w.site_mmi === "number" && w.site_station) {
+    label = `Labelled no-stop for this site (MMI ${w.site_mmi.toFixed(1)} at ${w.site_station}). A network this sparse cannot protect ${site}.`;
+  }
+  return { lead, label };
+}
+
+/** The detector lane's trigger count, naming the station when one station made them all: "2 triggers, both GE.BBJI". */
+export function triggerCountText(picks: { station: string; rel: number }[]): string {
+  const n = picks.length;
+  if (n === 0) return "";
+  const first = [...picks].sort((a, b) => a.rel - b.rel)[0];
+  if (n === 1) return `1 trigger, ${first.station}`;
+  const stations = new Set(picks.map((p) => p.station));
+  if (stations.size === 1) return `${n} triggers, ${n === 2 ? "both" : "all"} ${first.station}`;
+  return `${n} triggers, the first ${first.station}`;
+}

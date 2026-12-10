@@ -5,7 +5,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ArrowLeftIcon, ArrowSquareOutIcon, FlaskIcon, PlayIcon, ShieldCheckIcon, WarningIcon } from "@phosphor-icons/react";
+import { ArrowLeftIcon, ArrowSquareOutIcon, FlaskIcon, PlayIcon, ShieldCheckIcon, WarningOctagonIcon } from "@phosphor-icons/react";
 import { useConsole, useConsoleStore } from "../ConsoleProvider";
 import { corpusTitle, isDevFixture, phaseOf } from "@/lib/derive";
 import { finalLevel, timelineOf } from "@/lib/review";
@@ -13,7 +13,7 @@ import { budgetValues } from "@/lib/budget";
 import { KIND_LABEL, LEVEL_LABEL, assetLabel, assetStatus } from "@/lib/status";
 import { fmtRel, fmtS, fmtUs } from "@/lib/format";
 import { CLASS_LABEL } from "@/lib/validation";
-import { NEAR_KM, labelReason, networkOf, noVoteReason, siblingEvents, type NetworkView, type SiblingEvent } from "@/lib/network";
+import { NEAR_KM, labelReason, networkOf, noVoteReason, siblingEvents, sparseLead, type NetworkView, type SiblingEvent } from "@/lib/network";
 import type { EventWaves, StoredEvent } from "@/lib/types";
 import { EventTimeline } from "../EventTimeline";
 import { BudgetBar } from "../BudgetBar";
@@ -92,7 +92,7 @@ export function EventReviewScreen({ id }: { id: string }) {
       return (
         <Shell>
           <div role="alert" className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-panel border border-serious/50 bg-serious/16 px-4 py-3">
-            <WarningIcon size={16} weight={iconWeight(16)} className="shrink-0 text-serious" aria-hidden />
+            <WarningOctagonIcon size={16} weight={iconWeight(16)} className="shrink-0 text-serious" aria-hidden />
             <p className="min-w-0 flex-1 text-body text-ink">
               Couldn’t load this event from the bridge <span className="font-mono text-ink-2">({fetched.error})</span>.
             </p>
@@ -158,12 +158,13 @@ function Review({ ev, waves, onRetryWaves, phase, onReplay }: {
   );
 
   const [replay, setReplay] = useState<{ busy: boolean; error?: string }>({ busy: false });
+  const [armed, setArmed] = useState(false);
   const validating = s.runs.some((r) => r.status === "running");
   const blocked =
     phase !== "live"
       ? "Connect the QNX target to replay."
       : !ev.corpus_id
-        ? "Live event: there is no recording to replay."
+        ? ev.source === "live" ? "Live event: there is no recording to replay." : "This record names no recording, so it can’t be replayed."
         : s.live?.phase === "running"
           ? "A replay is running."
           : validating
@@ -182,26 +183,36 @@ function Review({ ev, waves, onRetryWaves, phase, onReplay }: {
   const expected = w?.expected ?? s.corpus.find((c) => c.id === ev.corpus_id)?.expected;
   const title = corpusTitle(ev.corpus_id, s.corpus);
   const mag = w?.mag ?? (typeof ev.mag === "number" ? ev.mag : undefined);
+  // N10: the magnitude names its type and catalogue as the manifest states them ("Mw 5.5 · GEOFON")
+  const magLabel = title?.magLabel ?? (mag !== undefined ? `M${mag.toFixed(1)}${w?.mag_catalog ? ` · ${w.mag_catalog}` : ""}` : undefined);
   const sub = [
-    title?.place && title.site ? `site: ${title.site}` : undefined,
-    mag !== undefined ? `M${mag.toFixed(1)} (catalogue)` : undefined,
+    title?.site && !title.siteInTitle ? `site: ${title.site}` : undefined,
+    magLabel,
     w?.origin_time ? `origin ${w.origin_time.slice(0, 19).replace("T", " ")} UTC` : undefined,
     w?.class ? CLASS_LABEL[w.class] ?? w.class : undefined,
   ].filter(Boolean);
+  // N21: "replayed" / "live" from the record's own origin field
+  const origin = ev.source === "live" ? "live" : ev.source === "replay" || ev.corpus_id ? "replayed" : "recorded";
+  const sparse = useMemo(() => (!m.decision ? sparseLead(net, m.origin, w) : undefined), [m.decision, m.origin, net, w]);
 
   return (
     <div className="flex flex-col gap-4">
       <BackLink />
       <div className="flex flex-wrap items-start gap-x-4 gap-y-3">
         <div className="min-w-0">
-          <h1 className="truncate text-title font-medium text-ink">{title?.title ?? ev.corpus_id ?? (ev.source === "live" ? "Live event" : "Recorded event")}</h1>
+          <h1 className="text-title font-medium text-ink">{title?.title ?? ev.corpus_id ?? (ev.source === "live" ? "Live event" : "Recorded event")}</h1>
           <p className="truncate font-mono text-[12px] leading-4 text-ink-3">{ev.corpus_id ? `${ev.corpus_id} · ${ev.id}` : ev.id}</p>
           <p className="mt-1 text-body text-ink-2">
             {sub.length > 0 && <>{sub.join(" · ")} · </>}
-            {ev.source === "live" ? "live" : "replayed"} {fmtStarted(ev.started_at)}
+            {origin} {fmtStarted(ev.started_at)}
           </p>
-          <div className="mt-2 flex flex-wrap items-center gap-2">
+          <div data-seeded-slot className="mt-2 flex flex-wrap items-center gap-2">
             {levelPill}
+            {net?.sparse && (
+              <span data-testid="sparse-pill" className="inline-flex h-6 items-center rounded-full border border-control-border px-2.5 text-body font-medium text-ink">
+                Sparse network
+              </span>
+            )}
             {expected && <span data-testid="event-expected" className="text-body text-ink-2">expected: {expected === "stop" ? "stop" : "no stop"}</span>}
             {ev.escalated_by_ai === true && <HistoryPill label="Escalated by AI" />}
             {ev.mode_fallback === true && <HistoryPill label="On-site fallback" />}
@@ -215,21 +226,36 @@ function Review({ ev, waves, onRetryWaves, phase, onReplay }: {
           </div>
         </div>
         <div className="flex w-full flex-col items-start gap-1 sm:ml-auto sm:w-auto sm:items-end">
-          <ConfirmButton variant="primary" testId="replay-event" disabled={!!blocked || replay.busy} question="Replay this recording on the target?" confirmLabel="Replay" onConfirm={doReplay}>
+          <ConfirmButton
+            variant="primary"
+            testId="replay-event"
+            disabled={!!blocked || replay.busy}
+            question={<>Replay {title?.short ?? "this recording"} on the target?</>}
+            consequence="Every asset on the line takes the command."
+            confirmLabel="Replay"
+            onArmedChange={setArmed}
+            onConfirm={doReplay}
+          >
             <PlayIcon size={14} weight={iconWeight(14)} aria-hidden />
             Replay this event
           </ConfirmButton>
-          {blocked && <p id="replay-why" className="text-body text-ink-2">{blocked}</p>}
+          {blocked && !armed && <p id="replay-why" className="text-body text-ink-2">{blocked}</p>}
           {replay.error && <p role="alert" className="text-body text-ink">{replay.error}</p>}
         </div>
       </div>
 
       <Citation ev={ev} waves={waves} />
 
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-[2fr_1fr]">
-        <Panel title="Timeline" className="min-w-0">
-          <EventTimeline event={ev} waves={w} wavesStatus={waves.k === "ok" ? "ok" : waves.k === "loading" ? "loading" : "error"} onRetryWaves={onRetryWaves} stations={s.hello?.stations ?? []} processes={processes} />
-        </Panel>
+      {/* N15: columns hug their content (no stretched Timeline); the command table sits under the timeline */}
+      <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-[2fr_1fr]">
+        <div className="flex min-w-0 flex-col gap-4">
+          <Panel title="Timeline" className="min-w-0">
+            <EventTimeline event={ev} waves={w} wavesStatus={waves.k === "ok" ? "ok" : waves.k === "loading" ? "loading" : "error"} onRetryWaves={onRetryWaves} stations={s.hello?.stations ?? []} processes={processes} />
+          </Panel>
+          <Panel title="Commands and safe states" meta={<span>in the order QNX sent them</span>}>
+            <Commands m={m} assets={assets} />
+          </Panel>
+        </div>
         <div className="flex min-w-0 flex-col gap-4">
           <Panel title="Decision">
             {m.decision ? (
@@ -240,11 +266,12 @@ function Review({ ev, waves, onRetryWaves, phase, onReplay }: {
                   {lvl !== m.decision.level && <span className="text-ink-2"> · raised to {LEVEL_LABEL[lvl]}{ev.escalated_by_ai ? " by the AI forecast" : ""}</span>}
                 </dd>
                 <dt className="text-ink-3">Mode</dt>
-                <dd className="text-ink">{m.decision.mode === "vote" ? "Vote" : m.decision.mode === "onsite" ? "On-site" : m.decision.mode ?? "–"}{ev.mode_fallback ? <span className="text-ink-2"> · fallback</span> : null}</dd>
+                <dd className="text-ink">{m.decision.mode === "vote" ? "Vote" : m.decision.mode === "onsite" ? "On-site" : m.decision.mode ?? "—"}{ev.mode_fallback ? <span className="text-ink-2"> · fallback</span> : null}</dd>
+                {/* N21: a missing value replaces the whole sentence with "—", never "MMI –" or "t+–" */}
                 <dt className="text-ink-3">Est. shaking</dt>
-                <dd className="text-ink"><span className="font-mono">MMI {typeof m.decision.intensity === "number" ? m.decision.intensity.toFixed(1) : "–"}</span> <span className="text-ink-2">at the line</span></dd>
+                <dd className="text-ink">{typeof m.decision.intensity === "number" ? <><span className="font-mono">MMI {m.decision.intensity.toFixed(1)}</span> <span className="text-ink-2">at the line</span></> : "—"}</dd>
                 <dt className="text-ink-3">Decided at</dt>
-                <dd className="text-ink"><span className="font-mono">{fmtRel(m.decision.rel)}</span> <span className="text-ink-2">after first trigger</span></dd>
+                <dd className="text-ink">{typeof m.decision.rel === "number" ? <><span className="font-mono">{fmtRel(m.decision.rel)}</span> <span className="text-ink-2">after the first trigger</span></> : "—"}</dd>
                 {ev.vote && (
                   <>
                     <dt className="text-ink-3">Vote</dt>
@@ -263,9 +290,17 @@ function Review({ ev, waves, onRetryWaves, phase, onReplay }: {
               </dl>
             ) : (
               <div data-testid="no-decision">
-                <p className="text-em text-ink">
-                  No action{expected === "no_stop" ? ", as labelled" : expected === "stop" ? ": the label was stop, so this is a miss" : ""}. The detector made no decision: it did not reach slow or stop.
-                </p>
+                {sparse ? (
+                  <>
+                    <p data-testid="sparse-lead" className="text-em font-medium text-ink">{sparse.lead}</p>
+                    {sparse.label && <p data-testid="sparse-label" className="mt-1 text-em text-ink">{sparse.label}</p>}
+                    <p className="mt-2 text-body text-ink-2">No action: the detector made no decision{expected === "stop" ? ", and the label was stop, so this is a miss" : ""}.</p>
+                  </>
+                ) : (
+                  <p className="text-em text-ink">
+                    No action{expected === "no_stop" ? ", as labelled" : expected === "stop" ? ": the label was stop, so this is a miss" : ""}. The detector made no decision: it did not reach slow or stop.
+                  </p>
+                )}
                 <p className="mt-1 text-body text-ink-2">
                   {noVote ?? (net && net.triggered > 0
                     ? `${net.triggered} of ${net.n} stations triggered; the vote and the intensity estimate stayed below the slow threshold.`
@@ -274,19 +309,19 @@ function Review({ ev, waves, onRetryWaves, phase, onReplay }: {
                       : "No station triggered.")}
                 </p>
                 {siblings.length > 0 && <Siblings siblings={siblings} />}
-                {whyLabel && <p data-testid="label-reason" className="mt-1 text-body text-ink-2">{whyLabel}</p>}
+                {whyLabel && !sparse?.label && <p data-testid="label-reason" className="mt-1 text-body text-ink-2">{whyLabel}</p>}
               </div>
             )}
           </Panel>
           {net && (
-            <Panel title="Seismic network" meta={<span>distances to the site</span>}>
+            <Panel title="Seismic network" meta={<span>site → station distances</span>}>
               <Network net={net} site={w?.site} windowS={windowS} mode={s.hello?.mode} />
             </Panel>
           )}
           <Panel title="Budget">
             {budget ? (
               <>
-                <BudgetBar budget={budget} />
+                <BudgetBar budget={budget} source={ev.dev_fixture ? "dev-fixture" : "qnx"} />
                 {typeof warning === "number" && (
                   <p className="mt-3 text-body text-ink-2">
                     Warning before strong shaking at the site <span className="font-mono text-em text-ink">{fmtS(warning, 1)}</span>
@@ -306,10 +341,6 @@ function Review({ ev, waves, onRetryWaves, phase, onReplay }: {
           </Panel>
         </div>
       </div>
-
-      <Panel title="Commands and safe states" meta={<span>in the order QNX sent them</span>}>
-        <Commands m={m} assets={assets} />
-      </Panel>
     </div>
   );
 }
@@ -338,6 +369,7 @@ function Citation({ ev, waves }: { ev: StoredEvent; waves: Load<EventWaves> }) {
             <span className="text-ink">{w?.data_centre ?? "FDSN"}</span>
           )}
           <span className="text-ink-2">
+            <span className="text-ink-3">epicentre → station </span>
             {cites.map((c, i) => (
               <span key={c.station}>
                 {i > 0 && " · "}
@@ -350,11 +382,12 @@ function Citation({ ev, waves }: { ev: StoredEvent; waves: Load<EventWaves> }) {
           {retrieved.length > 0 && <span className="text-ink-2">retrieved {retrieved.join(", ")}</span>}
           {w?.place && w.place_source_url && (
             <span className="text-ink-2">
-              place:{" "}
+              place: <span className="text-ink">{w.place}</span> (
               <a href={w.place_source_url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-ink underline decoration-ink-3 underline-offset-2 hover:decoration-ink">
                 {/geofon/.test(w.place_source_url) ? "GEOFON" : /usgs/.test(w.place_source_url) ? "USGS ComCat" : "catalogue"}
                 <ArrowSquareOutIcon size={12} weight={iconWeight(12)} aria-hidden />
               </a>
+              )
             </span>
           )}
         </>
@@ -389,8 +422,8 @@ function Network({ net, site, windowS, mode }: { net: NetworkView; site?: string
   return (
     <div data-testid="network" data-sparse={net.sparse || undefined}>
       <p className="text-body text-ink">
-        <span className="font-mono">{net.near}</span> of <span className="font-mono">{net.n}</span> stations within <span className="font-mono">{NEAR_KM} km</span> of {siteName}
-        {net.nearestKm !== undefined && <> · nearest <span className="font-mono">{net.nearestKm.toFixed(1)} km</span></>}
+        <span className="font-mono">{net.near}</span> of <span className="font-mono">{net.n}</span> stations within <span className="whitespace-nowrap font-mono">{NEAR_KM} km</span> of {siteName}
+        {net.nearestKm !== undefined && <> · nearest <span className="whitespace-nowrap font-mono">{net.nearestKm.toFixed(1)} km</span> from the site</>}
       </p>
       <ul className="mt-2 flex flex-col gap-1 text-body">
         {net.stations.map((st) => (
@@ -413,7 +446,7 @@ function Network({ net, site, windowS, mode }: { net: NetworkView; site?: string
           <span data-testid="sparse-caption" className="mt-1 block text-ink">
             Sparse network: fewer than <span className="font-mono">{net.voteK}</span> stations near {siteName}.{" "}
             {nearestEpi !== undefined ? (
-              <>The P wave needs about <span className="font-mono">{Math.round(nearestEpi / P_KM_S)} s</span> (at {P_KM_S} km/s) to reach the nearest station, <span className="font-mono">{nearestEpi.toFixed(0)} km</span> from the epicentre, so a site nearer the epicentre than that gets little or no warning.</>
+              <>The P wave needs about <span className="font-mono">{Math.round(nearestEpi / P_KM_S)} s</span> (at {P_KM_S} km/s) to reach the nearest station, <span className="whitespace-nowrap font-mono">{nearestEpi.toFixed(1)} km</span> from the epicentre, so a site nearer the epicentre than that gets little or no warning.</>
             ) : (
               <>Detection waits for the P wave to reach a distant station, so a site nearer the epicentre gets little or no warning.</>
             )}

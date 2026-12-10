@@ -11,8 +11,9 @@ import { fmtRel } from "@/lib/format";
 import { ns } from "@/lib/ws";
 import { T } from "@/lib/tokens";
 import { stationColor } from "@/lib/stations";
-import { Button, Skel } from "./ui";
-import { StatusPill, iconWeight } from "./Status";
+import { Button, Segmented, Skel } from "./ui";
+import { HistoryPill, iconWeight } from "./Status";
+import { triggerCountText } from "@/lib/network";
 
 export interface EventTimelineProps {
   event: StoredEvent;
@@ -97,22 +98,16 @@ export function EventTimeline({ event, waves, wavesStatus, onRetryWaves, station
           Time axis: <span className="text-ink-2">{ZERO_LABEL[m.zero]}</span>
           {m.zero === "trigger" && m.origin !== undefined && <> · origin at <span className="font-mono text-ink-2">{fmtRel(m.origin)}</span></>}
         </p>
-        <div role="group" aria-label="Time window" className="ml-auto inline-flex rounded-control border border-control-border p-0.5">
-          {[
-            { k: false, label: "Event window" },
-            { k: true, label: "Whole recording" },
-          ].map((o) => (
-            <button
-              key={o.label}
-              type="button"
-              aria-pressed={whole === o.k}
-              disabled={o.k && !extent}
-              onClick={() => setWhole(o.k)}
-              className={`h-6 rounded-[4px] px-2.5 text-body transition-colors duration-150 disabled:cursor-not-allowed disabled:text-ink-off ${whole === o.k ? "border border-ink-3 bg-raised text-ink" : "border border-transparent text-ink-2 hover:text-ink"}`}
-            >
-              {o.label}
-            </button>
-          ))}
+        <div className="ml-auto">
+          <Segmented
+            label="Time window"
+            value={whole}
+            onChange={setWhole}
+            options={[
+              { value: false, label: "Event window" },
+              { value: true, label: "Whole recording", disabled: !extent },
+            ]}
+          />
         </div>
       </div>
 
@@ -153,7 +148,7 @@ export function EventTimeline({ event, waves, wavesStatus, onRetryWaves, station
                       </p>
                     </div>
                     <div className="relative" style={{ height: STRIP_H }}>
-                      <TraceStrip st={st} start={st ? m.traceStart(st) : undefined} from={from} to={to} color={colorOf(id, i)} label={id} />
+                      <TraceStrip st={st} start={st ? m.traceStart(st) : undefined} from={from} to={to} color={colorOf(id, i)} label={id} quiet={!pick && m.picks.length > 0} />
                       {pick && inWin(pick.rel) && (
                         <div aria-hidden className="absolute inset-y-0 w-0 border-l-[1.5px] border-warning" style={{ left: `${x(pick.rel)}%` }}>
                           <span className="absolute left-1 top-0.5 rounded-[3px] bg-panel px-1 font-mono text-[12px] leading-4 text-ink-2">P</span>
@@ -194,20 +189,26 @@ export function EventTimeline({ event, waves, wavesStatus, onRetryWaves, station
                 const marks: LaneMark[] = [];
                 if (m.decision && inWin(m.decision.rel))
                   marks.push({ key: "decision", testId: "mark-decision", at: x(m.decision.rel), tone: "critical", label: `${LEVEL_LABEL[m.decision.level]} · ${fmtRel(m.decision.rel)}` });
-                if (m.picks.length > 0 && inWin(0)) marks.push({ key: "trig", at: x(0), tone: "warning", label: `${m.picks.length} ${m.picks.length === 1 ? "trigger" : "triggers"}` });
+                if (m.picks.length > 0 && inWin(0)) marks.push({ key: "trig", at: x(0), tone: "warning", label: triggerCountText(m.picks) });
                 if (inWin(m.origin)) marks.push({ key: "origin", at: x(m.origin), tone: "muted", label: "origin" });
                 // without a decision the lane says so in words (right-aligned, clear of the trigger bar); bar labels go to the sentence
                 const side = m.decision ? placeLabels(marks, plotW) : Object.fromEntries(marks.map((mk) => [mk.key, "none" as const]));
                 return marks.map((mk) => <Mark key={mk.key} testId={mk.testId} at={mk.at} label={mk.label} tone={mk.tone} side={side[mk.key]} />);
               })()}
-              {!m.decision && (
+              {!m.decision && !narrow && (
                 <span className="relative z-[1] flex h-full items-center justify-end">
-                  <span className="rounded-[3px] bg-panel pl-1 text-body text-ink-3">
-                    {m.picks.length > 0 ? (m.picks.length === 1 ? "1 trigger at t+0, " : `${m.picks.length} triggers, the first at t+0, `) : ""}no level: the detector did not reach slow or stop.
+                  <span data-testid="detector-sentence" className="rounded-[3px] bg-panel pl-1 text-body text-ink-2">
+                    {m.picks.length > 0 ? `${triggerCountText(m.picks)}; ` : ""}no level: the detector did not reach slow or stop.
                   </span>
                 </span>
               )}
             </div>
+            {/* phones: the sentence stacks under the lane's marks, never over them */}
+            {!m.decision && narrow && (
+              <p data-testid="detector-sentence" className="pb-1 text-body text-ink-2">
+                {m.picks.length > 0 ? `${triggerCountText(m.picks)}; ` : ""}no level: the detector did not reach slow or stop.
+              </p>
+            )}
           </Lane>
 
           <Lane title="AI forecast">
@@ -219,7 +220,8 @@ export function EventTimeline({ event, waves, wavesStatus, onRetryWaves, station
                 <ShieldIcon size={11} weight={iconWeight(11)} aria-hidden />
                 Escalation only
               </span>
-              {escalated && <StatusPill kind="decision" label="Escalated by AI · slow → stop" />}
+              {/* history is neutral (M17): an outline pill, never the live-action red */}
+              {escalated && <HistoryPill testId="escalated-pill" label="Escalated by AI · slow → stop" />}
               {forecasts.length > 0 ? (
                 forecasts.map((f, i) => {
                   const none = f.model === "none" || f.est_mmi === null;
@@ -341,8 +343,12 @@ function Mark({ at, label, tone, testId, side }: LaneMark & { side?: "right" | "
   );
 }
 
-/** Static Z trace drawn min/max per pixel column over [from, to]. */
-function TraceStrip({ st, start, from, to, color, label }: { st?: WaveStation; start?: number; from: number; to: number; color: string; label: string }) {
+/**
+ * Static Z trace drawn min/max per pixel column over [from, to]. `quiet`: a station that never triggered while others
+ * did (N14): drawn at half-tone ink-3 and labelled "no trigger · auto-scaled", so auto-scaled noise doesn't read as
+ * strong shaking next to "no pick".
+ */
+function TraceStrip({ st, start, from, to, color, label, quiet = false }: { st?: WaveStation; start?: number; from: number; to: number; color: string; label: string; quiet?: boolean }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const placed = !!st?.z && !!st.rate_hz && start !== undefined;
   useEffect(() => {
@@ -381,7 +387,7 @@ function TraceStrip({ st, start, from, to, color, label }: { st?: WaveStation; s
       }
       const scale = Math.max(peak, 1e-4);
       const span = to - from;
-      ctx.strokeStyle = color;
+      ctx.strokeStyle = quiet ? "rgba(142,145,154,0.5)" : color;
       ctx.beginPath();
       let col = -1, lo = 0, hi = 0, started = false;
       const flush = () => {
@@ -410,7 +416,8 @@ function TraceStrip({ st, start, from, to, color, label }: { st?: WaveStation; s
       }
       flush();
       ctx.stroke();
-      const amp = `±${scale < 0.01 ? scale.toExponential(1) : scale.toFixed(scale < 1 ? 3 : 2)} m/s²`;
+      // a plain decimal, never an exponent: "±0.00015 m/s²"
+      const amp = `±${scale < 0.01 ? String(Number(scale.toPrecision(2))) : scale.toFixed(scale < 1 ? 3 : 2)} m/s²${quiet ? " · auto-scaled" : ""}`;
       ctx.font = "11px var(--font-geist-mono), ui-monospace, monospace";
       const tw = ctx.measureText(amp).width;
       ctx.fillStyle = "rgba(21,23,26,0.85)";
@@ -430,11 +437,14 @@ function TraceStrip({ st, start, from, to, color, label }: { st?: WaveStation; s
       ro.disconnect();
       cancelAnimationFrame(raf);
     };
-  }, [st, start, from, to, color, placed]);
+  }, [st, start, from, to, color, placed, quiet]);
 
   return (
     <>
-      <canvas ref={canvas} className="block h-full w-full rounded-[4px]" role="img" aria-label={placed ? `${label} vertical acceleration from the recording` : `${label}: no recording`} />
+      <canvas ref={canvas} className="block h-full w-full rounded-[4px]" role="img" aria-label={placed ? `${label} vertical acceleration from the recording${quiet ? ", no trigger, auto-scaled" : ""}` : `${label}: no recording`} />
+      {placed && quiet && (
+        <span data-testid="strip-quiet" className="label-micro absolute left-1.5 top-1 rounded-[3px] bg-panel px-1">no trigger · auto-scaled</span>
+      )}
       {!placed && (
         <span className="absolute inset-0 flex items-center justify-center text-body text-ink-3">
           {st?.missing ? "Recording not on this machine" : st?.error ? `Recording unreadable (${st.error})` : st && start === undefined && st.z ? "Can’t be placed on this axis" : "No recording"}

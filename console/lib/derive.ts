@@ -2,7 +2,9 @@
 import type { ConsoleState } from "./ws";
 import type { AssetView, CorpusEvent, LineStation, StatusKind } from "./types";
 import { assetStatus, SAFE_STATES } from "./status";
-import { fmtClock, fmtRel, nsDiffS, nsToMs } from "./format";
+import { fmtClock, fmtRel, nsToMs } from "./format";
+import { liveClock } from "./timeline";
+import { titleOf, type EventTitle } from "./titles";
 import type { ProcsInfo } from "./procs";
 import { procRow } from "./drills";
 import type { TargetInfo } from "@/components/StatusStrip";
@@ -28,9 +30,11 @@ export function targetInfo(s: ConsoleState, addr: string): TargetInfo {
   if (c.status === "connected") {
     const tMs = nsToMs(s.state?.t);
     const lag = tMs !== undefined && s.stateAt !== undefined ? Math.max(0, s.stateAt - tMs) : undefined;
-    // uptime is hidden until the first heartbeat (a state line) after this connect (M4)
+    // M4: "up" is the bridge's link to statusd, from when the bridge connected (its `since`), not from when this page
+    // loaded; hidden until the first heartbeat (a state line) after this connect
     const beat = s.stateAt !== undefined && s.connSince !== undefined && s.stateAt >= s.connSince;
-    return { addr, status: "connected", lagMs: lag, connectedAt: beat ? s.connSince : undefined };
+    const since = typeof c.since === "number" && Number.isFinite(c.since) && c.since <= (s.stateAt ?? Infinity) ? c.since : s.connSince;
+    return { addr, status: "connected", lagMs: lag, connectedAt: beat ? since : undefined };
   }
   if (c.status === "disconnected" && !s.everConnected) return { addr, status: "connecting" };
   return {
@@ -141,26 +145,13 @@ export function modeOf(s: ConsoleState): ConsoleMode {
   return "live";
 }
 
-/** M13: a recorded event's human title from the corpus manifest (magnitude, site, date); the id stays secondary. */
 /**
- * Human title of a corpus event. With a catalogue place (P1): "M7.1 · Ridgecrest Earthquake Sequence · 2019-07-06"
- * (the source's own wording) and `site` for the secondary line ("site: Ridgecrest"); without one, the previous
- * "M7.1 Ridgecrest · 2019-07-06" from the protected-site name. Never invents a place.
+ * M13/N10: a recorded event's human title from the corpus manifest (lib/titles.ts): "M7.1 Searles Valley, CA ·
+ * 2019-07-06", "Mw 5.5 Java, Indonesia · site Cianjur · 2022-11-21". Never invents a place; the id stays secondary.
  */
-export function corpusTitle(
-  corpusId: string | undefined,
-  corpus: CorpusEvent[],
-): { title: string; short: string; site?: string; place?: string; placeSource?: string } | undefined {
+export function corpusTitle(corpusId: string | undefined, corpus: CorpusEvent[]): EventTitle | undefined {
   if (!corpusId) return undefined;
-  const c = corpus.find((x) => x.id === corpusId);
-  if (!c || c.mag === undefined || (!c.site && !c.place)) return undefined;
-  const m = `M${c.mag.toFixed(1)}`;
-  const date = c.origin_time && /^\d{4}-\d{2}-\d{2}/.test(c.origin_time) ? c.origin_time.slice(0, 10) : undefined;
-  if (c.place) {
-    return { title: [m, c.place, date].filter(Boolean).join(" · "), short: `${m} ${c.place}`, site: c.site, place: c.place, placeSource: c.place_source_url };
-  }
-  const short = `${m} ${c.site}`;
-  return { title: date ? `${short} · ${date}` : short, short, site: c.site };
+  return titleOf(corpus.find((x) => x.id === corpusId));
 }
 
 /** Metro stations: hello.line if statusd sends it, else derived from the assets' station ids (evenly spaced). */
@@ -174,12 +165,11 @@ export function lineOf(s: ConsoleState): { name: string; stations: LineStation[]
   return { name: "Line", stations: ids.map((id, i) => ({ id, name: id, km: i })) };
 }
 
-export function eventClock(s: ConsoleState): string | undefined {
-  const live = s.live;
-  if (!live) return undefined;
-  const origin = live.triggers[0]?.t_trigger ?? live.started_wall_ns;
-  if (live.phase === "ended") return undefined;
-  return fmtRel(nsDiffS(origin, s.state?.t), 2);
+/** The status strip's event clock: "t+3.89 s" after the first trigger (N1), or "2.1 s" into a replay before one. */
+export function eventClock(s: ConsoleState): { text: string; base: "trigger" | "replay" } | undefined {
+  const c = liveClock(s.live, s.state?.t);
+  if (!c) return undefined;
+  return { text: c.base === "trigger" ? fmtRel(c.rel, 2) : `${Math.max(0, c.rel).toFixed(1)} s`, base: c.base };
 }
 
 export const isDevFixture = (s: ConsoleState) => s.hello?.source === "dev-fixture";
