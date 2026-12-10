@@ -35,8 +35,9 @@
 #   QS_SERVICE_GID    statusd service gid (default 1002; group of run/, added to /etc/group as quakestop).
 #                     The detector (uid 1003, procs.conf -G 1002) and the forecaster (uid 1007, -g 1002)
 #                     run in this group to read run/settings.conf (0640): change them together (checked).
-# uids (target/include/qs_proto.h; numeric, no /etc/passwd entries needed): replayer 1001, statusd
-# 1002, detector 1003, station_rm 1004, asset_ctl 1005, qs_hog 1006, forecaster 1007. Each process but the
+# uids (target/include/qs_proto.h; numeric, no /etc/passwd entries needed, so there is nothing to
+# create): replayer 1001, statusd 1002, detector 1003, station_rm 1004, qs_hog 1006, forecaster 1007,
+# and one per asset from 1010 in procs.conf order (1010-1014 shipped, checked below). Each process but the
 # supervisor drops root itself after setup; only the quakestop group needs a name.
 set -euo pipefail
 DRY=0
@@ -108,6 +109,13 @@ for chk in "statusd -u $SUID" "statusd -g $SGID" "detector -G $SGID" "forecaster
   procs_arg "$1" "$2" "$3" || { echo "target/conf/procs.conf: the $1 line has no '$2 $3' (QS_SERVICE_UID=$SUID, QS_SERVICE_GID=$SGID): fix one or the other" >&2; exit 1; }
 done
 set --
+# M4: every asset its own -U uid, distinct, in 1010..1029 (qs_proto.h QS_UID_ASSET_FIRST..LAST: the
+# range statusd and the other processes accept asset statuses from)
+AUIDS=$(grep -E "^proc[[:space:]].*role=asset([[:space:]]|$)" "$PROCS" | sed -n 's/.*[[:space:]]-U[[:space:]]\{1,\}\([0-9]\{1,\}\).*/\1/p')
+NAS=$(grep -cE "^proc[[:space:]].*role=asset([[:space:]]|$)" "$PROCS" || true)
+[ "$(printf '%s\n' $AUIDS | grep -c .)" = "$NAS" ] || { echo "target/conf/procs.conf: every asset line needs its own -U uid" >&2; exit 1; }
+for u in $AUIDS; do [ "$u" -ge 1010 ] && [ "$u" -le 1029 ] || { echo "target/conf/procs.conf: asset uid $u outside 1010..1029" >&2; exit 1; }; done
+[ -z "$(printf '%s\n' $AUIDS | sort | uniq -d)" ] || { echo "target/conf/procs.conf: two assets share a uid" >&2; exit 1; }
 
 echo "deploy -> $HOST:$DEST  (${#BINS[@]} binaries, ${#EVDIRS[@]} events)"
 if [ $DRY -eq 1 ]; then
@@ -146,10 +154,11 @@ sleep 1
 for n in statusd detector station_rm asset_ctl replayer qs_hog forecaster; do
   running "$n" && slay -f -Q -s KILL "$n" >/dev/null 2>&1
 done
-# asset_ctl now drops to uid 1005 before it opens its restart snapshot: one an older root-run
-# controller left (root-owned, 0600) could not be opened. Everything is stopped: remove those.
+# Each asset_ctl drops to its own uid (1010.., procs.conf) before it opens its restart snapshot: one
+# left under another uid (an older root-run or shared-uid controller) could not be opened. Everything
+# is stopped: remove them all (a running controller recreates its own).
 for f in /dev/shmem/qs_asset_*; do
-  if [ -f "$f" ] && [ -O "$f" ]; then rm -f "$f" && echo "  removed root-owned snapshot $f"; fi
+  if [ -f "$f" ]; then rm -f "$f" && echo "  removed asset snapshot $f"; fi
 done
 exit 0
 REMOTE

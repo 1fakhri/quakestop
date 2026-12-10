@@ -18,9 +18,12 @@
 #   QS_FC_EVENT      section 6 forecaster fixture  (default hero-ridgecrest-38457511; not Napa)
 #   QS_FC_STATION    section 6 decided event's trigger station (default CI.SRT)
 # Privileges: every process here starts as root and drops itself to its default uid (qs_proto.h
-# QS_UID_*): replayer 1001, statusd 1002, detector 1003 (gid 1002), station_rm 1004,
-# asset_ctl 1005, forecaster 1007 (gid 1002); sections 1-3 and 6 check each start line for it, and
-# section 5 checks every child the supervisor spawns. Only the supervisor stays root.
+# QS_UID_*): replayer 1001, statusd 1002, detector 1003 (gid 1002), station_rm 1004, each asset
+# its own 1010.. (asset_uid: line.conf order, as procs.conf), forecaster 1007 (gid 1002); sections
+# 1-3 and 6 check each start line for it, and section 5 checks every child the supervisor spawns.
+# Only the supervisor stays root. The stop path runs in the privileged band (security gate 1, H1):
+# detector 70, station_rm 68, replayer 67, assets 65, supervisor 64; section 2 case H runs a
+# non-root FIFO 63 spinner on every CPU and checks that the decision is not delayed.
 # Section 5 starts its own supervisor (a crash-loop table, then $QS/procs.conf) and runs the drills
 # over qsctl (about 8 minutes). Section 6 runs the real forecaster (as its uid 1007) against the
 # real detector, with root listeners standing in for qs/statusd and qs/asset/probe.
@@ -56,9 +59,10 @@ fi
 echo $$ >"$LOCK/pid.$$" && mv -f "$LOCK/pid.$$" "$LOCK/pid"    # whole or absent, never half-written
 mkdir -p "$TMP"
 chmod 755 "$TMP"     # the detector (uid 1003) and the forecaster (1007) read $TMP/settings.conf after their drop
-# asset_ctl drops to uid 1005 before it opens /qs_asset_<id>: a snapshot an older root-run controller left
-# cannot be opened (no resume). Remove root-owned ones; a live 1005-owned one is left for the restart.
-for f in /dev/shmem/qs_asset_*; do [ -f "$f" ] && [ -O "$f" ] && rm -f "$f"; done
+# asset_ctl drops to its own uid (1010..) before it opens /qs_asset_<id>: a snapshot left under another
+# uid (an older root-run or shared-uid controller) cannot be opened (no resume). QuakeStop is stopped
+# while this runs: remove them all (each run of section 3 makes its own).
+for f in /dev/shmem/qs_asset_*; do [ -f "$f" ] && rm -f "$f"; done
 
 S4_CONF=""          # section 4: run/settings.conf to restore on every exit path
 S4_SAVED=""         # the deployed file while section 4 runs ($QS/.s4-saved.<pid>, same filesystem)
@@ -241,7 +245,7 @@ section1() {
 # --------------------------------------------------------------------------------------------
 # Section 2: detector (Task 4). Per case: station_rm for the event's stations, root listeners
 # standing in for qs/statusd, qs/forecaster and an asset (qs/asset/probe), the detector
-# (FIFO 60, -a probe) and a true-timing replay as the writer uid.
+# (FIFO 70, -a probe) and a true-timing replay (FIFO 67) as the writer uid.
 #   A stop fixture: decision level 2 by vote, t_decision - first trigger <= 4.5 s; QS_PC_DECISION 2
 #     reaches the asset; heartbeats every 50 ms (max gap < 200 ms, the asset watchdog) and again
 #     after the asset restarts (re-opened by name); QS_PC_TRIGGER + DECISION reach the
@@ -253,12 +257,16 @@ section1() {
 #   C teleseism: no decision at all (Review Focus 3).
 #   D stop fixture, dense, one station flat-lined + one dropping every packet (stale): on-site
 #     fallback still decides (mode_fallback=1, level 2) (Review Focus 2).
-#   E settings reload (QS_PC_SETTINGS): an invalid file is rejected (old kept); mmi_stop=12 is
-#     applied, the stop fixture then decides level 1 and QS_PC_ESCALATE 2 is accepted (1 -> 2,
-#     escalated_by_ai, mode forecast, the asset gets DECISION 2).
+#   E settings reload (QS_PC_SETTINGS): an invalid file is rejected (old kept); mmi_stop=7 (the top
+#     of its range; Ridgecrest's on-site estimate is 6.26 on the host) is applied, the stop fixture
+#     then decides level 1 and QS_PC_ESCALATE 2 is accepted (1 -> 2, escalated_by_ai, mode
+#     forecast, the asset gets DECISION 2). A reload sent during the event is deferred (H2b).
 #   F stop fixture, station_rm killed (SIGKILL) 10 s into the replay (the replayer then fails),
 #     restarted, the event replayed again: the detector notes the stations lost, reopens them,
 #     still stops (level 2), and the asset's heartbeat never gaps >= 200 ms meanwhile.
+#   H stop fixture with qs_hog -t 4 -p 63 -U 4242 spinning on every CPU through the decision: a
+#     non-root uid at the top of the unprivileged range (security gate 1, H1). The decision is
+#     still level 2, its latency within 100 ms of case A's, the detector's heartbeats on time.
 # --------------------------------------------------------------------------------------------
 event_stations() { # event_stations <dir>: NET.STA list from the .qsr headers (sorted file order)
     out=""
@@ -341,9 +349,12 @@ hook_E() {
         pre)
             echo "bogus_key=1" >"$CONF"
             "$BIN/qs_probe" pulse qs/detector 7 6 >/dev/null; sleep 1
-            write_conf "$CONF" "mmi_stop=12"
+            write_conf "$CONF" "mmi_stop=7"
             "$BIN/qs_probe" pulse qs/detector 7 7 >/dev/null; sleep 1 ;;
-        during) sleep 45; "$BIN/qs_probe" pulse qs/detector 5 2 >/dev/null ;;
+        during) sleep 40
+                write_conf "$CONF" "mmi_stop=6.5"                       # mid-event: held (H2b)
+                "$BIN/qs_probe" pulse qs/detector 7 8 >/dev/null
+                sleep 5; "$BIN/qs_probe" pulse qs/detector 5 2 >/dev/null ;;
     esac
 }
 
@@ -430,12 +441,16 @@ section2() {
 
     # ---- E: settings reload + accepted escalation
     write_conf "$CONF"
-    echo "  -- E: $EV_STOP, settings reload (mmi_stop=12) + escalation 1 -> 2"
+    echo "  -- E: $EV_STOP, settings reload (mmi_stop=7) + escalation 1 -> 2"
     if det_case E "$EV_STOP" 60 hook_E; then
         S=$TMP/E.stat
         [ "$(f2 settings_rej $S)" -ge 1 ] 2>/dev/null && grep -q 'rev 6 rejected' "$TMP/E.det" && ok "E: invalid settings rejected, old kept" || bad "E: invalid settings not rejected"
         [ "$(f2 settings_ok $S)" -ge 1 ] 2>/dev/null && grep -q 'rev 7 applied' "$TMP/E.det" && ok "E: settings rev 7 applied" || bad "E: settings reload not applied"
         grep -q 'decision .*level=1 .*rev=7' "$TMP/E.det" && ok "E: level-1 decision under rev 7" || bad "E: no level-1 decision under rev 7"
+        grep -q 'rev 8 deferred' "$TMP/E.det" && ok "E: settings rev 8 sent during the event deferred (H2b), rev 7 kept" \
+            || bad "E: mid-event reload not deferred: $(grep 'rev 8' "$TMP/E.det" | head -2)"
+        if grep -q 'rev 8 applied' "$TMP/E.det"; then ok "E: rev 8 applied when the event closed"
+        else echo "  note: E: the event had not closed before the detector stopped (rev 8 never applied)"; fi
         if [ "$(f2 esc_acc $S)" = 1 ] && [ "$(f2 st_ai $S)" = 1 ] && [ "$(f2 st_mode $S)" = 2 ] && [ "$(f2 dec_max $TMP/E.asset2)" = 2 ]; then
             ok "E: escalation 1 -> 2 accepted (escalated_by_ai, mode forecast, asset got 2)"
         else bad "E: escalation: esc_acc=$(f2 esc_acc $S) ai=$(f2 st_ai $S) mode=$(f2 st_mode $S) asset=$(f2 dec_max $TMP/E.asset2)"; fi
@@ -445,6 +460,30 @@ section2() {
     write_conf "$CONF"
     echo "  -- F: $EV_STOP, station_rm killed 10 s into the replay, restarted, replayed again"
     case_F
+
+    # ---- H: a non-root FIFO 63 spinner on every CPU does not delay the decision (H1)
+    write_conf "$CONF"
+    echo "  -- H: $EV_STOP with qs_hog -t 4 -p 63 -U 4242 spinning through the decision"
+    if [ ! -x "$BIN/qs_hog" ]; then bad "H: $BIN/qs_hog missing"
+    elif det_case H "$EV_STOP" 60 hook_H; then
+        S=$TMP/H.stat
+        grep 'qs_hog' "$TMP/H.hog" | sed 's/^/       /'
+        grep -q "qs_hog: start .*prio=63 .*uid=4242" "$TMP/H.hog" && grep -q "qs_hog: end threads=4 " "$TMP/H.hog" \
+            && ok "H: 4 spinners ran at FIFO 63 as uid 4242 (non-root)" || bad "H: the spinner did not run as uid 4242 at 63"
+        lvl=$(f2 st_max_level $S); lat=$(f2 st_lat_ms $S); latA=$(f2 st_lat_ms $TMP/A.stat)
+        if [ "$lvl" = 2 ] && [ -n "$lat" ] && [ "$lat" -le 4500 ] && { [ -z "$latA" ] || [ $((lat - latA)) -le 100 ]; }; then
+            ok "H: level 2 under the spinner, t_decision - first trigger = $lat ms (case A: ${latA:-?} ms)"
+        else bad "H: level=$lvl lat_ms=$lat (case A ${latA:-?} ms): the spinner delayed or prevented the decision"; fi
+        late=$(sed -n 's/.*detector: exit .* hb_late=\([0-9]*\) .*/\1/p' "$TMP/H.det")
+        [ -n "$late" ] && [ "$late" -le 2 ] && ok "H: detector heartbeats on time under the spinner (hb_late=$late)" \
+            || bad "H: detector heartbeats late under the spinner (hb_late=${late:-?})"
+    fi
+}
+
+hook_H() {
+    case $1 in
+        during) "$BIN/qs_hog" -t 4 -p 63 -s 50 -U 4242 >"$TMP/H.hog" 2>&1 ;;   # from the replay's start
+    esac
 }
 
 case_F() {
@@ -486,7 +525,7 @@ case_F() {
 }
 
 # --------------------------------------------------------------------------------------------
-# Section 3: asset controllers (Task 5). One asset_ctl per asset= entry of line.conf (FIFO 55),
+# Section 3: asset controllers (Task 5). One asset_ctl per asset= entry of line.conf (FIFO 65, each its own uid),
 # the detector (-a every asset) on the stop fixture's stations, a qs/statusd listener (qs_probe)
 # that prints one block of per-asset summaries per phase (SIGUSR1 marks):
 #   1 quiet: heartbeats flow, every asset in its normal state, no watchdog trip, status at 10 Hz
@@ -498,9 +537,11 @@ case_F() {
 #     and reaches its safe state; one asset (QS_KILL_ASSET) is SIGKILLed 2 s after the decision
 #     and restarted: it resumes from its shared-memory snapshot (resumed=1, same t_cmd, where it
 #     was, still braking, no position jump) and reaches its safe state. Meanwhile a QS_PC_RESET
-#     (root) while the event is on is refused (reset_refused, the asset stays in its safe state)
+#     (root) while the event is on is refused (reset_refused, the asset stays in its safe state),
+#     and so is a forced one (value 1, root): force overrides only a lost detector (H2a)
 #   5 after the detector closes the event: QS_PC_RESET (root) returns every asset to normal; a
-#     QS_PC_DECISION 2 and a QS_PC_RESET sent as the writer uid are dropped by the sender check, and
+#     QS_PC_DECISION 2 and a QS_PC_RESET from the writer uid are refused at name_open (only root,
+#     the detector and statusd may connect to qs/asset/<id>, H1), and
 #     so is a DECISION 2 sent as the service uid on a connection opened while still root (qs_probe
 #     --connect-first): the receiver judges the uid at send time, not at connect time
 # --------------------------------------------------------------------------------------------
@@ -515,8 +556,13 @@ pos_m() { # pos_m <log line>: its pos_km=K.KKK -> metres (integer)
 }
 is_normal() { case $1 in running|in_service|normal) return 0 ;; esac; return 1; }
 is_safe() { case $1 in stopped|parked|held) return 0 ;; esac; return 1; }
+asset_uid() { # asset_uid <id>: 1010 + its index in line.conf (procs.conf gives each asset its own uid)
+    k=0
+    for x in $(sed -n 's/^asset=\([^,]*\),.*/\1/p' "$LINE"); do [ "$x" = "$1" ] && break; k=$((k + 1)); done
+    echo $((1010 + k))
+}
 start_asset() { # start_asset <id> <log> [--fresh]
-    "$BIN/asset_ctl" --id "$1" --line "$LINE" -v $3 >"$2" 2>&1 &
+    "$BIN/asset_ctl" --id "$1" --line "$LINE" -U "$(asset_uid "$1")" -v $3 >"$2" 2>&1 &
     eval "APID_$(avar "$1")=$!"; bg $!
 }
 
@@ -549,9 +595,10 @@ section3() {
     sleep 1
     for a in $ASSETS; do
         eval "p=\$APID_$(avar "$a")"
-        if kill -0 "$p" 2>/dev/null && grep -q "asset: start id=$a .*prio=55 sched=FIFO.* uid=1005 gid=1005 " "$TMP/s3.$a.log"; then
-            ok "asset_ctl $a up at SCHED_FIFO 55 as uid 1005 ($(sed -n 's/.*\(kind=[a-z]*\).*\(state=[a-z_]*\)$/\1 \2/p' "$TMP/s3.$a.log" | head -1))"
-        else bad "asset_ctl $a not up / not FIFO 55 / not uid 1005"; sed 's/^/       /' "$TMP/s3.$a.log"; fi
+        u=$(asset_uid "$a")
+        if kill -0 "$p" 2>/dev/null && grep -q "asset: start id=$a .*prio=65 sched=FIFO.* uid=$u gid=$u " "$TMP/s3.$a.log"; then
+            ok "asset_ctl $a up at SCHED_FIFO 65 as its own uid $u ($(sed -n 's/.*\(kind=[a-z]*\).*\(state=[a-z_]*\)$/\1 \2/p' "$TMP/s3.$a.log" | head -1))"
+        else bad "asset_ctl $a not up / not FIFO 65 / not uid $u"; sed 's/^/       /' "$TMP/s3.$a.log"; fi
     done
     "$BIN/detector" -c "$CONF" -w "$WUID" -a "$ALIST" $STS >"$TMP/s3.det" 2>&1 & DET=$!; bg $DET
     sleep 4
@@ -610,6 +657,12 @@ section3() {
     if grep -q "reset_refused id=$RA reason=RESET_REFUSED_EVENT_ACTIVE" "$TMP/s3.$RA.log" && ! grep -q "asset: reset id=$RA " "$TMP/s3.$RA.log"; then
         ok "4: QS_PC_RESET (root) during the event refused by $RA (RESET_REFUSED_EVENT_ACTIVE)"
     else bad "4: reset during the event not refused by $RA"; grep -E "reset|pulse" "$TMP/s3.$RA.log" | sed 's/^/       /'; fi
+    # H2a: a FORCED reset (root, value 1) overrides only a lost detector; with the event on it is refused too
+    "$BIN/qs_probe" pulse "qs/asset/$RA" 8 1 >"$TMP/s3.force4" 2>&1
+    sleep 1
+    if grep -q "reset_refused id=$RA reason=RESET_REFUSED_EVENT_ACTIVE force=1" "$TMP/s3.$RA.log" && ! grep -q "asset: reset_forced id=$RA " "$TMP/s3.$RA.log"; then
+        ok "4: forced QS_PC_RESET (root) during the event refused by $RA (force overrides only a lost detector)"
+    else bad "4: forced reset during the event not refused by $RA"; grep -E "reset|pulse" "$TMP/s3.$RA.log" | sed 's/^/       /'; fi
     wait $rp || bad "4: replayer failed"
     n=0                                        # a train restarted at line speed needs 22.2 s to stop
     while ! grep -Eq "asset: state .*state=(stopped|parked|held) " "$TMP/s3.$VICTIM.2.log" && [ $n -lt 40 ]; do sleep 1; n=$((n + 1)); done
@@ -642,12 +695,15 @@ section3() {
     while ! grep -q 'kind=event_end' "$TMP/s3.det" && [ $n -lt 60 ]; do sleep 1; n=$((n + 1)); done
     grep -q 'kind=event_end' "$TMP/s3.det" && ok "5: detector closed the event" || bad "5: event never closed"
     sleep 1
-    "$BIN/qs_probe" pulse "qs/asset/$T1" 8 0 "$WUID" >"$TMP/s3.uid" 2>&1        # RESET as non-root: dropped
+    "$BIN/qs_probe" pulse "qs/asset/$T1" 8 0 "$WUID" >"$TMP/s3.uid" 2>&1        # RESET as the writer uid: refused
     sleep 1
     eval "t1p=\$APID_$(avar "$T1")"
-    if grep -q "pulse_dropped id=$T1 code=8 .*euid=$WUID" "$TMP/s3.$T1.log" && is_safe "$(grep 'asset: state' "$TMP/s3.$T1.log" | tail -1 | sed -n 's/.* state=\([a-z_]*\) .*/\1/p')"; then
-        ok "5: QS_PC_RESET from uid $WUID dropped by the sender check ($T1 still safe)"
-    else bad "5: non-root reset not dropped"; sed 's/^/       /' "$TMP/s3.uid"; fi
+    # H1: qs/asset/<id> takes name_open only from root, the detector and statusd: the writer uid
+    # never connects (EPERM); a raw ConnectAttach would still meet the per-pulse sender check
+    if grep -q "FAIL name_open qs/asset/$T1" "$TMP/s3.uid" && ! grep -q "asset: reset id=$T1 " "$TMP/s3.$T1.log" \
+       && is_safe "$(grep 'asset: state' "$TMP/s3.$T1.log" | tail -1 | sed -n 's/.* state=\([a-z_]*\) .*/\1/p')"; then
+        ok "5: uid $WUID cannot even connect to qs/asset/$T1 (name_open refused: $(sed -n 's/.*: //p' "$TMP/s3.uid" | head -1)); $T1 still safe"
+    else bad "5: non-root reset not refused"; sed 's/^/       /' "$TMP/s3.uid"; fi
     for a in $ASSETS; do "$BIN/qs_probe" pulse "qs/asset/$a" 8 0 >/dev/null 2>&1; done
     "$BIN/qs_probe" pulse "qs/asset/$T1" 2 2 "$WUID" >>"$TMP/s3.uid" 2>&1        # DECISION 2 as non-root: dropped
     # connected as root, then setuid(the service uid) before sending: judged by the uid at send time, so dropped
@@ -659,8 +715,8 @@ section3() {
         if is_normal "$st" && [ "$(af 5 "$a" level)" = 0 ]; then ok "5: $a reset to $st (level 0)"
         else bad "5: $a state=$st level=$(af 5 "$a" level) after QS_PC_RESET"; fi
     done
-    grep -q "pulse_dropped id=$T1 code=2 .*euid=$WUID" "$TMP/s3.$T1.log" && is_normal "$(af 5 "$T1" state)" \
-        && ok "5: QS_PC_DECISION 2 from uid $WUID dropped ($T1 kept running)" || bad "5: non-root DECISION not dropped"
+    [ "$(grep -c "FAIL name_open qs/asset/$T1" "$TMP/s3.uid")" -ge 2 ] && is_normal "$(af 5 "$T1" state)" \
+        && ok "5: QS_PC_DECISION 2 from uid $WUID refused at name_open too ($T1 kept running)" || bad "5: non-root DECISION not refused"
     if grep -q "connected_as=0" "$TMP/s3.cf" && grep -q "pulse_dropped id=$T1 code=2 .*euid=${QS_SERVICE_UID:-1002}" "$TMP/s3.$T1.log" \
         && is_normal "$(af 5 "$T1" state)"; then
         ok "5: DECISION on a connection opened as root, sent after setuid(${QS_SERVICE_UID:-1002}): dropped as euid ${QS_SERVICE_UID:-1002} (ConnectClientInfo reads the uid at send time)"
@@ -676,10 +732,13 @@ section3() {
 }
 
 # --------------------------------------------------------------------------------------------
-# Section 4: statusd over TCP (netcat on 127.0.0.1:$QS_STATUSD_PORT)
+# Section 4: statusd over TCP (127.0.0.1:$QS_STATUSD_PORT; authenticated clients: qs_probe tcp, the
+# challenge-response of docs/statusd-protocol.md; raw lines: netcat)
 #   - refuses to start with the .env.example token; starts with a random 40-char one as uid $SUID
-#   - unauthenticated / wrong-token commands get E_AUTH and the connection is closed; no auth
-#     within 2 s -> closed; a pre-auth line over 300 bytes -> E_SIZE
+#   - the first line is a challenge (32 hex + boot_id); an answer with the right HMAC gets ok and a
+#     server_proof the client verifies; a wrong MAC, the old raw {"auth":token} and a command first
+#     get E_AUTH and the connection is closed; no answer within 2 s -> closed; a pre-auth line over
+#     300 bytes -> E_SIZE; after failed answers the peer's next challenge is held (L1)
 #   - 4 unauthenticated squatters cannot lock a real client out (the oldest is evicted)
 #   - with 4 authenticated clients connected, a 5th gets E_BUSY and is closed
 #   - settings live in $QS/run/settings.conf (run/ owned by the service uid, 0750; deploy-target.sh
@@ -689,6 +748,7 @@ section3() {
 #   - replay over TCP: forwarded to qs/supervisor (absent before Task 7: E_BUSY "no supervisor",
 #     then the replayer is started by hand); the stream carries decision level 2, one asset
 #     line with t_cmd per asset, a final budget, the event and replay end in that order
+#   - `reset force` over TCP: E_ARG "force reset is target-local (qsctl)" (H2a); mmi_stop 12: E_ARG (H2b)
 #   - qsctl reset as root: ok
 # --------------------------------------------------------------------------------------------
 section4() {
@@ -733,12 +793,13 @@ section4() {
     else grep -q "refusing to start" "$S4/ex.log" && ok "statusd refuses the .env.example token" || bad "no refusal message"; fi
     TOKEN=$(od -An -tx1 -N20 /dev/urandom | tr -d ' \n')
     ( umask 077; echo "QS_TOKEN=$TOKEN" >"$S4/qs.env" )
-    AUTH="{\"auth\":\"$TOKEN\"}"
+    ( umask 077; echo "QS_TOKEN=0000000000000000000000000000000000000000" >"$S4/wrong.env" )
+    TCP="$BIN/qs_probe tcp 127.0.0.1 $PORT"      # + <env> <seconds> [--bad-mac | --raw-token]
 
     "$BIN/station_rm" -u "$WUID" $STS >"$S4/rm.log" 2>&1 & rm_pid=$!; bg $rm_pid
     for id in $STS; do wait_dev "/dev/qs/station/$id" || { bad "station_rm did not attach $id"; return; }; done
     for a in $ASSETS; do
-        "$BIN/asset_ctl" --id "$a" --line "$LINE" --fresh -u "$SUID" >"$S4/$a.log" 2>&1 & bg $!
+        "$BIN/asset_ctl" --id "$a" --line "$LINE" --fresh -u "$SUID" -U "$(asset_uid "$a")" >"$S4/$a.log" 2>&1 & bg $!
     done
     "$BIN/statusd" -u "$SUID" -g "${QS_SERVICE_GID:-1002}" -r "$WUID" -e "$S4/qs.env" -l "$LINE" -c "$CONF" -C "$CORPUS" -P "$PORT" -v >"$S4/sd.log" 2>&1 & SD=$!; bg $SD
     wait_dev /dev/name/local/qs/statusd || { bad "statusd did not attach qs/statusd"; sed 's/^/       /' "$S4/sd.log"; return; }
@@ -748,33 +809,51 @@ section4() {
         || { bad "statusd not up as uid $SUID"; sed 's/^/       /' "$S4/sd.log"; }
     grep -q "$TOKEN" "$S4/sd.log" && bad "statusd logged the token" || ok "token not in statusd's log"
 
-    # ---- auth
+    # ---- auth (challenge-response, M2)
+    $TCP "$S4/qs.env" 0 >"$S4/good" 2>&1
+    head -1 "$S4/good" | grep -Eq '^\{"challenge":"[0-9a-f]{32}","boot_id":"[0-9a-f]{16}"\}$' \
+        && ok "first line from statusd is the challenge: $(head -1 "$S4/good")" || { bad "no challenge line"; head -2 "$S4/good"; }
+    grep -q '"type":"reply".*"ok":true.*"server_proof":"[0-9a-f]\{64\}"' "$S4/good" && grep -q 'qs_probe: server_proof ok' "$S4/good" \
+        && ok "right HMAC answer: ok, and statusd's server_proof verifies" || { bad "challenge-response auth failed"; sed 's/^/       /' "$S4/good"; }
+    grep -q "$TOKEN" "$S4/good" && bad "the token crossed the socket" || ok "the token never crossed the socket"
     { echo '{"cmd":"stop","args":[]}'; sleep 2; } | nc 127.0.0.1 "$PORT" >"$S4/unauth" 2>&1
     grep -q '"error":"E_AUTH"' "$S4/unauth" && ! grep -q '"type":"hello"' "$S4/unauth" \
         && ok "unauthenticated command: E_AUTH, nothing else sent" || { bad "unauthenticated command not refused"; cat "$S4/unauth"; }
-    { echo '{"auth":"0000000000000000000000000000000000000000"}'; echo '{"cmd":"stop","args":[]}'; sleep 2; } \
-        | nc 127.0.0.1 "$PORT" >"$S4/wrong" 2>&1
-    [ "$(grep -c '"type":"reply"' "$S4/wrong")" = 1 ] && grep -q E_AUTH "$S4/wrong" \
-        && ok "wrong token: one E_AUTH reply, closed" || { bad "wrong token not refused"; cat "$S4/wrong"; }
-    { sleep 4; } | nc 127.0.0.1 "$PORT" >"$S4/slow" 2>&1    # never authenticates: closed at ~2 s
-    grep -q 'auth timeout' "$S4/slow" && ok "no auth within 2 s: closed" || bad "auth deadline not enforced"
+    $TCP "$S4/wrong.env" 2 >"$S4/wrong" 2>&1
+    [ "$(grep -c '"type":"reply"' "$S4/wrong")" = 1 ] && grep -q E_AUTH "$S4/wrong" && ! grep -q '"type":"hello"' "$S4/wrong" \
+        && ok "wrong token (its HMAC): one E_AUTH reply, closed" || { bad "wrong token not refused"; cat "$S4/wrong"; }
+    $TCP "$S4/qs.env" 2 --raw-token >"$S4/raw" 2>&1
+    grep -q E_AUTH "$S4/raw" && ! grep -q '"type":"hello"' "$S4/raw" \
+        && ok "the old raw {\"auth\":token} line: E_AUTH (the token alone no longer authenticates)" || { bad "raw token accepted"; cat "$S4/raw"; }
+    $TCP "$S4/qs.env" 2 --bad-mac >"$S4/badmac" 2>&1
+    grep -q E_AUTH "$S4/badmac" && ok "a MAC one character off: E_AUTH" || { bad "bad MAC accepted"; cat "$S4/badmac"; }
+    # L1: four failed answers from 127.0.0.1: its next challenge waits 4 s (0.5 s doubling)
+    grep -q 'held: a recent failed auth' "$S4/sd.log" && ok "after a failed auth the peer's next challenge is held (per-peer delay)" \
+        || bad "no per-peer delay after failed auths"
+    $TCP "$S4/qs.env" 0 >"$S4/clear" 2>&1                # waits out the hold; a success clears the peer
+    ms=$(sed -n 's/^qs_probe: challenge after \([0-9]*\) ms$/\1/p' "$S4/clear")
+    grep -q 'qs_probe: server_proof ok' "$S4/clear" && [ "${ms:-0}" -ge 1000 ] \
+        && ok "held peer: challenge after $ms ms, then authenticated (clears the delay)" || { bad "held client: ms=${ms:-?}"; cat "$S4/clear"; }
+    { sleep 4; } | nc 127.0.0.1 "$PORT" >"$S4/slow" 2>&1    # never answers: closed at ~2 s
+    grep -q 'auth timeout' "$S4/slow" && ok "no answer within 2 s: closed" || bad "auth deadline not enforced"
     LONG=$(printf '%0400d' 0)
     { echo "{\"auth\":\"$LONG\"}"; sleep 1; } | nc 127.0.0.1 "$PORT" >"$S4/long" 2>&1
     grep -q '"error":"E_SIZE"' "$S4/long" && ok "pre-auth line over 300 bytes: E_SIZE" || { bad "pre-auth line cap"; cat "$S4/long"; }
+    $TCP "$S4/qs.env" 0 >/dev/null 2>&1                  # clears the hold the E_SIZE left
 
     # ---- 4 unauthenticated squatters do not lock the bridge out
     for i in 1 2 3 4; do { sleep 3; } | nc 127.0.0.1 "$PORT" >/dev/null 2>&1 & bg $!; done
     sleep 1
     # (the squatters had a read pass and are >= 250 ms old by now: evictable)
-    { echo "$AUTH"; sleep 1; } | nc 127.0.0.1 "$PORT" >"$S4/squat" 2>&1
+    $TCP "$S4/qs.env" 1 >"$S4/squat" 2>&1
     grep -q '"type":"hello"' "$S4/squat" && grep -q 'evicted (not authenticated)' "$S4/sd.log" \
-        && ok "4 unauthenticated squatters: the oldest evicted, real client admitted" || { bad "squatters locked the client out"; head -2 "$S4/squat"; }
+        && ok "4 unauthenticated squatters: the oldest evicted, real client admitted" || { bad "squatters locked the client out"; head -3 "$S4/squat"; }
     sleep 2
 
     # ---- 4 clients + a 5th
-    for i in 1 2 3 4; do { echo "$AUTH"; sleep 6; } | nc 127.0.0.1 "$PORT" >"$S4/c$i" 2>&1 & bg $!; done
+    for i in 1 2 3 4; do $TCP "$S4/qs.env" 6 </dev/null >"$S4/c$i" 2>&1 & bg $!; done
     sleep 2
-    { echo "$AUTH"; sleep 2; } | nc 127.0.0.1 "$PORT" >"$S4/c5" 2>&1
+    $TCP "$S4/qs.env" 2 </dev/null >"$S4/c5" 2>&1
     grep -q '"error":"E_BUSY"' "$S4/c5" && ! grep -q '"type":"hello"' "$S4/c5" \
         && ok "5th client: E_BUSY, closed" || { bad "5th client not refused"; cat "$S4/c5"; }
     grep -q '"type":"hello"' "$S4/c1" && grep -q '"type":"settings"' "$S4/c1" \
@@ -782,19 +861,23 @@ section4() {
     sleep 5
 
     # ---- settings over TCP
-    { echo "$AUTH"; echo '{"cmd":"settings","args":[{"trigger_ratio":5.5}],"req":"s1"}'; sleep 3; } \
-        | nc 127.0.0.1 "$PORT" >"$S4/set" 2>&1
+    { echo '{"cmd":"settings","args":[{"trigger_ratio":5.5}],"req":"s1"}'; sleep 3; } \
+        | $TCP "$S4/qs.env" 3 >"$S4/set" 2>&1
     grep -q '"ok":true,"req":"s1"' "$S4/set" && grep -q '"type":"settings".*"trigger_ratio":5.5.*"settings_rev":1' "$S4/set" \
         && grep -q '^trig_ratio=5.5' "$CONF" && ok "settings: ok, settings.conf rewritten, settings line rev 1" \
         || { bad "settings over TCP"; grep -E 'reply|settings' "$S4/set" | head -4; }
-    { echo "$AUTH"; echo '{"cmd":"settings","args":[{"vote_k":99}],"req":"s2"}'; echo '{"cmd":"validate","args":["validation"],"req":"v1"}'; sleep 2; } \
-        | nc 127.0.0.1 "$PORT" >"$S4/set2" 2>&1
+    { echo '{"cmd":"settings","args":[{"vote_k":99}],"req":"s2"}'; echo '{"cmd":"validate","args":["validation"],"req":"v1"}'
+      echo '{"cmd":"settings","args":[{"mmi_stop":12}],"req":"s3"}'; echo '{"cmd":"reset","args":["force"],"req":"f1"}'; sleep 2; } \
+        | $TCP "$S4/qs.env" 2 >"$S4/set2" 2>&1
     grep -q '"error":"E_ARG","req":"s2"' "$S4/set2" && grep -q '"error":"E_CMD","req":"v1"' "$S4/set2" \
         && ok "out-of-range settings E_ARG; validate E_CMD (the bridge's)" || { bad "bad settings / validate not refused"; grep reply "$S4/set2"; }
+    grep -q '"error":"E_ARG","req":"s3"' "$S4/set2" && ok "mmi_stop 12 (would disable stops): E_ARG (H2b)" || bad "mmi_stop 12 accepted"
+    grep -q '"error":"E_ARG","detail":"force reset is target-local (qsctl)","req":"f1"' "$S4/set2" \
+        && ok "reset force over TCP: E_ARG \"force reset is target-local (qsctl)\" (H2a)" || { bad "reset force over TCP not refused"; grep '"f1"' "$S4/set2"; }
 
     # ---- replay over TCP
-    { echo "$AUTH"; echo "{\"cmd\":\"replay\",\"args\":[\"$EV\"],\"req\":\"r1\"}"; sleep 50; } \
-        | nc 127.0.0.1 "$PORT" >"$S4/replay" 2>&1 & RC=$!; bg $RC
+    { echo "{\"cmd\":\"replay\",\"args\":[\"$EV\"],\"req\":\"r1\"}"; sleep 50; } \
+        | $TCP "$S4/qs.env" 50 >"$S4/replay" 2>&1 & RC=$!; bg $RC
     sleep 2
     if grep -q '"ok":true,"req":"r1"' "$S4/replay"; then ok "replay forwarded to qs/supervisor: ok"
     elif grep -q '"error":"E_BUSY","detail":"no supervisor' "$S4/replay"; then
@@ -895,8 +978,8 @@ section5() {
     wait_dev /dev/name/local/qs/supervisor || { bad "supervisor did not attach qs/supervisor"; sed 's/^/       /' "$S5/sup.log"; return; }
     s5_wait_log "spawn name=detector " "$S5/sup.log" 15
     sleep 3
-    grep -q "supervisor: start .*prio=40 sched=FIFO.* abilities=locked_unused" "$S5/sup.log" \
-        && ok "supervisor up (FIFO 40, root, unused root abilities denied + locked)" || bad "supervisor not at FIFO 40 / abilities not locked"
+    grep -q "supervisor: start .*prio=64 sched=FIFO.* abilities=locked_unused" "$S5/sup.log" \
+        && ok "supervisor up (FIFO 64, root, unused root abilities denied + locked)" || bad "supervisor not at FIFO 64 / abilities not locked"
     for n in statusd asset-T1 station_rm detector; do
         grep -q "spawn name=$n " "$S5/sup.log" && ok "spawned: $(grep "spawn name=$n " "$S5/sup.log" | head -1 | sed 's/.*spawn //')" || bad "$n not spawned"
     done
@@ -910,18 +993,27 @@ section5() {
     # every child the supervisor spawned (as root) reports the uid/gid it dropped to (their stdout is
     # the supervisor's: this log). Only the supervisor stays root.
     U5=${QS_SERVICE_UID:-1002}; G5=${QS_SERVICE_GID:-1002}   # procs.conf's, checked by deploy-target.sh
+    # ... and the stop path at its privileged priority (H1): detector 70, station_rm 68, assets 65
     for pat in "statusd: start .* uid=$U5 gid=$G5 |statusd $U5/$G5" \
-               "detector: start .* uid=1003 gid=$G5 |detector 1003/$G5" \
-               "station_rm: .* uid 1004 gid 1004\$|station_rm 1004/1004" \
-               "asset: start .* uid=1005 gid=1005 |asset_ctl 1005/1005" \
+               "detector: start .* prio=70 .* uid=1003 gid=$G5 |detector 1003/$G5 at FIFO 70" \
+               "station_rm: .* SCHED_FIFO 68, uid 1004 gid 1004\$|station_rm 1004/1004 at FIFO 68" \
                "forecaster: start .* uid=1007 gid=$G5 |forecaster 1007/$G5"; do
         re=${pat%|*}; who=${pat##*|}
         if grep -Eq "$re" "$S5/sup.log"; then ok "supervisor child dropped root: $who"
         elif [ "$who" = "forecaster 1007/$G5" ] && [ "$FC" != pass ]; then :
         else bad "supervisor child $who: no start line with that uid/gid"; grep -E "${re%% .*}" "$S5/sup.log" | head -2 | sed 's/^/       /'; fi
     done
-    na=$(grep -Ec "asset: start .* uid=1005 gid=1005 " "$S5/sup.log")
-    [ "$na" -ge "$(grep -c '^proc .*role=asset' "$QS/procs.conf")" ] && ok "every asset_ctl ($na) runs as 1005" || bad "only $na asset_ctl start lines as uid 1005"
+    # M4: each asset its own uid (its -U in procs.conf), at FIFO 65
+    na=0; nwant=0
+    for a in $(sed -n 's/^proc .*role=asset .*asset=\([^ ]*\) .*/\1/p' "$QS/procs.conf"); do
+        nwant=$((nwant + 1))
+        u=$(sed -n "s/^proc .*asset=$a .* -U \([0-9]*\).*/\1/p" "$QS/procs.conf" | head -1)
+        grep -Eq "asset: start id=$a .*prio=65 sched=FIFO.* uid=$u gid=$u " "$S5/sup.log" && na=$((na + 1)) \
+            || bad "asset_ctl $a: no start line at FIFO 65 as its uid ${u:-?}"
+    done
+    [ "$na" = "$nwant" ] && ok "every asset_ctl ($na) runs as its own uid (1010..) at FIFO 65"
+    grep -q "supervisor: start .*prio=64 sched=FIFO.* prio_max=70" "$S5/sup.log" \
+        && ok "supervisor at FIFO 64, PROCMGR_AID_PRIORITY locked to 64..70" || bad "supervisor not at 64 / priority not locked to 64..70"
     KA=$(sed -n 's/^drill_asset=//p' "$QS/procs.conf" | head -1); KA=${KA:-T2}
     NAS5=$(grep -c '^proc .*role=asset' "$QS/procs.conf")
     # system processes vs the hog (docs/priorities.md): logged, warning only
@@ -934,11 +1026,18 @@ section5() {
         else echo "  note $n lowest thread priority ${lo:-?} (above the hog's 15)"; fi
     done
     # the console's view of the drills: the statusd TCP stream (token from qs.env, never printed)
-    if command -v nc >/dev/null 2>&1 && [ -f "$QS/qs.env" ]; then
-        TOK=$(sed -n 's/^QS_TOKEN=//p' "$QS/qs.env" | head -1)
-        { echo "{\"auth\":\"$TOK\"}"; sleep 420; } | nc 127.0.0.1 "${QS_STATUSD_PORT:-5544}" >"$S5/stream" 2>&1 & bg $!
-        TOK=""
-    else echo "  note: no nc or qs.env: the telemetry-under-hog check is skipped"; fi
+    # statusd listens on procs.conf's -b address only (L4: the QEMU guest address, 10.0.2.15)
+    SDB=$(sed -n 's/^proc name=statusd .* -b \([0-9.]*\) .*/\1/p' "$QS/procs.conf" | head -1); SDB=${SDB:-127.0.0.1}
+    if [ -f "$QS/qs.env" ]; then
+        "$BIN/qs_probe" tcp "$SDB" "${QS_STATUSD_PORT:-5544}" "$QS/qs.env" 420 </dev/null >"$S5/stream" 2>&1 & bg $!
+        sleep 1
+        grep -q 'qs_probe: server_proof ok' "$S5/stream" && ok "TCP client on $SDB:${QS_STATUSD_PORT:-5544} authenticated (challenge-response)" \
+            || { bad "no authenticated TCP client on $SDB"; head -3 "$S5/stream" | sed 's/^/       /'; }
+        if [ "$SDB" != 127.0.0.1 ]; then
+            { sleep 2; } | nc 127.0.0.1 "${QS_STATUSD_PORT:-5544}" >"$S5/lo" 2>&1
+            [ ! -s "$S5/lo" ] && ok "statusd does not answer on 127.0.0.1 (bound to $SDB only, L4)" || bad "statusd answered on 127.0.0.1"
+        fi
+    else echo "  note: no qs.env: the telemetry-under-hog check is skipped"; fi
 
     s5_drill cpu_hog pass
     if [ -s "$S5/stream" ]; then

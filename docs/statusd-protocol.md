@@ -2,7 +2,10 @@
 
 The contract between `target/statusd` (QNX, Task 6) and `console/bridge` (host, Task 9). Both sides build to this file; a change here changes both.
 
-Transport: TCP, `QS_STATUSD_PORT` (5544) on the target, forwarded to `127.0.0.1:5544` on the host. UTF-8, one JSON object per line (`\n`), max line 16 KB (300 bytes before auth). statusd accepts at most 4 clients; when all 4 slots are taken, a new connection evicts the oldest client that has not authenticated yet, provided that client has had at least one read pass and is at least 250 ms old (statusd reads its clients before accepting, so an auth line already sent is never lost to a connect flood); with no such client the newcomer is refused (`E_BUSY`) and closed.
+Transport: TCP, `QS_STATUSD_PORT` (5544) on the target, forwarded to `127.0.0.1:5544` on the host.
+- **Bind address.** In procs.conf statusd binds the QEMU user-net guest address only (`-b 10.0.2.15`, security gate 1 L4). QEMU's `hostfwd=tcp:127.0.0.1:5544-:5544` (scripts/qemu-run.sh) names no guest address, so it delivers to the DHCP guest address 10.0.2.15. The connections arrive from the slirp gateway 10.0.2.2. statusd started by hand without `-b` listens on 0.0.0.0.
+- **Lines.** UTF-8, one JSON object per line (`\n`), max line 16 KB (300 bytes before auth).
+- **Clients.** statusd accepts at most 4 clients. When all 4 slots are taken, a new connection evicts the oldest client that has not authenticated yet, provided that client has had at least one read pass and is at least 250 ms old. With no such client the newcomer is refused (`E_BUSY`) and closed.
 
 ## Server → client
 Every line has `"type"`, `"seq"` (u64, increases by 1 per line per statusd process lifetime), and `"t"` (wall-clock ns, CLOCK_REALTIME, as a decimal string to keep u64 precision).
@@ -16,27 +19,69 @@ Every line has `"type"`, `"seq"` (u64, increases by 1 per line per statusd proce
 | `forecast` | forecaster result (QS_ST_FORECAST), and again when the detector accepts its escalation | `event_id`, `est_mmi` (null when `model:"none"`), `model` (`"gbm-c v1"`: the GBM evaluated natively in C; `"tau_c-pd fallback"`; `"none"`: no estimate), `changed:bool` (true once the detector has accepted ANY escalation 1→2 for this event: its `esc_accepted` note or an `escalated_by_ai` decision for the same event. statusd cannot tell whose `QS_PC_ESCALATE` it was (the forecaster's, or another root / service-uid sender's); `escalation_sent` says whether the forecaster requested one. It is never set from the forecaster's request alone), then `station`, `level` (the forecast's own level under the active policy), `escalation_sent:bool` (the forecaster requested 1→2), `reason?` (why not the GBM. With `model:"none"`: `gap`, `flatline`, `stale` (the window had samples the detector's health rules exclude: no estimate and never an escalation), `warmup`, `invalid`, `timeout` (< 1 s of clean samples), `no_station`, `superseded`. With `"tau_c-pd fallback"`, clean windows only: `no_model`, `invalid` (non-finite model output), `timeout` (>= 1 s of clean samples within 4 s)), `t_trigger?` (wall ns string of the station's trigger sample; the window is the next 3 s), `t_forecast` |
 | `asset` | an asset receives a command or reaches its safe state | `event_id?`, `asset`, `state`, `t_cmd?`, `t_safe?`, `speed_kmh?`, `floor?` |
 | `health` | a station's health flags change | `station`, `flags` (QS_H_* bitmask) |
-| `process` | supervisor sees a start/death/restart | `name`, `pid`, `prio`, `policy`, `state:"running"\|"dead"\|"restarting"\|"backoff"`, `restarts`, then only when set: `last_restart` (wall ns string), `backoff_ms` (while restarting/backoff), `storm:true` (5 restarts within 30 s), `optional:true`, `missing:true` (an optional binary not installed). The supervisor has its own line (`name:"supervisor"`) |
+| `process` | supervisor sees a start/death/restart | `name`, `pid`, `prio`, `policy`, `state:"running"\|"dead"\|"restarting"\|"backoff"\|"stalled"` (`stalled`: an asset alive but silent for over 1 s while the others report; SIGKILLed and restarted 2 s later unless it reports again, docs/priorities.md "Stalled assets"), `restarts`, then only when set: `last_restart` (wall ns string), `backoff_ms` (while restarting/backoff), `storm:true` (5 restarts within 30 s), `optional:true`, `missing:true` (an optional binary not installed). The supervisor has its own line (`name:"supervisor"`) |
 | `budget` | provisional from the decision on, final at replay/event end (see "Budget timing") | `event_id`, `final:bool`, `wave_s`, `link_ms`, `vote_s`, `decide_to_cmd_us:{<asset>:us}`, `worst_us?` (absent while no command landed), `warning_s?` (absent until a level-2 decision; null when unknown) |
 | `replay` | replay lifecycle | `phase:"start"\|"end"`, `event_id?` (not on `start`: the id is fixed by the first trigger; on `end` when the replay produced an event), `corpus_id`, `aborted?:true` (the replayer aborted; or the run never got to replay: the supervisor's preparation failed or the operator stopped it first, see below) |
 | `event` | an event closes; also resent for the ring (last 32 closed events) right after `hello` on every new connection | `id`, `event` (full Event object, see spec data model) |
 | `drill` | drill lifecycle | `phase:"start"\|"end"`, `name`, `result?:"pass"\|"fail"`, `detail?`. Start detail: `baseline: clean replay first` or `baseline: reused (clean replay N s ago)`. End detail (≤ 63 chars, numbers first): `level <run>=<base>, dt <±x.x> ms, <n>/<N> safe[, rst <fc\|asset id>=<k> ...][; <first failed check>]` (semantics: docs/procs-conf.md "Drills") |
 | `wave` | 10 Hz while a replay/live stream runs | `station`, `t0` (wall ns string of the first sample), `rate_hz:50`, `z:[...]` (Z acceleration in m/s², decimated 100→50 Hz, 5 samples per line), `ratio` (STA/LTA at the last sample) |
-| `settings` | after an accepted `settings` command, and right after `hello` | `settings` (full active object), `settings_rev`, `rejected_rev?` + `detail?` (the detector refused that revision: `settings` is the unchanged old object) |
-| `reply` | answer to a client command | `ok:bool`, `error?:"E_AUTH"\|"E_CMD"\|"E_ARG"\|"E_SIZE"\|"E_BUSY"`, `detail?` (short human text, e.g. `"no supervisor"`), `req?` (echo of the client's `req`) |
+| `settings` | after an accepted `settings` command, and right after `hello` | `settings` (full active object), `settings_rev`, `rejected_rev?` + `detail?` (the detector refused that revision: `settings` is the unchanged old object), `deferred_rev?` + `detail?` (the detector holds that valid revision until its open event closes, security gate 1 H2b: `settings` is still the active, old object; a plain `settings` line with `settings_rev` = that revision follows when it is applied) |
+| `reply` | answer to a client command, or to the authentication answer | `ok:bool`, `error?:"E_AUTH"\|"E_CMD"\|"E_ARG"\|"E_SIZE"\|"E_BUSY"`, `detail?` (short human text, e.g. `"no supervisor"`), `req?` (echo of the client's `req`), `server_proof?` (only on the successful auth reply: see "Authentication") |
+
+Before authentication statusd sends one line that has no `type`, `seq` or `t`: the challenge (see "Authentication").
 
 Clients must treat `event` lines as upserts keyed by `id` (the ring is resent on every reconnect). Unknown `type`s are ignored.
 
+## Authentication (security gate 1, M2)
+Mutual challenge-response. The token never crosses the socket, and a recorded exchange cannot be replayed.
+
+**Notation.**
+- `H(m)` is the lowercase hex (64 characters) of HMAC-SHA-256 with key = the bytes of `QS_TOKEN` exactly as written in `.env` / `qs.env`, and message `m`, a UTF-8/ASCII string.
+- Parts are joined with `|`. There are no spaces and no trailing newline in `m`.
+
+**The exchange:**
+1. **Challenge.** On accept, statusd sends one line: `{"challenge":"<C>","boot_id":"<B>"}\n`.
+   - `C` is 32 lowercase hex characters: 16 bytes read from `/dev/urandom` for this connection only.
+   - `B` is statusd's `boot_id`: 16 lowercase hex characters, the same as `hello.boot_id`.
+   - Exactly these two keys, in this order, and nothing else on the line. No `type`, `seq` or `t`.
+2. **Answer.** The client answers with one line, within 2 s of the challenge and in under 300 bytes: `{"auth":"<A>","cnonce":"<N>"}\n`.
+   - `A = H("qs-c|" + C + "|" + B)`.
+   - `N` is 32 lowercase hex characters (16 bytes) from a CSPRNG, new for every connection (the bridge uses `crypto.randomBytes(16).toString("hex")`).
+   - Exactly these two keys, in either order. Both values are strings of exactly 64 and 32 characters of `[0-9a-f]`. Uppercase hex, other lengths, extra keys or trailing bytes are a failure.
+3. **Check.** statusd recomputes `A` and compares it in constant time. The comparison walks a fixed 256 bytes whatever the inputs.
+   - **Fail:** `{"type":"reply","seq":…,"t":"…","ok":false,"error":"E_AUTH"}`, then the connection is closed and the per-peer delay applies (below).
+   - **Pass:** `{"type":"reply","seq":…,"t":"…","ok":true,"server_proof":"<P>"}`, with `P = H("qs-s|" + C + "|" + N + "|" + B)`. Then `hello`, `settings`, the event ring and the process table follow, as before. (The security review writes the reply as `"kind":"reply"`. On the wire it is the standard reply line, whose kind field is `type`.)
+4. **The client checks the proof.** It recomputes `P` and compares it with `server_proof` in constant time (`crypto.timingSafeEqual` on the two 64-byte strings) before it acts on any other line. On a mismatch, or a reply without `server_proof`, it closes and reports "statusd identity check failed".
+5. **A challenge answers once.** statusd wipes `C` after the first line of the connection, whatever that line was. A second auth line on an authenticated connection is a bad command (`E_CMD`). statusd keeps no state across connections except the per-peer delay. A recorded answer cannot be used on another connection, because every challenge is new.
+
+**Worked example.** These are the host-test vectors in `target/statusd/tests/test_cmd.c`, computed independently with Python's `hmac` module:
+- token `0123456789abcdef0123456789abcdef-token`, `C` = `00112233445566778899aabbccddeeff`, `B` = `0123456789abcdef`, `N` = `ffeeddccbbaa99887766554433221100`;
+- `A = e68e8c66fb1274f6fe9e36d178ea7da315996baad963a2fccbb23e22ca5219ca`;
+- `P = eb4a092b5c250429024ecff00e88dd03c26e216d6ae90c31790f583e66d4d3d5`.
+
+**Other rules:**
+- **Timeout.** A client that has not answered within 2 s of the challenge gets `E_AUTH` with `detail:"auth timeout"` and is closed.
+- **Size.** A line over 300 bytes before auth gets `E_SIZE` and is closed. The one valid answer is 119 bytes.
+- **What is sent before auth.** Before a successful auth statusd sends nothing but the challenge and the auth `reply`. A refused 5th client gets one `reply {ok:false,error:"E_BUSY"}` before it is closed, with no challenge. An unauthenticated client evicted for a new connection is closed without a line.
+- **Per-peer delay (L1).** After a failed answer (`E_AUTH`, or `E_SIZE` handed to the session), new connections from the same IPv4 address get their challenge only after 0.5 s. The delay doubles per further failure, up to 8 s. A successful auth from that address, or 60 s without a failure, clears it. A held connection is not read until its challenge is sent. A timeout does not count as a failure. Through QEMU's user net every host connection comes from 10.0.2.2, so a local process failing on purpose also delays the bridge's reconnects, by 8 s at most: availability only.
+- **Randomness.** statusd opens `/dev/urandom` at start and refuses to start without it. The QSTI starts the `random` service (`random -U 22:22 -s /data/var/random/rnd-seed`, then `waitfor /dev/random`) before anything else. If a read fails, statusd closes that connection rather than send a guessable challenge.
+- **qsctl** (local, root, `QS_ST_CMD`) does not use this protocol (see "qsctl").
+
 ## Client → server
-1. Authenticate first: `{"auth":"<QS_TOKEN>"}` → `reply {ok:true}` or `reply {ok:false,error:"E_AUTH"}` and the connection is closed.
-2. Commands (only after auth): `{"cmd":"<name>","args":[...],"req":"<optional client id>"}`. Allow-list, validated exactly:
-   - `replay` — args `[<corpus_event_id>]`, id matches `^[a-z0-9_-]{1,64}$`
-   - `drill` — args `[<name>]`, name ∈ `cpu_hog`, `kill_forecaster`, `flatline_station`, `kill_asset`, `all`
-   - `settings` — args `[<settings object>]`: 1 to 11 of the keys in "Settings schema" below; any other key, a wrong type or an out-of-range value → `E_ARG`
-   - `reset` — args `[]` (normal reset) or `["force"]` (forced, operator only): `QS_PC_RESET` 0 / 1 to every asset of line.conf
-   - `stop` — no args
-   Anything else → `E_CMD` (including `validate`, which is the bridge's); bad args → `E_ARG`; line > 16 KB → `E_SIZE` (connection closed); a command other than `stop` while a replay/drill runs → `E_BUSY`. `args` may be omitted (= `[]`); a top-level key other than `cmd`, `args`, `req` → `E_CMD`; `req` must match `^[a-z0-9_-]{1,64}$` (else `E_ARG`).
-   Before a successful auth statusd sends nothing but the auth `reply`, and to a refused 5th client one `reply {ok:false,error:"E_BUSY"}` before closing. A client that has not authenticated within 2 s gets `E_AUTH` (`detail:"auth timeout"`) and is closed; a pre-auth line over 300 bytes gets `E_SIZE` and is closed; an unauthenticated client evicted for a new connection is closed without a line.
+Commands, only after authentication: `{"cmd":"<name>","args":[...],"req":"<optional client id>"}`. Allow-list, validated exactly:
+- `replay`: args `[<corpus_event_id>]`, the id matching `^[a-z0-9_-]{1,64}$`.
+- `drill`: args `[<name>]`, the name one of `cpu_hog`, `kill_forecaster`, `flatline_station`, `kill_asset`, `all`.
+- `settings`: args `[<settings object>]`, 1 to 11 of the keys in "Settings schema" below. Any other key, a wrong type or an out-of-range value gives `E_ARG`.
+- `reset`: args `[]`, a normal reset (`QS_PC_RESET` 0 to every asset of line.conf). `["force"]` is refused with `E_ARG` and `detail:"force reset is target-local (qsctl)"` (security gate 1, H2a). A forced reset is root-only: `qsctl reset force` on the target sends `QS_PC_RESET` 1 itself, and each asset applies it only where the detector is lost.
+- `stop`: no args.
+
+Errors:
+- `E_CMD`: anything else, including `validate`, which is the bridge's.
+- `E_ARG`: bad args.
+- `E_SIZE`: a line over 16 KB (the connection is closed).
+- `E_BUSY`: a command other than `stop` while a replay or drill runs.
+
+Format rules: `args` may be omitted (= `[]`). A top-level key other than `cmd`, `args`, `req` gives `E_CMD`. `req` must match `^[a-z0-9_-]{1,64}$` (else `E_ARG`).
 
 ## Bridge-side commands
 `validate <set_id>` is run by the bridge (it sequences `replay` commands and scores them) and is never forwarded: statusd answers it `E_CMD` (no corpus scoring on the target), and `qsctl validate` fails the same way.
@@ -99,18 +144,22 @@ Any asset may report `fault`. Unknown strings show as a fault with their raw tex
 Sources: `target/statusd/{json,cmd,state}.c` (portable, host-tested: `make HOST=1 test` runs `test_cmd` and `test_state`), `target/statusd/statusd.c` (QNX glue), `target/tools/qsctl.c`. `console/fixtures/statusd-core.jsonl` is the core's real output for a Ridgecrest-like replay (`HOST=1 make statusd-golden`); `console/bridge/tests/statusd-core.test.ts` serves it to the bridge unchanged.
 
 ### Settings schema
-The wire keys of `settings` (command argument, `hello.settings`, `settings` lines). Ranges are the detector's (`qs_det_settings_validate`); statusd merges the patch into the active settings and also applies the cross-key rules: `lta_s >= 5 * sta_s`, `detrig_ratio < trigger_ratio`, `mmi_stop >= mmi_slow`, `vote_k <=` number of stations (else `E_ARG`). Detection `mode` is not a setting.
+The wire keys of `settings` (command argument, `hello.settings`, `settings` lines).
+- **Ranges.** They are the detector's (`qs_det_settings_validate`), tightened by security gate 1 (H2b) so that no setting can disable stops (mmi_stop 12, trigger_ratio 50) or force them (mmi_stop 1). The shipped defaults (mmi_slow 3, mmi_stop 4, trigger_ratio 5, detrig_ratio 2) are inside them.
+- **Cross-key rules.** statusd merges the patch into the active settings, then also applies: `lta_s >= 5 * sta_s`, `detrig_ratio < trigger_ratio`, `mmi_stop > mmi_slow`, and `vote_k <=` the number of stations. A violation gives `E_ARG`.
+- **During an event.** The detector applies a valid reload received while an event is open only when that event closes. In between, its `QS_DN_SETTINGS` note says `deferred`, and statusd's `settings` line carries `deferred_rev`.
+- Detection `mode` is not a setting.
 
 | key | type | range | settings.conf key |
 |---|---|---|---|
 | `sta_s` | number | 0.05..2 | `sta_s` |
 | `lta_s` | number | 2..120 | `lta_s` |
-| `trigger_ratio` | number | 1.5..50 | `trig_ratio` |
-| `detrig_ratio` | number | 1..50 | `detrig_ratio` |
+| `trigger_ratio` | number | 2..10 | `trig_ratio` |
+| `detrig_ratio` | number | 1..10, below `trigger_ratio` | `detrig_ratio` |
 | `vote_k` | integer | 1..32 | `vote_k` |
 | `vote_window_s` | number | 0.5..30 | `vote_window_s` |
-| `mmi_slow` | number | 1..10 | `mmi_slow` |
-| `mmi_stop` | number | 1..12 | `mmi_stop` |
+| `mmi_slow` | number | 3..6 | `mmi_slow` |
+| `mmi_stop` | number | 4..7, above `mmi_slow` | `mmi_stop` |
 | `event_close_s` | number | 5..600 | `event_close_s` |
 | `spike_veto` | bool (or 0/1) | | `spike_veto` |
 | `glitch_veto` | bool (or 0/1) | | `glitch_veto` |
@@ -136,14 +185,22 @@ An accepted `settings` command: statusd writes `/data/quakestop/run/settings.con
 `origin_ns` (ns after the first sample of the .qsr files, or `none`), `t_strong_ns` (same reference, or `none`), `site_station` (NET.STA), `label` (`stop`|`no_stop`), `mag` (or `none`), `name` (display, the site's name), `site_mode` (`[a-z_]{1,15}`), `link_delay_ms` (0..60000).
 
 ### qsctl (local, no network)
-`qsctl replay <id> | drill <name> | settings '<json>' | reset [force] | stop` builds the same command line, checks it with the same allow-list, and sends it as `QS_ST_CMD` (`qs_st_cmd_t`, qs_proto.h) to `qs/statusd`. statusd accepts it only from euid 0 (ConnectClientInfo; qsctl runs as root) and answers `qs_st_cmd_reply_t {ok, error, detail}`. Exit status 0 ok, 1 refused, 2 invalid locally, 3 statusd unreachable.
+`qsctl replay <id> | drill <name> | settings '<json>' | reset [force] | stop`
+- **The usual path.** It builds the same command line, checks it with the same allow-list, and sends it as `QS_ST_CMD` (`qs_st_cmd_t`, qs_proto.h) to `qs/statusd`. statusd accepts it only from euid 0 (ConnectClientInfo; qsctl runs as root) and answers `qs_st_cmd_reply_t {ok, error, detail}`.
+- **`reset force`.** It does not go through statusd (statusd refuses a forced reset from anyone). qsctl, as root, sends `QS_PC_RESET` 1 itself to every `qs/asset/<id>` of `/data/quakestop/line.conf`. The assets take a forced reset from root only, and apply it only where the detector is lost (watchdog tripped). Elsewhere it is refused like a normal reset, and their log says `reset_refused ... force=1`.
+- **Exit status.** 0 ok, 1 refused, 2 invalid locally, 3 statusd unreachable.
 
 ### Senders on qs/statusd
-statusd checks the sender (ConnectClientInfo) at `_IO_CONNECT` (or at the first message of a raw ConnectAttach) and at every message, with the rules in `target/common/qs_senders.c`. A connection is accepted only from euid 0 or a QuakeStop uid: writer 1001 (`-r`), service 1002 (`-u`), detector 1003, station_rm 1004, asset_ctl 1005, forecaster 1007. Each status type is then accepted only from its producer (root may send any): decision, trigger and detector notes from 1003, asset from 1005, health from 1004, forecast from 1007, replay from 1001; process, drill and budget lines from root (the supervisor). `QS_ST_CMD` (qsctl) only from euid 0. Anyone else gets `EPERM` (logged once per pid). A non-root euid is cached per connection (it is final after the sender's drop); a root one is read again at every message.
+statusd checks the sender (ConnectClientInfo) at `_IO_CONNECT` (or at the first message of a raw ConnectAttach) and at every message, with the rules in `target/common/qs_senders.c`. A connection is accepted only from euid 0 or a QuakeStop uid: writer 1001 (`-r`), service 1002 (`-u`), detector 1003, station_rm 1004, forecaster 1007, and the asset uids 1010–1029 (one per asset). Each status type is then accepted only from its producer (root may send any): decision, trigger and detector notes from 1003, asset from an asset uid (statusd does not check which asset id a given asset uid reports), health from 1004, forecast from 1007, replay from 1001; process, drill and budget lines from root (the supervisor). `QS_ST_CMD` (qsctl) only from euid 0. Anyone else gets `EPERM` (logged once per pid). A non-root euid is cached per connection (it is final after the sender's drop); a root one is read again at every message.
 
 ### Token
-statusd reads `QS_TOKEN` from `/data/quakestop/qs.env` (`-e`; `KEY=VALUE` lines) and refuses to start unless it is 32 to 256 bytes long, has no whitespace, control characters, `"` or `\`, and is not the `.env.example` value. The bridge's `console/bridge/token.ts` applies the same rules, so the auth line `{"auth":"<token>"}` never needs escaping and is at most 267 bytes, inside the 300-byte pre-auth cap. The token is compared in constant time and never logged; statusd wipes the presented copies (receive buffer, line buffer, decoded value, parser state) after the comparison.
+statusd reads `QS_TOKEN` from `/data/quakestop/qs.env` (`-e`; `KEY=VALUE` lines). It refuses to start unless the token:
+- is 32 to 256 bytes long;
+- has no whitespace, control characters, `"` or `\`;
+- is not the `.env.example` value.
+
+The bridge's `console/bridge/token.ts` applies the same rules; run-quakestop.sh generates 64 hex characters (security gate 1, L1). The token is only an HMAC key: it never crosses the socket, and it is never logged. statusd wipes the MACs it compares and the line buffers after use.
 
 ### Security notes
 - **Settings file.** `run/settings.conf` is read by the detector and statusd through `qs_det_conf_read` (`O_NOFOLLOW | O_NONBLOCK`, then `fstat`: a regular file with one link, under the size cap); anything else keeps the defaults / old settings and is logged. `scripts/deploy-target.sh` stops statusd, takes `run/` back to root while it checks and seeds the file, never chowns/chmods or `rm -rf`s anything the service uid created there (a directory at `run/settings.conf` stops the deploy with a message), and hands `run/` back to the service uid at the end.
-- **Residual connect-flood DoS.** A peer that opens connections faster than they time out can keep the 4 slots busy: each pending connection is evictable only after a read pass and 250 ms, so a sustained flood can make a reconnecting bridge see `E_BUSY` (or an eviction before it authenticates). This is availability only, never an auth bypass: nothing but the auth reply (or that one `E_BUSY` line) is sent before a valid token, and an authenticated bridge is never evicted. The QEMU forwards are bound to `127.0.0.1` (scripts/qemu-run.sh), so the flood needs local access to the host. Once the flood stops, the bridge's reconnect backoff (at most 8 s) gets it back in within about 8 s.
+- **Residual connect-flood DoS.** A peer that opens connections faster than they time out can keep the 4 slots busy: each pending connection is evictable only after a read pass and 250 ms, so a sustained flood can make a reconnecting bridge see `E_BUSY` (or an eviction before it authenticates). This is availability only, never an auth bypass: nothing but the challenge and the auth reply (or that one `E_BUSY` line) is sent before a valid answer, and an authenticated bridge is never evicted. The QEMU forwards are bound to `127.0.0.1` (scripts/qemu-run.sh), so the flood needs local access to the host. Once the flood stops, the bridge's reconnect backoff (at most 8 s) gets it back in within about 8 s.
