@@ -189,6 +189,8 @@ export interface PlaceEntry {
 }
 
 const PLACE_RE = /^[^\u0000-\u001f\u007f]{1,96}$/;
+/** KL-4: C1 controls and bidi / format characters (display spoofing of a third-party label), also in the untrimmed value */
+const PLACE_REFUSED_RE = /[\u0080-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069\ufeff]/;
 
 /**
  * `out/places.json` ({event_id: {place, source_url, retrieved}}, written by corpus/quakestop_corpus/places.py).
@@ -210,7 +212,7 @@ export function loadPlaces(corpusDir: string): Map<string, PlaceEntry> {
     if (!CORPUS_ID_RE.test(id) || !v || typeof v !== "object") continue;
     const place = typeof v.place === "string" ? v.place.trim() : "";
     const url = typeof v.source_url === "string" && v.source_url.length <= 1024 && /^https:\/\//.test(v.source_url) ? v.source_url : undefined;
-    if (!PLACE_RE.test(place) || !url) continue;
+    if (!PLACE_RE.test(place) || PLACE_REFUSED_RE.test(v.place) || !url) continue;
     out.set(id, { place, source_url: url, retrieved: typeof v.retrieved === "string" && v.retrieved.length <= 32 ? v.retrieved : undefined });
   }
   return out;

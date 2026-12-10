@@ -3,8 +3,11 @@ import json
 from datetime import date
 from urllib.error import URLError
 
-from quakestop_corpus.places import (build_places, clean_place, comcat_id, comcat_url, parse_comcat, parse_geofon,
-                                     place_for)
+import pytest
+
+from quakestop_corpus import places as places_mod
+from quakestop_corpus.places import (build_places, clean_place, comcat_id, comcat_url, http_get, parse_comcat,
+                                     parse_geofon, place_for)
 
 RIDGE = {"event_id": "hero-ridgecrest-38457511", "catalog": "SCEDC", "catalog_id": "38457511", "data_centre": "SCEDC",
          "origin_time": "2019-07-06T03:19:53.040Z", "mag": 7.1}
@@ -106,3 +109,46 @@ def test_refresh_drops_a_place_the_catalogue_no_longer_has():
     out = build_places([RIDGE], existing, get=lambda url: json.dumps({"type": "Feature", "properties": {"place": None}}),
                        refresh=True, sleep=lambda s: None, log=lambda m: None)
     assert out == {}
+
+
+def test_clean_place_refuses_c1_controls_and_bidi_format_characters():
+    """KL-4: C1 controls and bidi / format characters could spoof a third-party label on screen."""
+    refused = ([0x80, 0x84, 0x86, 0x9F, 0x061C, 0x200E, 0x200F, 0xFEFF] + list(range(0x202A, 0x202F))
+               + list(range(0x2066, 0x206A)))
+    for cp in refused:
+        assert clean_place(f"Ab{chr(cp)}cd") is None, hex(cp)
+    for ok in ("18km W of Searles Valley, CA", "Jawa, Indonesia", "Sulawesi \u2013 Utara", "S\u00e3o Paulo", "\u6771\u4eac"):
+        assert clean_place(ok) == ok
+
+
+class _Resp:
+    def __init__(self, data):
+        self.data, self.pos = data, 0
+
+    def read(self, n=-1):
+        n = len(self.data) - self.pos if n is None or n < 0 else n
+        c = self.data[self.pos:self.pos + n]
+        self.pos += len(c)
+        return c
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+def test_http_get_caps_the_body_and_the_total_time(monkeypatch):
+    """L5: a chunked read with a byte cap and a total monotonic deadline."""
+    monkeypatch.setattr(places_mod, "urlopen", lambda req, timeout=0: _Resp(b"x" * 1000))
+    assert http_get("https://h/x") == "x" * 1000
+    with pytest.raises(OSError):
+        http_get("https://h/x", max_bytes=999)
+    assert len(http_get("https://h/x", max_bytes=1000)) == 1000
+    monkeypatch.setattr(places_mod, "urlopen", lambda req, timeout=0: _Resp(b"y" * (places_mod.MAX_BODY + 1)))
+    with pytest.raises(OSError):
+        http_get("https://h/x")
+    ticks = iter([0.0, 0.0, 100.0, 200.0])      # a slow trickle: the deadline passes between reads
+    monkeypatch.setattr(places_mod, "urlopen", lambda req, timeout=0: _Resp(b"z" * 200000))
+    with pytest.raises(TimeoutError):
+        http_get("https://h/x", deadline_s=10, clock=lambda: next(ticks))

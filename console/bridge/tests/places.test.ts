@@ -66,3 +66,16 @@ describe("magnitude type and catalogue (UI gate 2, N10)", () => {
     expect(magMeta({})).toEqual({});
   });
 });
+
+describe("places merge: KL-4 display-spoofing characters", () => {
+  it("drops a place with a C1 control or a bidi / format character, keeps ordinary non-ASCII", () => {
+    const bad = [0x80, 0x85, 0x9f, 0x061c, 0x200e, 0x200f, 0x202a, 0x202b, 0x202c, 0x202d, 0x202e, 0x2066, 0x2067, 0x2068, 0x2069, 0xfeff];
+    const places: Record<string, unknown> = {};
+    for (const cp of bad) places[`hero-${cp.toString(16)}`] = { place: `Ab${String.fromCharCode(cp)}cd`, source_url: "https://example.org/q" };
+    places["hero-bom-edge"] = { place: "\ufeffEdge", source_url: "https://example.org/q" };   // trim() would hide it
+    places["hero-ok"] = { place: "S\u00e3o Paulo \u6771\u4eac", source_url: "https://example.org/q" };
+    const dir = corpus(places);
+    const got = loadPlaces(dir);
+    expect([...got.keys()]).toEqual(["hero-ok"]);
+  });
+});

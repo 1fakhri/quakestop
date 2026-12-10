@@ -135,20 +135,41 @@ def parse_time(s):
     return datetime.fromisoformat(s).replace(tzinfo=timezone.utc)
 
 
+# KL-4: C1 controls and bidi / format characters would let a third-party label spoof what the console shows
+_REFUSED = frozenset([0x7F, 0x061C, 0x200E, 0x200F, 0xFEFF] + list(range(0x80, 0xA0)) + list(range(0x202A, 0x202F))
+                     + list(range(0x2066, 0x206A)))
+
+
 def clean_place(p):
     """A printable single-line place of at most MAX_PLACE characters, or None."""
     if not isinstance(p, str):
         return None
     p = " ".join(p.split())
-    if not p or len(p) > MAX_PLACE or any(ord(c) < 32 for c in p):
+    if not p or len(p) > MAX_PLACE or any(ord(c) < 32 or ord(c) in _REFUSED for c in p):
         return None
     return p
 
 
-def http_get(url, timeout=30):
+MAX_BODY = 2 * 1024 * 1024   # S2 L5: a catalogue answer larger than this is refused
+TOTAL_DEADLINE_S = 60.0      # ... and so is one that takes longer than this in total (timeout alone is per read)
+
+
+def http_get(url, timeout=30, max_bytes=MAX_BODY, deadline_s=TOTAL_DEADLINE_S, clock=time.monotonic):
     req = Request(url, headers={"User-Agent": USER_AGENT, "Accept": "application/json, text/plain"})
+    end = clock() + deadline_s
+    chunks, total = [], 0
     with urlopen(req, timeout=timeout) as r:  # noqa: S310 (fixed https catalogue hosts)
-        return r.read().decode("utf-8", "replace")
+        while True:
+            if clock() > end:
+                raise TimeoutError(f"response from {url} took over {deadline_s:g} s")
+            c = r.read(min(65536, max_bytes + 1 - total))
+            if not c:
+                break
+            total += len(c)
+            if total > max_bytes:
+                raise OSError(f"response from {url} is over {max_bytes} bytes")
+            chunks.append(c)
+    return b"".join(chunks).decode("utf-8", "replace")
 
 
 def set_events(sets_dir, sets=SETS):
