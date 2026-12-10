@@ -3,7 +3,7 @@
 import type {
   AssetView, BridgeMsg, ConnInfo, CorpusEvent, DrillView, Hello, LiveEvent, ProcessLine, SettingsInfo, StateLine, StoredEvent, ValidationRunView, WaveChunk, WireLine,
 } from "./types";
-import { nsToMs } from "./format";
+import { nsDiffS, nsToMs } from "./format";
 
 export interface ConsoleState {
   /** WebSocket to the bridge */
@@ -47,8 +47,14 @@ export interface ConsoleState {
   drillsError?: string;
   /** the bridge saw a `replay start` without its end yet (from its state message; survives a console reload) */
   replaying: boolean;
-  /** the last replay ended `aborted:true` (no result); cleared by the next replay or event */
-  replayAborted?: { corpus_id?: string; at: number };
+  /**
+   * the last replay ended `aborted:true` (no result); cleared by the next replay or event. `byOperator`: the console
+   * sent `stop` during that replay (N12), so it was the operator's stop, not a failure on the target. `rel`/`base`:
+   * when it ended, after the first trigger (or into the replay, before any trigger); `decided`: a decision came first.
+   */
+  replayAborted?: { corpus_id?: string; at: number; byOperator?: boolean; rel?: number; base?: "trigger" | "replay"; decided?: boolean };
+  /** client ms when this console's `stop` was accepted (cleared by the next replay start) */
+  stopRequestedAt?: number;
   /**
    * M1: the bridge session. "checking" until the bridge answers; "ok" with a session cookie; "needs_link" when there
    * is no session and no launch link in the URL; "link_used" when the link's secret was refused (used or wrong).
@@ -89,6 +95,7 @@ export type Action =
   | { type: "runs"; runs?: ValidationRunView[]; error?: string }
   | { type: "drills"; drills?: DrillView[]; error?: string }
   | { type: "dismissBanner" }
+  | { type: "stopRequested"; now: number | undefined }
   | { type: "session"; session: ConsoleState["session"] };
 
 const str = (x: unknown): string | undefined => (typeof x === "string" ? x : typeof x === "number" ? String(x) : undefined);
@@ -136,12 +143,24 @@ function applyLine(s: ConsoleState, l: WireLine, now: number): ConsoleState {
       if (l.phase === "start") {
         const assets: Record<string, AssetView> = {};
         for (const [id, a] of Object.entries(s.assets)) assets[id] = { ...a, t_cmd: undefined, t_safe: undefined };
-        return { ...s, assets, live: newLive(eid, str(l.corpus_id), l.t), bannerDismissed: false, replayAborted: undefined };
+        return { ...s, assets, live: newLive(eid, str(l.corpus_id), l.t), bannerDismissed: false, replayAborted: undefined, stopRequestedAt: undefined };
       }
       if (l.phase === "end" && l.aborted === true) {
         // the run never got to replay, or the replayer aborted: no result (docs/statusd-protocol.md "replay")
-        const live = s.live && s.live.phase === "running" && sameEvent(s.live) ? { ...s.live, phase: "ended" as const } : s.live;
-        return { ...s, live, replayAborted: { corpus_id: str(l.corpus_id), at: now } };
+        const running = !!s.live && s.live.phase === "running" && sameEvent(s.live);
+        const live = running ? { ...s.live!, phase: "ended" as const } : s.live;
+        const ab: NonNullable<ConsoleState["replayAborted"]> = { corpus_id: str(l.corpus_id), at: now };
+        if (s.stopRequestedAt !== undefined && now - s.stopRequestedAt < 60_000) ab.byOperator = true;
+        if (running) {
+          const trig = s.live!.triggers[0]?.t_trigger;
+          const rel = nsDiffS(trig ?? s.live!.started_wall_ns, ns(l.t));
+          if (rel !== undefined && Number.isFinite(rel)) {
+            ab.rel = rel;
+            ab.base = trig ? "trigger" : "replay";
+          }
+          if ((s.live!.decision?.level ?? 0) >= 1) ab.decided = true;
+        }
+        return { ...s, live, replayAborted: ab, stopRequestedAt: undefined };
       }
       if (l.phase === "end" && s.live && sameEvent(s.live)) return { ...s, live: { ...s.live, phase: "ended" } };
       return s;
@@ -211,7 +230,7 @@ function applyLine(s: ConsoleState, l: WireLine, now: number): ConsoleState {
     case "process": {
       const p = l as ProcessLine;
       if (typeof p.name !== "string") return s;
-      return { ...s, processes: { ...s.processes, [p.name]: p } };
+      return { ...s, processes: { ...s.processes, [p.name]: { ...p, rx: now } } };
     }
     case "health": {
       const st = str(l.station);
@@ -244,6 +263,8 @@ export function reduce(s: ConsoleState, a: Action): ConsoleState {
       return { ...s, drills: a.drills.filter(isDrill).sort(drillsByNewest), drillsLoaded: true, drillsError: undefined };
     case "dismissBanner":
       return { ...s, bannerDismissed: true };
+    case "stopRequested":
+      return { ...s, stopRequestedAt: a.now };
     case "session":
       return s.session === a.session ? s : { ...s, session: a.session };
     case "msg":
@@ -625,6 +646,9 @@ export class ConsoleStore {
 
   /** POST /api/commands with the session cookie. Never throws. */
   async command(cmd: string, args: unknown[] = []): Promise<{ ok: boolean; status: number; error?: string; detail?: string; run_id?: string }> {
+    // N12: an aborted replay that follows this console's own stop is the operator's, not a target failure. Marked
+    // before sending: the replay's end line can reach the socket before the command's reply.
+    if (cmd === "stop") this.dispatch({ type: "stopRequested", now: Date.now() });
     try {
       const r = await fetch(`${this.base}/api/commands`, {
         method: "POST",
@@ -634,14 +658,17 @@ export class ConsoleStore {
       });
       if (r.status === 401) this.sessionLost();
       const body = await r.json().catch(() => ({}));
+      const ok = r.ok && body.ok !== false;
+      if (!ok && cmd === "stop") this.dispatch({ type: "stopRequested", now: undefined });
       return {
-        ok: r.ok && body.ok !== false,
+        ok,
         status: r.status,
         error: typeof body.error === "string" ? body.error : undefined,
         detail: typeof body.detail === "string" ? body.detail : undefined,
         run_id: typeof body.run_id === "string" ? body.run_id : undefined,
       };
     } catch {
+      if (cmd === "stop") this.dispatch({ type: "stopRequested", now: undefined });
       return { ok: false, status: 0, error: "bridge unreachable" };
     }
   }

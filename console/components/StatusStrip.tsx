@@ -33,9 +33,9 @@ export interface StatusStripProps {
   /** seismic input mode */
   mode?: "dense" | "sparse";
   target: TargetInfo;
-  /** e.g. "t+3.80 s" while an event runs */
-  eventClock?: string;
-  /** short event name, e.g. "M7.1 Ridgecrest" (falls back to the id) */
+  /** while an event runs: "t+3.80 s" after the first trigger, or "2.1 s" into a replay before one (N1) */
+  eventClock?: { text: string; base: "trigger" | "replay" };
+  /** short event name, e.g. "M7.1 Searles Valley" (falls back to the id) */
   eventName?: string;
   devFixture?: boolean;
   /** injected clock (tests); otherwise ticks at 1 Hz */
@@ -112,10 +112,12 @@ export function StatusStrip({ system, systemLabel, systemHref, consoleMode = "li
 
       <div className="ml-auto flex min-w-0 items-center gap-4">
         {eventClock && (
-          <span className="hidden items-baseline gap-2 whitespace-nowrap lg:flex">
+          <span data-testid="event-clock" className="hidden items-baseline gap-2 whitespace-nowrap lg:flex">
             <span className="label-micro">Event</span>
-            {eventName && <span className="max-w-48 truncate text-body text-ink-2">{eventName}</span>}
-            <span className="font-mono text-em text-ink">{eventClock}</span>
+            {eventName && <span className="text-body text-ink-2">{eventName}</span>}
+            <span className="text-ink-3" aria-hidden>·</span>
+            <span className="font-mono text-em text-ink">{eventClock.text}</span>
+            <span className="label-micro">{eventClock.base === "trigger" ? "after first trigger" : "into the replay"}</span>
           </span>
         )}
         <TargetBadge target={target} now={now} lost={lost} />

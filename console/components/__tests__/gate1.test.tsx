@@ -126,7 +126,7 @@ describe("B2 · REPLAY / DRILL mode", () => {
     const ev = { phase: "running" as const, corpus_id: "hero-x", triggers: [{ station: "CI.SRT", t_trigger: "1000000000" }], commands: {}, decision: { level: 2 as const, mode: "vote", t: "2870000000", est_mmi: 6.8 } };
     const props = { live: ev, stations: 3, detecting: false, commanded: { total: 2, safe: 1 }, assetsTotal: 2, assetsSafe: 1, dismissed: false, onDismiss: () => {} };
     const { rerender } = render(<DecisionBanner {...props} mode="replay" />);
-    expect(screen.getByTestId("decision-banner")).toHaveTextContent("REPLAY · SAFE-STOP COMMANDED · t+1.87 s");
+    expect(screen.getByTestId("decision-banner")).toHaveTextContent("REPLAY · SAFE‑STOP COMMANDED · t+1.87 s");
     expect(screen.getByTestId("decision-banner")).toHaveTextContent("est. shaking MMI 6.8");
     expect(screen.getByRole("button", { name: /close banner/i })).toBeInTheDocument();
     rerender(<DecisionBanner {...props} mode="live" />);
@@ -135,10 +135,10 @@ describe("B2 · REPLAY / DRILL mode", () => {
   });
 
   it("all safe: the outcome is the headline", () => {
-    const ev = { phase: "ended" as const, triggers: [{ station: "CI.SRT", t_trigger: "1000000000" }], decision: { level: 2 as const, mode: "vote", t: "2870000000" },
+    const ev = { phase: "running" as const, triggers: [{ station: "CI.SRT", t_trigger: "1000000000" }], decision: { level: 2 as const, mode: "vote", t: "2870000000" },
       commands: { T1: { t_cmd: "2870500000", t_safe: "4370000000" }, D: { t_cmd: "2870500000", t_safe: "3190000000" } } };
     render(<DecisionBanner live={ev} stations={3} detecting={false} commanded={{ total: 2, safe: 2 }} assetsTotal={2} assetsSafe={2} dismissed={false} onDismiss={() => {}} mode="live" />);
-    expect(screen.getByTestId("decision-banner")).toHaveTextContent("LINE SAFE · 2/2 assets safe by t+3.37 s");
+    expect(screen.getByTestId("decision-banner")).toHaveTextContent("LINE SAFE · 2/2 safe by t+3.37 s");
   });
 });
 
@@ -168,7 +168,7 @@ describe("B3 · process faults feed the global pill", () => {
 describe("B4 · the µs zoom inset", () => {
   const budget = { wave_s: 2.32, link_ms: 120, vote_s: 1.87, decide_to_cmd_us: 540, final: true, per_us: [196, 233, 266, 388, 410, 540] };
   it("shows the worst case as the hero, the median, every sample, and its share of the budget, from the record", () => {
-    render(<BudgetBar budget={budget} size="lg" />);
+    render(<BudgetBar budget={budget} size="lg" source="qnx" />);
     const inset = screen.getByTestId("zoom-inset");
     expect(within(inset).getByTestId("inset-hero")).toHaveTextContent("540 µs");
     expect(inset).toHaveTextContent("worst of 6");
@@ -180,7 +180,7 @@ describe("B4 · the µs zoom inset", () => {
   });
 
   it("widens the scale past 1000 µs only when the worst case needs it", () => {
-    render(<BudgetBar budget={{ ...budget, decide_to_cmd_us: 1400, per_us: [1400] }} />);
+    render(<BudgetBar budget={{ ...budget, decide_to_cmd_us: 1400, per_us: [1400] }} source="qnx" />);
     expect(screen.getByTestId("zoom-inset")).toHaveTextContent("1.50 ms");
   });
 });

@@ -7,6 +7,7 @@ import { corpusTitle } from "@/lib/derive";
 import type { CorpusEvent } from "@/lib/types";
 import { Button, Kbd } from "./ui";
 import { iconWeight } from "./Status";
+import { ConfirmBar, usePopoverPadding } from "./Confirm";
 
 export interface ReplayPickerProps {
   corpus: CorpusEvent[];
@@ -15,8 +16,10 @@ export interface ReplayPickerProps {
   error?: string;
   onRetry?: () => void;
   disabled?: boolean;
-  /** why the button is disabled: shown beside it */
+  /** why the button is disabled: shown under it */
   reason?: string;
+  /** another confirm step is open next to it: its reason line steps aside (N8) */
+  hideReason?: boolean;
   onReplay: (id: string) => Promise<{ ok: boolean; status: number; error?: string }>;
 }
 
@@ -33,7 +36,8 @@ function describe(e: CorpusEvent): string {
   return [name, e.origin_time?.slice(0, 10) ?? ""].filter(Boolean).join(" · ");
 }
 
-export function ReplayPicker({ corpus, loaded, error: loadError, onRetry, disabled, reason, onReplay }: ReplayPickerProps) {
+export function ReplayPicker({ corpus, loaded, error: loadError, onRetry, disabled, reason, hideReason = false, onReplay }: ReplayPickerProps) {
+  const padding = usePopoverPadding();
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   // M3: picking a recording only arms it; the confirm step below sends the replay
@@ -67,19 +71,26 @@ export function ReplayPicker({ corpus, loaded, error: loadError, onRetry, disabl
 
   return (
     <Popover.Root open={open} onOpenChange={(o) => { setOpen(o); if (!o) { setError(null); setArmed(null); } }}>
-      {disabled && reason && <span data-testid="replay-reason" className="hidden text-body text-ink-2 sm:inline">{reason}</span>}
-      <Popover.Trigger asChild>
-        <Button variant="primary" disabled={disabled} aria-keyshortcuts="R" aria-describedby={disabled && reason ? "replay-reason" : undefined}>
-          Replay event
-          <CaretRightIcon size={12} weight={iconWeight(12)} aria-hidden />
-        </Button>
-      </Popover.Trigger>
-      {disabled && reason && <span id="replay-reason" className="sr-only">{reason}</span>}
+      <div className="flex flex-col items-end gap-1">
+        <Popover.Trigger asChild>
+          <Button variant="primary" disabled={disabled} aria-keyshortcuts="R" aria-describedby={disabled && reason ? "replay-reason" : undefined}>
+            Replay event
+            <CaretRightIcon size={12} weight={iconWeight(12)} aria-hidden />
+          </Button>
+        </Popover.Trigger>
+        {/* the reason sits under the disabled button (design direction), never in the same run of text */}
+        {disabled && reason && (
+          <span id="replay-reason" data-testid="replay-reason" className={`text-body text-ink-2 ${hideReason ? "sr-only" : ""}`}>
+            {reason}
+          </span>
+        )}
+      </div>
       <Popover.Portal>
         <Popover.Content
           align="end"
           sideOffset={8}
-          collisionPadding={{ top: 72, bottom: 72, left: 12, right: 12 }}
+          avoidCollisions
+          collisionPadding={padding}
           aria-labelledby="replay-title"
           className="z-50 w-[min(480px,calc(100vw-24px))] rounded-panel border border-control-border bg-raised"
         >
@@ -87,7 +98,7 @@ export function ReplayPicker({ corpus, loaded, error: loadError, onRetry, disabl
             <p id="replay-title" className="text-body font-medium text-ink">Replay a recorded earthquake</p>
             <span className="ml-auto hidden items-center gap-1 text-body text-ink-2 sm:flex"><Kbd>R</Kbd> opens · <Kbd>Esc</Kbd> closes</span>
           </div>
-          <div className="max-h-[360px] overflow-y-auto py-1">
+          <div className="relative max-h-[360px] overflow-y-auto pt-1">
             {!loaded ? (
               <p role="status" className="px-4 py-3 text-body text-ink-2">Loading the corpus…</p>
             ) : loadError && corpus.length === 0 ? (
@@ -108,27 +119,25 @@ export function ReplayPicker({ corpus, loaded, error: loadError, onRetry, disabl
             ) : corpus.length === 0 ? (
               <p className="px-4 py-3 text-body text-ink-2">No recordings found. Build the corpus first (corpus/README).</p>
             ) : armed ? (
-              <div data-testid="replay-confirm" className="flex flex-col gap-3 px-4 py-3">
-                <div>
-                  <p className="text-body font-medium text-ink">Replay {describe(armed) || armed.id} on the target?</p>
-                  <p className="font-mono text-[12px] leading-4 text-ink-3">{armed.id}</p>
-                  <p className="mt-2 text-body text-ink-2">
-                    The recording plays at real speed{armed.duration_s ? <> (<span className="font-mono">{Math.round(armed.duration_s)} s</span>)</> : null}. If the detector decides, every asset on the line takes the command.
-                  </p>
-                </div>
-                <div className="flex items-center gap-2">
-                  <Button variant="primary" onClick={() => void pick(armed.id)} disabled={busy !== null} autoFocus>
-                    {busy ? "Starting…" : "Replay"}
-                  </Button>
-                  <Button variant="ghost" onClick={() => setArmed(null)} disabled={busy !== null}>
-                    Back
-                  </Button>
-                </div>
+              <div className="px-4 py-3">
+                <ConfirmBar
+                  testId="replay-confirm"
+                  question={<>Replay {describe(armed) || armed.id} on the target?</>}
+                  detail={<>{armed.id}{armed.duration_s ? ` · plays at real speed, ${Math.round(armed.duration_s)} s` : ""}</>}
+                  consequence="Every asset on the line takes the command."
+                  verb="Replay"
+                  busyVerb="Starting…"
+                  busy={busy !== null}
+                  onConfirm={() => void pick(armed.id)}
+                  onCancel={() => setArmed(null)}
+                />
               </div>
             ) : (
               <>
                 {heroes.length > 0 && <Group title="Hero events" items={heroes} busy={busy} onPick={(id) => setArmed(corpus.find((c) => c.id === id) ?? null)} />}
                 {rest.length > 0 && <Group title="Validation set" items={rest} busy={busy} onPick={(id) => setArmed(corpus.find((c) => c.id === id) ?? null)} />}
+                {/* a 16 px fade says the list goes on below the edge */}
+                <div aria-hidden className="pointer-events-none sticky bottom-0 h-4 bg-linear-to-t from-raised to-transparent" />
               </>
             )}
           </div>
@@ -150,12 +159,15 @@ function Group({ title, items, busy, onPick }: { title: string; items: CorpusEve
               type="button"
               onClick={() => onPick(e.id)}
               disabled={busy !== null}
-              className="flex w-full items-center gap-3 px-4 py-2 text-left hover:bg-white/5 focus-visible:bg-white/5 disabled:text-ink-off"
+              className="flex w-full items-center gap-3 border-l-2 border-transparent py-2 pl-3.5 pr-4 text-left hover:border-ink focus-visible:border-ink focus-visible:outline-offset-[-2px] disabled:text-ink-off"
             >
               <div className="min-w-0 flex-1">
-                <p className="truncate text-body font-medium text-ink">{describe(e) || "Recorded event"}</p>
+                <p className="text-body font-medium text-ink">{describe(e) || "Recorded event"}</p>
                 <p className="truncate text-[12px] leading-4 text-ink-3">
-                  {e.place && e.site && <>site: {e.site} · </>}
+                  {(() => {
+                    const t = corpusTitle(e.id, [e]);
+                    return t?.site && !t.siteInTitle ? <>site: {t.site} · </> : null;
+                  })()}
                   <span className="font-mono">{e.id}</span>
                 </p>
               </div>

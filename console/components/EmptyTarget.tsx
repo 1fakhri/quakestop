@@ -1,7 +1,8 @@
 "use client";
 // First run / no target: calm, exact, actionable. Left-aligned, no illustration.
 import { useState } from "react";
-import { ArrowClockwiseIcon, CheckIcon, CopyIcon } from "@phosphor-icons/react";
+import { ArrowClockwiseIcon } from "@phosphor-icons/react";
+import { CodeLine } from "./CodeLine";
 import { StatusIcon, iconWeight } from "./Status";
 import { Button } from "./ui";
 import { useConsole, useConsoleStore } from "./ConsoleProvider";
@@ -68,29 +69,13 @@ export function EmptyTarget({ statusdAddr, bridgeAddr, bridgeUp, authFailed, onC
 }
 
 function Step({ n, title, detail, command, status }: { n: number; title: string; detail: string; command: string; status: { kind: "normal" | "safe" | "fault"; text: string } }) {
-  const [copied, setCopied] = useState(false);
   return (
     <li className="grid grid-cols-[24px_1fr] gap-x-3 py-4">
       <span className="font-mono text-body text-ink-3">{n}</span>
       <div className="min-w-0">
         <p className="text-body font-medium text-ink">{title}</p>
         <p className="mt-0.5 text-body text-ink-2">{detail}</p>
-        <div className="mt-2 flex max-w-full items-center gap-2 rounded-control border border-control-border bg-page py-1 pl-3 pr-1">
-          <code className="min-w-0 flex-1 truncate font-mono text-body text-ink">{command}</code>
-          <button
-            type="button"
-            onClick={() => {
-              void navigator.clipboard?.writeText(command).then(() => {
-                setCopied(true);
-                setTimeout(() => setCopied(false), 1200);
-              });
-            }}
-            aria-label={`Copy ${command}`}
-            className="grid h-7 w-7 place-items-center rounded-control text-ink-2 hover:bg-white/5 hover:text-ink"
-          >
-            {copied ? <CheckIcon size={14} weight={iconWeight(14)} aria-hidden /> : <CopyIcon size={14} weight={iconWeight(14)} aria-hidden />}
-          </button>
-        </div>
+        <CodeLine code={command} className="mt-2" />
         <p className="mt-2 flex items-center gap-1.5 text-body text-ink-2">
           <StatusIcon kind={status.kind} size={14} />
           <span className="font-mono">{status.text}</span>

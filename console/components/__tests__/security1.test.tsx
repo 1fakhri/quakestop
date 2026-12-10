@@ -106,7 +106,7 @@ describe("M3 · confirm steps", () => {
     expect(onReplay).not.toHaveBeenCalled();
     const confirm = screen.getByTestId("replay-confirm");
     expect(confirm).toHaveTextContent("Replay M7.1 Ridgecrest · 2019-07-06 on the target?");
-    fireEvent.click(within(confirm).getByRole("button", { name: "Back" }));
+    fireEvent.click(within(confirm).getByRole("button", { name: "Cancel" }));
     expect(screen.queryByTestId("replay-confirm")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: /M7\.1 Ridgecrest/ }));
     fireEvent.click(within(screen.getByTestId("replay-confirm")).getByRole("button", { name: "Replay" }));
@@ -126,7 +126,7 @@ describe("M3 · confirm steps", () => {
     expect(onSave).toHaveBeenCalledWith({ trigger_ratio: 6 });
   });
 
-  it("deferred_rev: 'Saved · applies after the current event closes', then Applied when the plain line arrives", async () => {
+  it("deferred_rev: saved as revision N, the active one named (N19), then Applied when the plain line arrives", async () => {
     const ACTIVE = { sta_s: 0.2, lta_s: 10, trigger_ratio: 5, detrig_ratio: 2, vote_k: 2, vote_window_s: 3, mmi_slow: 3, mmi_stop: 4, event_close_s: 20, spike_veto: false, glitch_veto: true };
     const onSave = vi.fn().mockResolvedValue({ ok: true, status: 200 });
     const base: SettingsInfo = { values: ACTIVE, rev: 3, hash: "a".repeat(64), n: 1 };
@@ -138,7 +138,11 @@ describe("M3 · confirm steps", () => {
     await screen.findByText(/waiting for the detector/i);
     // the detector holds revision 4 while an event is open: the old values, with deferred_rev
     rerender(<SettingsForm info={{ ...base, n: 2, deferredRev: 4 }} stations={3} onSave={onSave} onValidate={vi.fn()} />);
-    expect(await screen.findByTestId("settings-deferred")).toHaveTextContent("Saved · applies after the current event closes");
+    // N19: which revision is saved and which stays active; the field reads "pending 6 · active 5", never "was 5"
+    const held = await screen.findByTestId("settings-deferred");
+    expect(held).toHaveTextContent("Saved as revision 4 · waits for the open event to close. Revision 3 stays active until then.");
+    expect(held).toHaveTextContent("this console has not received it yet");
+    expect(screen.getByText(/^pending/).closest("span")).toHaveTextContent("pending 6 · active 5");
     expect(screen.queryByTestId("settings-applied")).toBeNull();
     // the event closes: a plain settings line with settings_rev 4
     rerender(<SettingsForm info={{ values: { ...ACTIVE, trigger_ratio: 6 }, rev: 4, hash: "b".repeat(64), n: 3 }} stations={3} onSave={onSave} onValidate={vi.fn()} />);

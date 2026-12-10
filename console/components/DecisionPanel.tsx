@@ -5,7 +5,7 @@ import { ShieldIcon } from "@phosphor-icons/react";
 import type { HelloStation, LiveEvent } from "@/lib/types";
 import { fmtRel } from "@/lib/format";
 import { LEVEL_LABEL } from "@/lib/status";
-import { relS } from "./DecisionBanner";
+import { decisionRelOf } from "./DecisionBanner";
 import { iconWeight } from "./Status";
 
 export interface DecisionPanelProps {
@@ -26,7 +26,12 @@ export function DecisionPanel({ live, mode, stations, voteK = 2 }: DecisionPanel
           <>
             {LEVEL_LABEL[d.level]} <span className="text-ink-3">·</span> {d.mode === "vote" ? `${voteK}-of-${Math.max(stations.length, 3)} vote` : d.mode === "onsite" && mode === "sparse" ? "on-site" : d.mode}
             {d.est_mmi !== undefined && <> <span className="text-ink-3">·</span> est. shaking <span className="font-mono">MMI {d.est_mmi.toFixed(1)}</span></>}{" "}
-            <span className="text-ink-3">·</span> <span className="font-mono">{fmtRel(relS(live, d.t))}</span> <span className="text-ink-2">after first trigger</span>
+            {/* the same value the banner and the timeline strip show (N1); a missing time drops the phrase */}
+            {decisionRelOf(live) !== undefined && (
+              <>
+                <span className="text-ink-3">·</span> <span className="font-mono">{fmtRel(decisionRelOf(live))}</span> <span className="text-ink-2">after the first trigger</span>
+              </>
+            )}
           </>
         ) : (
           <span className="text-ink-3">No decision</span>
