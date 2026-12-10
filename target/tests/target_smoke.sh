@@ -18,10 +18,11 @@
 #   QS_FC_EVENT      section 6 forecaster fixture  (default hero-ridgecrest-38457511; not Napa)
 #   QS_FC_STATION    section 6 decided event's trigger station (default CI.SRT)
 # Privileges: every process here starts as root and drops itself to its default uid (qs_proto.h
-# QS_UID_*): replayer 1001, statusd / forecaster 1002, detector 1003 (gid 1002), station_rm 1004,
-# asset_ctl 1005; sections 1-3 check each start line for it. Only the supervisor stays root.
+# QS_UID_*): replayer 1001, statusd 1002, detector 1003 (gid 1002), station_rm 1004,
+# asset_ctl 1005, forecaster 1007 (gid 1002); sections 1-3 and 6 check each start line for it, and
+# section 5 checks every child the supervisor spawns. Only the supervisor stays root.
 # Section 5 starts its own supervisor (a crash-loop table, then $QS/procs.conf) and runs the drills
-# over qsctl (about 8 minutes). Section 6 runs the real forecaster (as the service uid) against the
+# over qsctl (about 8 minutes). Section 6 runs the real forecaster (as its uid 1007) against the
 # real detector, with root listeners standing in for qs/statusd and qs/asset/probe.
 # Sections 1, 2 and 3 attach qs/statusd (and section 1 qs/detector, section 2 qs/forecaster and
 # qs/asset/probe) themselves as listeners, and section 4 starts its own statusd, so run them with
@@ -40,7 +41,10 @@ PIDS=""
 # one run at a time: an orphan left by a dropped ssh session must not overlap a re-run
 LOCK=$QS/.smoke.lock
 if ! mkdir "$LOCK" 2>/dev/null; then
-    op=$(cat "$LOCK/pid" 2>/dev/null)
+    # the owner writes its pid right after its mkdir: an empty pid file is a run still starting, not a
+    # stale lock, for up to 5 s
+    op=$(cat "$LOCK/pid" 2>/dev/null); n=0
+    while [ -z "$op" ] && [ -d "$LOCK" ] && [ $n -lt 5 ]; do sleep 1; n=$((n + 1)); op=$(cat "$LOCK/pid" 2>/dev/null); done
     if [ -n "$op" ] && kill -0 "$op" 2>/dev/null; then
         echo "  FAIL another target_smoke.sh (pid $op) is running: wait for it, or kill $op and run again"
         echo "== 0 passed, 1 failed, 0 known discrepancies =="
@@ -49,7 +53,7 @@ if ! mkdir "$LOCK" 2>/dev/null; then
     rm -rf "$LOCK"                      # stale: its owner is gone
     mkdir "$LOCK" || { echo "  FAIL cannot create $LOCK"; echo "== 0 passed, 1 failed, 0 known discrepancies =="; exit 1; }
 fi
-echo $$ >"$LOCK/pid"
+echo $$ >"$LOCK/pid.$$" && mv -f "$LOCK/pid.$$" "$LOCK/pid"    # whole or absent, never half-written
 mkdir -p "$TMP"
 chmod 755 "$TMP"     # the detector (uid 1003) and the forecaster (1002) read $TMP/settings.conf after their drop
 # asset_ctl drops to uid 1005 before it opens /qs_asset_<id>: a snapshot an older root-run controller left
@@ -292,7 +296,7 @@ det_case() {
     "$BIN/qs_probe" listen qs/statusd $lis >"$TMP/$label.stat" 2>&1 & st_pid=$!; bg $st_pid
     "$BIN/qs_probe" listen qs/forecaster $lis >"$TMP/$label.fcst" 2>&1 & fc_pid=$!; bg $fc_pid
     "$BIN/qs_probe" listen qs/asset/probe 12 >"$TMP/$label.asset" 2>&1 & as_pid=$!; bg $as_pid
-    "$BIN/detector" -c "$CONF" -a probe $STS >"$TMP/$label.det" 2>&1 & det_pid=$!; bg $det_pid
+    "$BIN/detector" -c "$CONF" -w "$WUID" -a probe $STS >"$TMP/$label.det" 2>&1 & det_pid=$!; bg $det_pid
     sleep 1
     kill -0 $det_pid 2>/dev/null || { bad "$label: detector died at start"; sed 's/^/       /' "$TMP/$label.det"; return 1; }
     $hook pre
@@ -452,7 +456,7 @@ case_F() {
     "$BIN/qs_probe" listen qs/statusd 90 >"$TMP/F.stat" 2>&1 & st_pid=$!; bg $st_pid
     "$BIN/qs_probe" listen qs/forecaster 90 >"$TMP/F.fcst" 2>&1 & fc_pid=$!; bg $fc_pid
     "$BIN/qs_probe" listen qs/asset/probe 85 >"$TMP/F.asset" 2>&1 & as_pid=$!; bg $as_pid
-    "$BIN/detector" -c "$CONF" -a probe $STS >"$TMP/F.det" 2>&1 & det_pid=$!; bg $det_pid
+    "$BIN/detector" -c "$CONF" -w "$WUID" -a probe $STS >"$TMP/F.det" 2>&1 & det_pid=$!; bg $det_pid
     sleep 1
     kill -0 $det_pid 2>/dev/null || { bad "F: detector died at start"; sed 's/^/       /' "$TMP/F.det"; return; }
     "$BIN/replayer" -e "$ev" -c "$CORPUS" --duration 60 --uid "$WUID" >"$TMP/F.replay1" 2>&1 & rp_pid=$!; bg $rp_pid
@@ -496,7 +500,9 @@ case_F() {
 #     was, still braking, no position jump) and reaches its safe state. Meanwhile a QS_PC_RESET
 #     (root) while the event is on is refused (reset_refused, the asset stays in its safe state)
 #   5 after the detector closes the event: QS_PC_RESET (root) returns every asset to normal; a
-#     QS_PC_DECISION 2 and a QS_PC_RESET sent as the writer uid are dropped by the sender check
+#     QS_PC_DECISION 2 and a QS_PC_RESET sent as the writer uid are dropped by the sender check, and
+#     so is a DECISION 2 sent as uid 1002 on a connection opened while still root (qs_probe
+#     --connect-first): the receiver judges the uid at send time, not at connect time
 # --------------------------------------------------------------------------------------------
 avar() { echo "$1" | sed 's/[^A-Za-z0-9_]/_/g'; }                 # asset id -> shell variable suffix
 blk() { sed -n "/^mark n=$1\$/,/^end n=$1\$/p" "$S3STAT"; }      # blk <n>: that block of the listener
@@ -547,7 +553,7 @@ section3() {
             ok "asset_ctl $a up at SCHED_FIFO 55 as uid 1005 ($(sed -n 's/.*\(kind=[a-z]*\).*\(state=[a-z_]*\)$/\1 \2/p' "$TMP/s3.$a.log" | head -1))"
         else bad "asset_ctl $a not up / not FIFO 55 / not uid 1005"; sed 's/^/       /' "$TMP/s3.$a.log"; fi
     done
-    "$BIN/detector" -c "$CONF" -a "$ALIST" $STS >"$TMP/s3.det" 2>&1 & DET=$!; bg $DET
+    "$BIN/detector" -c "$CONF" -w "$WUID" -a "$ALIST" $STS >"$TMP/s3.det" 2>&1 & DET=$!; bg $DET
     sleep 4
 
     # ---- 1: quiet
@@ -644,6 +650,8 @@ section3() {
     else bad "5: non-root reset not dropped"; sed 's/^/       /' "$TMP/s3.uid"; fi
     for a in $ASSETS; do "$BIN/qs_probe" pulse "qs/asset/$a" 8 0 >/dev/null 2>&1; done
     "$BIN/qs_probe" pulse "qs/asset/$T1" 2 2 "$WUID" >>"$TMP/s3.uid" 2>&1        # DECISION 2 as non-root: dropped
+    # connected as root, then setuid(1002) before sending: judged by the uid at send time, so dropped
+    "$BIN/qs_probe" pulse "qs/asset/$T1" 2 2 1002 --connect-first >"$TMP/s3.cf" 2>&1
     sleep 2
     s3_mark
     for a in $ASSETS; do
@@ -653,6 +661,11 @@ section3() {
     done
     grep -q "pulse_dropped id=$T1 code=2 .*euid=$WUID" "$TMP/s3.$T1.log" && is_normal "$(af 5 "$T1" state)" \
         && ok "5: QS_PC_DECISION 2 from uid $WUID dropped ($T1 kept running)" || bad "5: non-root DECISION not dropped"
+    if grep -q "connected_as=0" "$TMP/s3.cf" && grep -q "pulse_dropped id=$T1 code=2 .*euid=1002" "$TMP/s3.$T1.log" \
+        && is_normal "$(af 5 "$T1" state)"; then
+        ok "5: DECISION on a connection opened as root, sent after setuid(1002): dropped as euid 1002 (ConnectClientInfo reads the uid at send time)"
+    else bad "5: connect-as-root-then-setuid DECISION not judged by the sender's current uid: $(cat "$TMP/s3.cf")"
+        grep "pulse_dropped" "$TMP/s3.$T1.log" | sed 's/^/       /'; fi
 
     for a in $ASSETS; do eval "p=\$APID_$(avar "$a")"; kill -TERM "$p" 2>/dev/null; wait "$p" 2>/dev/null; done
     kill -TERM $DET 2>/dev/null; wait $DET
@@ -729,7 +742,7 @@ section4() {
     done
     "$BIN/statusd" -u "$SUID" -g "${QS_SERVICE_GID:-1002}" -r "$WUID" -e "$S4/qs.env" -l "$LINE" -c "$CONF" -C "$CORPUS" -P "$PORT" -v >"$S4/sd.log" 2>&1 & SD=$!; bg $SD
     wait_dev /dev/name/local/qs/statusd || { bad "statusd did not attach qs/statusd"; sed 's/^/       /' "$S4/sd.log"; return; }
-    "$BIN/detector" -c "$CONF" -a "$ALIST" -u "$SUID" $STS >"$S4/det.log" 2>&1 & DET=$!; bg $DET
+    "$BIN/detector" -c "$CONF" -w "$WUID" -a "$ALIST" -u "$SUID" $STS >"$S4/det.log" 2>&1 & DET=$!; bg $DET
     sleep 3
     grep -q "statusd: start .*sched=FIFO uid=$SUID gid=${QS_SERVICE_GID:-1002} " "$S4/sd.log" && ok "statusd up (FIFO, uid $SUID, gid ${QS_SERVICE_GID:-1002})" \
         || { bad "statusd not up as uid $SUID"; sed 's/^/       /' "$S4/sd.log"; }
@@ -894,6 +907,20 @@ section5() {
         grep -q "spawn name=forecaster " "$S5/sup.log" && ok "spawned: $(grep "spawn name=forecaster " "$S5/sup.log" | head -1 | sed 's/.*spawn //')" || bad "forecaster not spawned"
         FC=pass
     fi
+    # every child the supervisor spawned (as root) reports the uid/gid it dropped to (their stdout is
+    # the supervisor's: this log). Only the supervisor stays root.
+    for pat in "statusd: start .* uid=1002 gid=1002 |statusd 1002/1002" \
+               "detector: start .* uid=1003 gid=1002 |detector 1003/1002" \
+               "station_rm: .* uid 1004 gid 1004\$|station_rm 1004/1004" \
+               "asset: start .* uid=1005 gid=1005 |asset_ctl 1005/1005" \
+               "forecaster: start .* uid=1007 gid=1002 |forecaster 1007/1002"; do
+        re=${pat%|*}; who=${pat##*|}
+        if grep -Eq "$re" "$S5/sup.log"; then ok "supervisor child dropped root: $who"
+        elif [ "$who" = "forecaster 1007/1002" ] && [ "$FC" != pass ]; then :
+        else bad "supervisor child $who: no start line with that uid/gid"; grep -E "${re%% .*}" "$S5/sup.log" | head -2 | sed 's/^/       /'; fi
+    done
+    na=$(grep -Ec "asset: start .* uid=1005 gid=1005 " "$S5/sup.log")
+    [ "$na" -ge "$(grep -c '^proc .*role=asset' "$QS/procs.conf")" ] && ok "every asset_ctl ($na) runs as 1005" || bad "only $na asset_ctl start lines as uid 1005"
     KA=$(sed -n 's/^drill_asset=//p' "$QS/procs.conf" | head -1); KA=${KA:-T2}
     NAS5=$(grep -c '^proc .*role=asset' "$QS/procs.conf")
     # system processes vs the hog (docs/priorities.md): logged, warning only
@@ -953,14 +980,14 @@ section5() {
 
 # --------------------------------------------------------------------------------------------
 # Section 6: the forecaster (Task 8b). The stop fixture (Ridgecrest; Napa is not used: its
-# forecast is no-stop by design) with station_rm, the real detector (-u service uid, so it accepts
-# the forecaster's QS_PC_ESCALATE), the real forecaster (started as root, drops to the service
-# uid; given the same station list as the detector, as the supervisor's {stations} does) and root
+# forecast is no-stop by design) with station_rm, the real detector (it accepts QS_PC_ESCALATE
+# only from root or the forecaster uid 1007), the real forecaster (started as root, drops to its own
+# uid 1007, gid 1002; given the same station list as the detector, as the supervisor's {stations} does) and root
 # listeners for qs/statusd and qs/asset/probe. Run with the QuakeStop processes stopped.
 # Ridgecrest has TWO detector events: ev1 is a pre-origin trigger at CI.LRL (t0+23.7 s, never
 # decided, level 0), ev2 the decided one at CI.SRT (t0+33.24 s, level 2). Every check is on the
 # DECIDED event (its seq from N's detector log), never on the first trigger.
-#   N normal run: the forecaster starts (FIFO 20, service uid, table check ok, wcet 600); the
+#   N normal run: the forecaster starts (FIFO 20, uid 1007, table check ok, wcet 600); the
 #     decided event's QS_ST_FORECAST (fc_seq = the decision's ev) comes from the GBM ("gbm-c v1")
 #     at the expected station (QS_FC_STATION, default CI.SRT), reaches qs/statusd within 3.2 s of
 #     the trigger sample, and its window ends exactly 3 s after it; the detector decides that
@@ -978,8 +1005,8 @@ fc_case() { # fc_case <label> <kill seq: 0 = no kill>: leaves $TMP/<label>.{det,
     for id in $STS; do wait_dev "/dev/qs/station/$id" || { bad "$label: station_rm did not attach $id"; return 1; }; done
     "$BIN/qs_probe" listen qs/statusd 80 >"$TMP/$label.stat" 2>&1 & st_pid=$!; bg $st_pid
     "$BIN/qs_probe" listen qs/asset/probe 75 >"$TMP/$label.asset" 2>&1 & as_pid=$!; bg $as_pid
-    "$BIN/detector" -c "$CONF" -a probe -u "$SUID6" $STS >"$TMP/$label.det" 2>&1 & det_pid=$!; bg $det_pid
-    "$BIN/forecaster" -c "$CONF" -p 20 -u "$SUID6" -g "$SGID6" -d "1003" -v $STS >"$TMP/$label.fc" 2>&1 & fc_pid=$!; bg $fc_pid
+    "$BIN/detector" -c "$CONF" -w "$WUID" -a probe -u "$SUID6" $STS >"$TMP/$label.det" 2>&1 & det_pid=$!; bg $det_pid
+    "$BIN/forecaster" -c "$CONF" -p 20 -u "$FUID6" -g "$SGID6" -d 1003 -v $STS >"$TMP/$label.fc" 2>&1 & fc_pid=$!; bg $fc_pid
     sleep 2
     kill -0 $det_pid 2>/dev/null || { bad "$label: detector died at start"; sed 's/^/       /' "$TMP/$label.det"; return 1; }
     kill -0 $fc_pid 2>/dev/null || { bad "$label: forecaster died at start"; sed 's/^/       /' "$TMP/$label.fc"; return 1; }
@@ -1025,7 +1052,7 @@ st_name() { # st_name <index>: the index-th (0-based) station of $STS, the detec
 
 section6() {
     WUID=${QS_WRITER_UID:-1001}
-    SUID6=${QS_SERVICE_UID:-1002}; SGID6=${QS_SERVICE_GID:-1002}
+    SUID6=${QS_SERVICE_UID:-1002}; SGID6=${QS_SERVICE_GID:-1002}; FUID6=1007   # forecaster: its own uid
     EV6=${QS_FC_EVENT:-hero-ridgecrest-38457511}
     FCST=${QS_FC_STATION:-CI.SRT}
     echo "== section 6: forecaster ($EV6, decided event at $FCST) =="
@@ -1033,7 +1060,7 @@ section6() {
     for b in forecaster detector station_rm replayer qs_probe; do [ -x "$BIN/$b" ] || { bad "$BIN/$b missing"; return; }; done
     STS=$(event_stations "$CORPUS/$EV6") || { bad "cannot read $CORPUS/$EV6"; return; }
     CONF=$TMP/settings.conf
-    write_conf "$CONF"; chmod 644 "$CONF"; chmod 755 "$TMP"     # the forecaster reads it as the service uid
+    write_conf "$CONF"; chmod 644 "$CONF"; chmod 755 "$TMP"     # the forecaster reads it as uid 1007
 
     echo "  -- N: normal run"
     fc_case N 0 || return
@@ -1041,8 +1068,8 @@ section6() {
     DSEQ=$(dec_seq "$TMP/N.det")
     if [ -z "$DSEQ" ]; then bad "N: the detector made no level-2 decision"; return; fi
     ok "N: the detector decided ev $DSEQ at level 2 ($(grep -c 'detector: trigger .*first=1' "$TMP/N.det") events opened)"
-    grep -q "forecaster: start .*model_ok=1 .*wcet_comparisons=600 .*prio=20 sched=FIFO uid=$SUID6 " "$F" \
-        && ok "N: forecaster up: tree table ok, 200 trees x depth 3 = 600 comparisons, FIFO 20, uid $SUID6" \
+    grep -q "forecaster: start .*model_ok=1 .*wcet_comparisons=600 .*prio=20 sched=FIFO uid=$FUID6 gid=$SGID6 " "$F" \
+        && ok "N: forecaster up: tree table ok, 200 trees x depth 3 = 600 comparisons, FIFO 20, uid $FUID6 gid $SGID6" \
         || bad "N: forecaster start line: $(grep 'forecaster: start' "$F")"
     lat=$(f2 fc_lat_ms $S); win=$(f2 fc_win_ms $S); fseq=$(f2 fc_seq $S); fst=$(st_name "$(f2 fc_src $S)")
     if [ "$fseq" = "$DSEQ" ] && [ "$fst" = "$FCST" ] && [ "$(f2 fc_kind $S)" = 1 ] && [ "$(f2 fc_ver $S)" = 1 ] \

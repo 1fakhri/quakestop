@@ -3,7 +3,7 @@
  * GBM evaluated natively from a static tree table (gbm.h: why not ONNX Runtime, and the bound). This
  * file is QNX glue only.
  *
- *   forecaster [-c /data/quakestop/run/settings.conf] [-p 20] [-u 1002] [-g 1002] [-d 1003] [-v] [NET.STA ...]
+ *   forecaster [-c /data/quakestop/run/settings.conf] [-p 20] [-u 1007] [-g 1002] [-d 1003] [-v] [NET.STA ...]
  *
  * It may only move an event the detector decided at level 1 to level 2 (QS_PC_ESCALATE, fenced again
  * by the detector: it can never create, delay or cancel a decision). Killing it changes nothing on
@@ -34,13 +34,14 @@
  *  - outputs: QS_PC_ESCALATE is a MsgSendPulse on the qs_link connection to qs/detector (never
  *    blocks); QS_ST_FORECAST goes to qs/statusd through a qs_link (bounded MsgSend, drop-oldest).
  *    Both link threads run at -p too (nothing the forecaster does runs above 20).
- * Privileges: name_attach, mlockall, the real-time threads and the first station opens happen as root;
- * then qs_drop_root (common/qs_priv.h): the non-root domain keeps only PROCMGR_AID_CONNECTION (name_open
- * of qs/detector and qs/statusd, owned by other uids), supplementary groups are dropped, setgid(-g) and
- * setuid(-u, default 1002, the service uid: the detector accepts QS_PC_ESCALATE only from root or its
- * -u service uid), then every root ability is denied and locked. After the drop it still reopens
- * /dev/qs/station/<id> (0644) and reads run/settings.conf (run/ is the service uid's). -u 0 is refused:
- * it never runs as root.
+ * Privileges: settings read, mlockall, the channel and name_attach happen as root; then qs_drop_root
+ * (common/qs_priv.h): the non-root domain keeps only PROCMGR_AID_CONNECTION (name_open of qs/detector
+ * and qs/statusd, owned by other uids), supplementary groups are dropped, setgid(-g, default 1002)
+ * and setuid(-u, default QS_UID_FORECASTER 1007, its own uid: the detector accepts QS_PC_ESCALATE
+ * only from root or 1007, statusd QS_ST_FORECAST only from root or 1007; it holds none of statusd's
+ * powers), then every root ability is denied and locked. After the drop it starts its links and
+ * control thread, opens /dev/qs/station/<id> (0644) and re-reads run/settings.conf: run/ is 0750 and
+ * the file 0640, both group 1002, the only reason for its gid. -u 0 is refused: it never runs as root.
  * Exit: 0 on SIGINT/SIGTERM, 1 on a setup error. */
 #include <dirent.h>
 #include <errno.h>
@@ -80,7 +81,6 @@
 #define CONF_NS      2000000000ull
 #define CONF_MAX     8192
 #define MAX_READS    64
-#define SVC_UID_DEFAULT 1002
 
 static qs_fc_t g_fc;
 static pthread_mutex_t g_mu;
@@ -90,7 +90,7 @@ static int g_nst, g_fixed_list;          /* list from argv / stations=: never re
 static qs_link_t *g_det, *g_statusd;
 static const char *g_conf = QS_SETTINGS_CONF_DEFAULT;
 static int g_prio = 20, g_verbose;
-static long g_svc_uid = SVC_UID_DEFAULT, g_svc_gid = SVC_UID_DEFAULT;
+static long g_svc_uid = QS_UID_FORECASTER, g_svc_gid = QS_GID_SERVICE;   /* -u / -g: the uid/gid it drops to */
 static qs_uids_t g_uids;                 /* g_uids.detector: -d, the only sender of TRIGGER / DECISION */
 static volatile sig_atomic_t g_stop;
 static _Atomic uint32_t g_pulse_fail, g_pulse_dropped;
@@ -329,7 +329,7 @@ static int start_thread(void *(*fn)(void *), void *arg, int prio)
 
 static void usage(void)
 {
-    fprintf(stderr, "usage: forecaster [-c settings.conf] [-p prio] [-u service_uid] [-g service_gid] [-d detector_uid] [-v]"
+    fprintf(stderr, "usage: forecaster [-c settings.conf] [-p prio] [-u run_uid] [-g run_gid] [-d detector_uid] [-v]"
                     " [NET.STA ...]\n");
     exit(1);
 }
@@ -410,25 +410,27 @@ int main(int argc, char **argv)
     if (!dpp) { perror("forecaster: dispatch_create_channel"); return 1; }
     name_attach_t *att = name_attach(dpp, QS_CH_FORECASTER, 0);
     if (!att) { perror("forecaster: name_attach " QS_CH_FORECASTER); return 1; }
+
+    /* ---- drop root for good (statusd's block, common/qs_priv.c): the channel and the name exist.
+     * The links (their name_open), the control thread (FIFO -p, inside the unprivileged 1..63) and
+     * the station opens (0644) all run as the forecaster uid. */
+    if (qs_drop_root("forecaster", (uid_t)g_svc_uid, (gid_t)g_svc_gid) != 0) return 1;
     g_det = qs_link_start(QS_CH_DETECTOR, g_prio, LINK_TMO_MS);
     g_statusd = qs_link_start(QS_CH_STATUSD, g_prio, LINK_TMO_MS);
     if (!g_det || !g_statusd) { perror("forecaster: link threads"); return 1; }
     if (start_thread(control_thread, &chid, g_prio) != EOK) { perror("forecaster: control thread"); return 1; }
-    refresh_stations(&conf.s);                     /* first opens as root */
+    refresh_stations(&conf.s);
     pthread_sigmask(SIG_UNBLOCK, &blk, NULL);
-
-    /* ---- drop root for good (statusd's block, common/qs_priv.c) */
-    if (qs_drop_root("forecaster", (uid_t)g_svc_uid, (gid_t)g_svc_gid) != 0) return 1;
 
     struct sched_param got;
     int pol = 0;
     pthread_getschedparam(pthread_self(), &pol, &got);
     printf("forecaster: start model=\"" QS_FC_MODEL_GBM_PREFIX "%d\" model_ok=%d trees=%d depth=%d wcet_comparisons=%d"
            " training_sha256=%.16s source_sha256=%.16s stations=%d%s mmi_slow=%.1f mmi_stop=%.1f prio=%d sched=%s uid=%d"
-           " detector_uid=%ld chan=fixed_priority\n", QS_GBM_VERSION, model_ok, QS_GBM_N_TREES, QS_GBM_MAX_DEPTH,
+           " gid=%d detector_uid=%ld chan=fixed_priority\n", QS_GBM_VERSION, model_ok, QS_GBM_N_TREES, QS_GBM_MAX_DEPTH,
            QS_GBM_WCET_COMPARISONS, QS_GBM_TRAINING_SHA256, QS_GBM_SOURCE_SHA256, g_nst, g_fixed_list ? "" : " (scanned)",
            (double)conf.s.mmi_slow, (double)conf.s.mmi_stop, got.sched_priority, pol == SCHED_FIFO ? "FIFO" : "other",
-           (int)getuid(), g_uids.detector);
+           (int)getuid(), (int)getgid(), g_uids.detector);
 
     uint64_t next_tick = qs_now_ns(), next_scan = qs_now_ns() + RESCAN_NS, next_conf = qs_now_ns() + CONF_NS;
     while (!g_stop) {

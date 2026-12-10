@@ -93,6 +93,19 @@ for ev in "${EVENTS[@]}"; do
   fi
 done
 
+# procs.conf must match QS_SERVICE_UID / QS_SERVICE_GID: statusd drops to -u SUID -g SGID (it owns
+# run/), and the detector (-G) and the forecaster (-g) read run/settings.conf (0640) through group SGID.
+PROCS="$HERE/target/conf/procs.conf"
+procs_arg() { # procs_arg <role> <flag> <value>: does that role's line carry "<flag> <value>"?
+  grep -E "^proc .*role=$1( |\$)" "$PROCS" | grep -Eq -- " $2 $3( |\$)"
+}
+for chk in "statusd -u $SUID" "statusd -g $SGID" "detector -G $SGID" "forecaster -g $SGID"; do
+  # shellcheck disable=SC2086
+  set -- $chk
+  procs_arg "$1" "$2" "$3" || { echo "target/conf/procs.conf: the $1 line has no '$2 $3' (QS_SERVICE_UID=$SUID, QS_SERVICE_GID=$SGID): fix one or the other" >&2; exit 1; }
+done
+set --
+
 echo "deploy -> $HOST:$DEST  (${#BINS[@]} binaries, ${#EVDIRS[@]} events)"
 if [ $DRY -eq 1 ]; then
   echo "  dry run: nothing is copied"
@@ -223,6 +236,15 @@ if [ ! -e "$F" ]; then
   [ -f "$F" ] && [ ! -L "$F" ] || { echo "  run/settings.conf: seeding failed" >&2; exit 1; }
   echo "  run/settings.conf: seeded with the detector defaults"
 else
+  # kept: never chmod/chown what the service uid made, but the detector (uid 1003) and the forecaster
+  # (uid 1007) can only read it through group G with mode 0640
+  gn=$(awk -F: -v g="$G" '$3 == g { print $1; exit }' /etc/group 2>/dev/null || true)
+  m=$(ls -l "$F" | awk '{print $1, $4}')
+  if [ "$m" != "-rw-r----- $G" ] && { [ -z "$gn" ] || [ "$m" != "-rw-r----- $gn" ]; }; then
+    echo "  run/settings.conf is '$m', not '-rw-r----- $G': the detector and the forecaster could not read it." >&2
+    echo "  Fix it as uid $U (chgrp $G $F; chmod 640 $F) or remove it to re-seed the defaults, then deploy again." >&2
+    exit 1
+  fi
   echo "  run/settings.conf: kept ($(ls -l "$F" | awk '{print $1, $3, $4}'))"
 fi
 REMOTE

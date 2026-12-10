@@ -11,6 +11,7 @@ void qs_uids_default(qs_uids_t *u)
     u->detector = QS_UID_DETECTOR;
     u->station = QS_UID_STATION;
     u->asset = QS_UID_ASSET;
+    u->forecaster = QS_UID_FORECASTER;
 }
 
 int qs_ok_asset_pulse(int code, long euid, const qs_uids_t *u)
@@ -26,8 +27,9 @@ int qs_ok_asset_pulse(int code, long euid, const qs_uids_t *u)
 int qs_ok_detector_pulse(int code, long euid, const qs_uids_t *u)
 {
     switch (code) {
-    case QS_PC_ESCALATE:
+    case QS_PC_ESCALATE: return euid == 0 || is(euid, u->forecaster);
     case QS_PC_SETTINGS: return euid == 0 || is(euid, u->service);
+    case QS_PC_TICK:     return euid == 0 || is(euid, u->writer);
     default:             return 1;
     }
 }
@@ -36,7 +38,7 @@ int qs_ok_forecaster_pulse(int code, long euid, const qs_uids_t *u)
 {
     switch (code) {
     case QS_PC_TRIGGER:
-    case QS_PC_DECISION: return euid == 0 || is(euid, u->detector);
+    case QS_PC_DECISION: return is(euid, u->detector);
     default:             return 1;
     }
 }
@@ -44,7 +46,7 @@ int qs_ok_forecaster_pulse(int code, long euid, const qs_uids_t *u)
 int qs_ok_statusd_peer(long euid, const qs_uids_t *u)
 {
     return euid == 0 || is(euid, u->writer) || is(euid, u->service) || is(euid, u->detector) ||
-           is(euid, u->station) || is(euid, u->asset);
+           is(euid, u->station) || is(euid, u->asset) || is(euid, u->forecaster);
 }
 
 int qs_ok_status(int type, long euid, const qs_uids_t *u)
@@ -56,9 +58,12 @@ int qs_ok_status(int type, long euid, const qs_uids_t *u)
     case QS_ST_DETNOTE:  return is(euid, u->detector);
     case QS_ST_ASSET:    return is(euid, u->asset);
     case QS_ST_HEALTH:   return is(euid, u->station);
-    case QS_ST_FORECAST: return is(euid, u->service);
+    case QS_ST_FORECAST: return is(euid, u->forecaster);
     case QS_ST_REPLAY:   return is(euid, u->writer);
-    case QS_ST_CMD:      return is(euid, u->service);
-    default:             return 0;   /* PROCESS, DRILL, BUDGET, unknown: root only */
+    default:             return 0;   /* CMD, PROCESS, DRILL, BUDGET, unknown: root only */
     }
 }
+
+int qs_ok_supervisor(long euid, const qs_uids_t *u) { return euid == 0 || is(euid, u->service); }
+
+int qs_euid_cacheable(long euid) { return euid > 0; }

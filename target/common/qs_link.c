@@ -2,6 +2,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
+#include <signal.h>
 #include <sched.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -138,7 +139,13 @@ qs_link_t *qs_link_start(const char *name, int prio, unsigned send_timeout_ms)
     struct sched_param sp = { .sched_priority = prio };
     pthread_attr_setschedparam(&a, &sp);
     pthread_t t;
+    /* the link thread never takes a signal (SIGINT/SIGTERM belong to the caller's main loop), wherever
+     * in start-up it is created: block everything for the create, then restore the caller's mask */
+    sigset_t all, old;
+    sigfillset(&all);
+    pthread_sigmask(SIG_BLOCK, &all, &old);
     rc = pthread_create(&t, &a, link_thread, l);
+    pthread_sigmask(SIG_SETMASK, &old, NULL);
     pthread_attr_destroy(&a);
     if (rc != EOK) { pthread_cond_destroy(&l->cv); pthread_mutex_destroy(&l->mu); free(l); errno = rc; return NULL; }
     return l;

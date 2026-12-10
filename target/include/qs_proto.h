@@ -443,19 +443,21 @@ _Static_assert(sizeof(qs_det_note_t) <= QS_ST_MSG_MAX, "qs_det_note_t exceeds QS
 /* ---- uid layout: every process but the supervisor drops root to its own uid after setup
  * (common/qs_priv.h; the table: docs/priorities.md). The defaults of every -u / -d / --uid flag. */
 #define QS_UID_WRITER          1001   /* replayer: the only writer of /dev/qs/station/<id>          */
-#define QS_UID_SERVICE         1002   /* statusd and the forecaster; owns QS_RUN_DIR                 */
+#define QS_UID_SERVICE         1002   /* statusd only; owns QS_RUN_DIR                               */
 #define QS_GID_SERVICE         1002   /* group quakestop: QS_RUN_DIR and settings.conf (0750 / 0640) */
 #define QS_UID_DETECTOR        1003   /* detector (gid QS_GID_SERVICE: it reads run/settings.conf)  */
 #define QS_UID_STATION         1004   /* station_rm                                                   */
 #define QS_UID_ASSET           1005   /* asset_ctl (its restart snapshot is created after the drop)  */
 #define QS_UID_HOG             1006   /* qs_hog, the cpu_hog drill's load: spawned as this uid       */
+#define QS_UID_FORECASTER      1007   /* forecaster (gid QS_GID_SERVICE: it reads run/settings.conf) */
 /* The supervisor stays root (it spawns under other uids and receives process-death events) and
  * denies itself the root abilities it never uses (supervisor.c). Who may send what: qs_senders.h. */
 #define QS_CH_FORECASTER       "qs/forecaster"
 
 /* Detector settings, written by statusd (atomically: tmp + rename in the same directory) and read by
  * the detector. QS_RUN_DIR is owned by statusd's service uid and group (QS_GID_SERVICE), mode 0750;
- * the file is 0640, read by the detector as QS_UID_DETECTOR in that group; scripts/deploy-target.sh creates it and seeds settings.conf from target/conf/. Both
+ * the file is 0640, read by the detector (QS_UID_DETECTOR) and the forecaster (QS_UID_FORECASTER) in that
+ * group; scripts/deploy-target.sh creates it and seeds settings.conf from target/conf/. Both
  * statusd and the detector default to this path (-c overrides); the supervisor passes the same. */
 #define QS_RUN_DIR               "/data/quakestop/run"
 #define QS_SETTINGS_CONF_DEFAULT QS_RUN_DIR "/settings.conf"

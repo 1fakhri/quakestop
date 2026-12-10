@@ -35,9 +35,12 @@
  *       wd_accel= (1 if speed rose between two wd=1 statuses), d2c_us= (the block's first t_cmd with
  *       cmd_level 2 minus the latest level-2 QS_ST_DECISION t_decision; -1 = none), cmd_src=,
  *       safe_n= (distinct t_safe values), safe_ms= (last t_safe - its t_cmd).
- *   qs_probe pulse <name> <code> <value> [uid]  name_open(<name>) and send one pulse (e.g.
- *       QS_PC_ESCALATE=5 or QS_PC_SETTINGS=7 to qs/detector); with uid, as that uid (root
- *       keeps PROCMGR_AID_CONNECTION for it, then setuid), to test the detector's sender check.
+ *   qs_probe pulse <name> <code> <value> [uid [--connect-first]]  name_open(<name>) and send one
+ *       pulse (e.g. QS_PC_ESCALATE=5 or QS_PC_SETTINGS=7 to qs/detector); with uid, as that uid (root
+ *       keeps PROCMGR_AID_CONNECTION for it, then setuid), to test the receivers' sender checks.
+ *       --connect-first: name_open as root FIRST, then setuid(uid), then send on that connection:
+ *       the receiver must judge the pulse by the sender's uid at send time (ConnectClientInfo), not
+ *       by the uid it connected with.
  *   qs_probe health <dev>                         print DCMD_QS_HEALTH
  *   qs_probe write <dev> [--as-uid N] [--origin-ms OFF] <seq> [<seq> ...]
  *       write one crafted packet per seq (origin = now + OFF ms), print the flags after each.
@@ -547,17 +550,25 @@ static int cmd_listen(int argc, char **argv)
 static int cmd_pulse(int argc, char **argv)
 {
     if (argc < 5) return 2;
+    int first = argc > 6 && !strcmp(argv[6], "--connect-first");
+    if (argc > 6 && !first) return 2;
+    int coid = -1;
+    if (first) {                                   /* connect as root, then become uid */
+        coid = name_open(argv[2], 0);
+        if (coid == -1) { printf("FAIL name_open %s (as root): %s\n", argv[2], strerror(errno)); return 1; }
+    }
     if (argc > 5) {
         uid_t uid = (uid_t)atol(argv[5]);
         if (procmgr_ability(0, PROCMGR_ADN_NONROOT | PROCMGR_AOP_ALLOW | PROCMGR_AID_CONNECTION, PROCMGR_AID_EOL) != EOK)
             printf("note procmgr_ability(CONNECTION) failed\n");
         if (setuid(uid) == -1) { printf("FAIL setuid %u: %s\n", (unsigned)uid, strerror(errno)); return 1; }
     }
-    int coid = name_open(argv[2], 0);
+    if (!first) coid = name_open(argv[2], 0);
     if (coid == -1) { printf("FAIL name_open %s: %s\n", argv[2], strerror(errno)); return 1; }
     int code = atoi(argv[3]), value = atoi(argv[4]);
     if (MsgSendPulse(coid, -1, code, value) == -1) { printf("FAIL MsgSendPulse: %s\n", strerror(errno)); name_close(coid); return 1; }
-    printf("pulse sent name=%s code=%d value=%d euid=%u\n", argv[2], code, value, (unsigned)geteuid());
+    printf("pulse sent name=%s code=%d value=%d euid=%u%s\n", argv[2], code, value, (unsigned)geteuid(),
+           first ? " connected_as=0" : "");
     /* linger: the receiver identifies the sender (ConnectClientInfo on the pulse's scoid) only
      * while this connection exists */
     struct timespec ts = { 0, 200000000L };

@@ -16,11 +16,11 @@
  * (shm_open("/qs_asset_<id>"), 200 B, rewritten after every event and tick, checksummed so a write
  * torn by SIGKILL is detected). An object not owned by this euid, or open to group/other, is not
  * trusted: logged snapshot_untrusted, unlinked, recreated (O_EXCL, 0600), no resume.
- * Privileges: started as root, it reads line.conf and the policy, starts the statusd link and the log
- * thread, attaches qs/asset/<id> and creates the tick timer, then drops root for good (qs_drop_root,
+ * Privileges: started as root, it reads line.conf and the policy, starts the log thread, attaches
+ * qs/asset/<id> and creates the tick timer, then drops root for good (qs_drop_root,
  * common/qs_priv.h: non-root keeps PROCMGR_AID_CONNECTION only; setgroups(0), setgid(-G, default the
  * uid), setuid(-U, default QS_UID_ASSET 1005); root abilities denied and locked after setuid). The
- * snapshot is opened AFTER the drop, so it is created 0600 by the asset uid, and a restarted
+ * statusd link starts after the drop (it connects as the asset uid). The snapshot is opened AFTER the drop, so it is created 0600 by the asset uid, and a restarted
  * controller (root again until it drops to the same uid) passes the ownership check and resumes.
  * A snapshot left by an older root-run controller cannot be opened by the asset uid (no resume;
  * scripts/deploy-target.sh and target_smoke.sh remove root-owned /dev/shmem/qs_asset_* while QuakeStop is stopped). A restarted controller whose snapshot is valid, of the same id and
@@ -504,8 +504,6 @@ int main(int argc, char **argv)
     sigset_t blk;
     sigemptyset(&blk); sigaddset(&blk, SIGINT); sigaddset(&blk, SIGTERM);
     pthread_sigmask(SIG_BLOCK, &blk, NULL);
-    g_statusd = qs_link_start(QS_CH_STATUSD, LINK_PRIO, LINK_TMO_MS);
-    if (!g_statusd) { perror("asset_ctl: statusd link"); return 1; }
     log_init(id);
     if (start_thread(log_thread, NULL, LOG_PRIO) != 0) { perror("asset_ctl: log thread"); return 1; }
     pthread_sigmask(SIG_UNBLOCK, &blk, NULL);
@@ -529,8 +527,11 @@ int main(int argc, char **argv)
     if (timer_create(CLOCK_MONOTONIC, &ev, &timer) == -1) { perror("asset_ctl: timer_create"); return 1; }
     struct itimerspec its = { { 0, (long)QS_ASSET_TICK_NS }, { 0, (long)QS_ASSET_TICK_NS } };
 
-    /* ---- drop root: channel, name, timer, link and log threads are set up; the snapshot comes after */
+    /* ---- drop root: channel, name, timer and log thread are set up. The statusd link (its name_open)
+     * and the snapshot come after, as the asset uid. */
     if (qs_drop_root("asset_ctl", (uid_t)g_run_uid, (gid_t)g_run_gid) != 0) return 1;
+    g_statusd = qs_link_start(QS_CH_STATUSD, LINK_PRIO, LINK_TMO_MS);
+    if (!g_statusd) { perror("asset_ctl: statusd link"); return 1; }
 
     qs_asset_snap_t prev;
     memset(&prev, 0, sizeof prev);

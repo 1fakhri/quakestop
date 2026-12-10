@@ -61,6 +61,7 @@
 #include "qs_time.h"
 #include "qs_devctl.h"
 #include "qs_link.h"
+#include "qs_senders.h"
 #include "sup_core.h"
 
 #define CONF_DEFAULT   "/data/quakestop/procs.conf"
@@ -325,7 +326,10 @@ static int sender_ok(int scoid, uid_t *euid, pid_t *pid)
     if (ConnectClientInfo(scoid, &ci, 0) == -1) { *euid = (uid_t)-1; *pid = -1; return 0; }
     *euid = ci.cred.euid;
     *pid = ci.pid;
-    return ci.cred.euid == 0 || (g_svc_uid > 0 && ci.cred.euid == (uid_t)g_svc_uid);
+    qs_uids_t u;
+    qs_uids_default(&u);
+    u.service = g_svc_uid > 0 ? g_svc_uid : -1;
+    return qs_ok_supervisor((long)ci.cred.euid, &u);     /* root or statusd's uid (qs_senders.h) */
 }
 
 static void on_cmd(rcvid_t rcvid, const qs_sup_cmd_t *m)

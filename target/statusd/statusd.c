@@ -23,11 +23,11 @@
  *    MsgReply'd EOK first (senders use qs_link with a 200 ms bound: they never wait on the network),
  *    then dispatched to the core. Senders (ConnectClientInfo; a non-root euid cached per connection; rules in
  *    common/qs_senders.h): a connection must come from root or a QuakeStop uid (writer -r, service
- *    -u, detector 1003, station 1004, asset 1005), else EPERM; then each message type only from its
- *    producer (DECISION / TRIGGER / DETNOTE detector, ASSET asset, HEALTH station, FORECAST
- *    service, REPLAY writer; PROCESS / DRILL / BUDGET root, i.e. the supervisor; root may send any),
- *    else EPERM. QS_ST_CMD (qsctl): euid 0 or the service uid only, validated by cmd.c, replied by the
- *    worker once run. A 10 Hz
+ *    -u, detector 1003, station 1004, asset 1005, forecaster 1007), else EPERM; then each message type
+ *    only from its producer (DECISION / TRIGGER / DETNOTE detector, ASSET asset, HEALTH station,
+ *    FORECAST forecaster, REPLAY writer; PROCESS / DRILL / BUDGET root, i.e. the supervisor; root may
+ *    send any), else EPERM. QS_ST_CMD (qsctl, run as root): root only (E_AUTH otherwise), validated
+ *    by cmd.c, replied by the worker once run. A 10 Hz
  *    CLOCK_MONOTONIC timer pulse (side channel) emits the `state` line.
  *  - network (-p): poll() over the listen socket, a wake pipe and <= 4 clients. Non-blocking
  *    sockets; per-client 512 KB output ring (holds the whole connect burst): a client that cannot
@@ -351,7 +351,7 @@ static int write_conf(const qs_det_settings_t *s, uint32_t rev, char *why, size_
     int n = qs_settings_conf_format(&c, rev, text, sizeof text);
     if (n < 0) { snprintf(why, wcap, "settings.conf too large"); return -1; }
     snprintf(tmp, sizeof tmp, "%s.tmp", g_conf);
-    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0640);   /* group root: the detector */
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0640);   /* group 1002: the detector and the forecaster read it */
     if (fd == -1) { snprintf(why, wcap, "cannot write settings.conf (%s)", strerror(errno)); return -1; }
     ssize_t w = write(fd, text, (size_t)n);
     int bad = w != n || fsync(fd) == -1;
@@ -796,7 +796,7 @@ static void *wave_thread(void *arg)
 static void on_signal(int s) { (void)s; g_stop = 1; }
 
 /* Senders on qs/statusd (common/qs_senders.h): connection from root or a QuakeStop uid, then each
- * status type from its producer only (root may send any). QS_ST_CMD (qsctl): euid 0 or the service uid.
+ * status type from its producer only (root may send any). QS_ST_CMD (qsctl): root only.
  * The euid comes from ConnectClientInfo, checked at _IO_CONNECT and at every message (a raw
  * ConnectAttach that skips _IO_CONNECT is checked at its first message); a non-root euid is cached
  * per scoid, a root one is re-read every time (see sender_info). Refused senders get EPERM and are
@@ -814,10 +814,9 @@ static int sender_info(int scoid, uid_t *euid, pid_t *pid)
     if (ConnectClientInfo(scoid, &ci, 0) == -1) return -1;
     *euid = ci.cred.euid;
     *pid = ci.pid;
-    /* root is not cached: every QuakeStop process connects as root during setup and drops to its own
-     * uid afterwards (common/qs_priv.h), so a cached 0 would let it send any type for good. A non-root
-     * euid is final (the drop locks every root ability, setuid(0) fails), so it is cached. */
-    if (ci.cred.euid == 0) return 0;
+    /* qs_euid_cacheable (qs_senders.c, host-tested): a non-root euid is final (the drop locks every root
+     * ability, setuid(0) fails), so it is cached; a root one may still drop, so it is re-read. */
+    if (!qs_euid_cacheable((long)ci.cred.euid)) return 0;
     for (int i = 0; i < SND_CACHE; i++)
         if (!g_snd[i].used) { g_snd[i].used = 1; g_snd[i].scoid = scoid; g_snd[i].euid = ci.cred.euid; g_snd[i].pid = ci.pid; break; }
     return 0;
@@ -880,7 +879,7 @@ static void local_cmd(rcvid_t rcvid, const struct _msg_info *info, const qs_st_c
     uid_t euid;
     if (!sender_ok(info->scoid, &euid)) {
         snprintf(r.error, sizeof r.error, "E_AUTH");
-        snprintf(r.detail, sizeof r.detail, "root or the service uid only");
+        snprintf(r.detail, sizeof r.detail, "root only");
         MsgReply(rcvid, EOK, &r, sizeof r);
         logf_("statusd: qsctl command from euid %d refused", (int)euid);
         return;
@@ -1070,10 +1069,6 @@ int main(int argc, char **argv)
     pthread_sigmask(SIG_BLOCK, &blk, NULL);
     if (start_thread(worker_thread, NULL, g_prio) || start_thread(net_thread, NULL, g_prio) ||
         start_thread(wave_thread, NULL, WAVE_PRIO)) { perror("statusd: threads"); return 1; }
-    /* the supervisor's copy of the run statuses (drill evaluation, Task 7): drop-oldest, never blocks
-     * this loop. QS_TELEMETRY_PRIO (25): below statusd itself, above the cpu_hog drill's load (15). */
-    g_suplink = qs_link_start(QS_CH_SUPERVISOR, SUPLINK_PRIO, SUPLINK_TIMEOUT_MS);
-    if (!g_suplink) logf_("statusd: qs_link qs/supervisor: %s (drills cannot be judged)", strerror(errno));
     pthread_sigmask(SIG_UNBLOCK, &blk, NULL);
 
     /* ---- drop root for good (common/qs_priv.c): the non-root domain keeps PROCMGR_AID_CONNECTION
@@ -1082,6 +1077,11 @@ int main(int argc, char **argv)
      * root ability is denied and locked. Socket, channel, name, timer, mlockall and the files
      * (qs.env, line.conf) were all acquired above as root. */
     if (qs_drop_root("statusd", (uid_t)g_svc_uid, (gid_t)g_svc_gid) != 0) return 1;
+    /* the supervisor's copy of the run statuses (drill evaluation, Task 7): drop-oldest, never blocks
+     * this loop. QS_TELEMETRY_PRIO (25): below statusd itself, above the cpu_hog drill's load (15).
+     * Started after the drop, so qs/supervisor sees the service uid from the first connect. */
+    g_suplink = qs_link_start(QS_CH_SUPERVISOR, SUPLINK_PRIO, SUPLINK_TIMEOUT_MS);
+    if (!g_suplink) logf_("statusd: qs_link qs/supervisor: %s (drills cannot be judged)", strerror(errno));
     atomic_store(&g_ready, 1);
     struct itimerspec its = { { 0, (long)TICK_NS }, { 0, (long)TICK_NS } };
     if (timer_settime(timer, 0, &its, NULL) == -1) { perror("statusd: timer_settime"); return 1; }

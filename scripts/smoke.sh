@@ -91,7 +91,8 @@ command -v pnpm >/dev/null 2>&1 || die "pnpm not found: install pnpm, then: cd c
 [ -d "$HERE/console/node_modules" ] || die "console dependencies missing: cd console && pnpm install"
 if ! on_windows && [ "$(id -u)" -ne 0 ]; then die "on Linux run as root (QEMU and the ssh key are root's), or from Git Bash on Windows"; fi
 say "  .env QS_TOKEN present (not shown); node $(node -v); pnpm $(pnpm -v)"
-# the ports: free, or held by the bridge/console run-quakestop.sh started (step 2 stops those)
+# the ports: free, or held by the bridge/console run-quakestop.sh started (step 2 stops those, then
+# checks again that both are free)
 for pp in "console:$(envval QS_CONSOLE_PORT 4310)" "bridge:$(envval QS_BRIDGE_PORT 4311)"; do
   name="${pp%%:*}" p="${pp#*:}"
   if listening "$p" && [ ! -f "$HERE/console/.run/$name.pid" ]; then
@@ -119,6 +120,15 @@ step "target: stop, QEMU, SSH, deploy"
 set +e
 # host side only: the deploy below stops the target's supervisor itself, so SSH is tried once per smoke
 bash "$HERE/scripts/run-quakestop.sh" stop --host-only 2>&1 | tee "$LOG/stop.log"
+# a pid file is no proof: a stale one (or one run-quakestop no longer owns, which it leaves alone) must
+# not let a foreign listener through. After the stop both ports must be free.
+for pp in "console:$(envval QS_CONSOLE_PORT 4310)" "bridge:$(envval QS_BRIDGE_PORT 4311)"; do
+  name="${pp%%:*}" p="${pp#*:}"
+  if listening "$p"; then
+    set -e
+    die "127.0.0.1:$p ($name port) is still in use after stopping run-quakestop.sh's processes: something else holds it; stop it, then run the smoke again"
+  fi
+done
 bash "$HERE/scripts/run-quakestop.sh" --deploy --no-start --no-console 2>&1 | tee "$LOG/target-up.log"
 rc=${PIPESTATUS[0]}
 set -e

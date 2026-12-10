@@ -24,8 +24,9 @@
  * resource-manager thread ever blocks on statusd: a hung or dead statusd costs queue slots only.
  * Handlers never print (stdout can block); -v logs flag changes from the tick only.
  *
- * Privileges: started as root, it attaches every path, the health timer, the statusd link and creates
- * the thread pool, then drops root for good before the pool starts (qs_drop_root, common/qs_priv.h:
+ * Privileges: started as root, it attaches every path and the health timer and creates the thread
+ * pool, then drops root for good, then starts the statusd link (it connects as the station uid) and
+ * the pool (qs_drop_root, common/qs_priv.h:
  * non-root keeps PROCMGR_AID_CONNECTION only; setgroups(0), setgid(-G, default the uid), setuid(-U,
  * default QS_UID_STATION 1004); root abilities denied and locked after setuid). Pool threads created
  * later run at FIFO 50, inside the unprivileged range 1..63 of procnto's default -P 64 (the QSTI
@@ -464,9 +465,6 @@ int main(int argc, char **argv)
     struct itimerspec its = { .it_value = { 0, 100000000 }, .it_interval = { 0, 100000000 } };
     if (timer_settime(tid, 0, &its, NULL) == -1) { perror("station_rm: timer_settime"); return 1; }
 
-    g_statusd = qs_link_start(QS_CH_STATUSD, QS_STATUS_PRIO, QS_STATUS_TMO_MS);
-    if (!g_statusd) { perror("station_rm: statusd link thread"); return 1; }
-
     /* Thread pool: SCHED_FIFO prio, 2..4 idle threads, at most 8. */
     pthread_attr_t pattr;
     pthread_attr_init(&pattr);
@@ -491,6 +489,9 @@ int main(int argc, char **argv)
     thread_pool_t *tp = thread_pool_create(&pool, POOL_FLAG_EXIT_SELF);
     if (!tp) { perror("station_rm: thread_pool_create"); return 1; }
     if (qs_drop_root("station_rm", (uid_t)run_uid, (gid_t)run_gid) != 0) return 1;
+    /* the statusd link connects as the station uid; health posts come from pool threads, after start */
+    g_statusd = qs_link_start(QS_CH_STATUSD, QS_STATUS_PRIO, QS_STATUS_TMO_MS);
+    if (!g_statusd) { perror("station_rm: statusd link thread"); return 1; }
     printf("station_rm: %d station(s), writer uid %d, SCHED_FIFO %d, uid %d gid %d\n", g_nst, (int)g_writer_uid, prio,
            (int)getuid(), (int)getgid());
     thread_pool_start(tp);   /* does not return (POOL_FLAG_EXIT_SELF) */

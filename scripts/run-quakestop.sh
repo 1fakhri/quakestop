@@ -71,14 +71,17 @@ target_part() {
     say "QEMU: running (pid $(cat "$QSTI/qemu.pid"))"
   fi
   # SSH (the QSTI takes a while to boot): wait for sshd, then check the key works
-  local i=0 out="" rc=1
-  while [ $i -lt 40 ]; do
+  # a deadline on the clock, not a pass count: one pass is ssh's ConnectTimeout plus the sleep
+  local out="" rc=1 t0=$SECONDS deadline=$((SECONDS + 120))
+  while :; do
     if out=$(ssh -o BatchMode=yes -o ConnectTimeout=3 "$SSH_HOST" true 2>&1); then rc=0; break; fi
     case "$out" in
       *"Permission denied"*|*"Host key verification failed"*|*"Could not resolve hostname"*|*"no such identity"*) break ;;
     esac
-    sleep 3; i=$((i + 1))
+    [ $SECONDS -lt $deadline ] || break
+    sleep 3
   done
+  local waited=$((SECONDS - t0))
   if [ $rc -ne 0 ]; then
     case "$out" in
       *"Permission denied"*)
@@ -89,12 +92,12 @@ target_part() {
         say "SSH to the target failed: host key mismatch (a re-created QEMU overlay has a new key)." >&2
         say "  Fix: ssh-keygen -f /root/.ssh/known_hosts_qnx -R '[127.0.0.1]:2222' (in WSL as root), then run this again." >&2 ;;
       *)
-        say "SSH to the target failed: no answer on 127.0.0.1:2222 after 120 s (QEMU not booted? see $QSTI/serial.sock)." >&2
+        say "SSH to the target failed: no answer on 127.0.0.1:2222 after ${waited} s (QEMU not booted? see $QSTI/serial.sock)." >&2
         say "  ssh said: $(printf '%s' "$out" | tail -n 1)" >&2 ;;
     esac
     exit 1
   fi
-  say "SSH: ok ($SSH_HOST)"
+  say "SSH: ok ($SSH_HOST, after ${waited} s)"
   # deploy if newer
   local build="$HERE/target/build/qnx" stamp="$HERE/target/build/qnx/.deployed"
   [ -f "$build/supervisor" ] || fail "no QNX build with a supervisor in $build: run scripts/build-target.sh qnx first"

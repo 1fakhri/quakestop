@@ -4,8 +4,8 @@
  *
  * Builds the same {"cmd":...,"args":[...]} line the bridge sends, checks it with the same cmd.c
  * allow-list (so a bad command fails here with the same E_* code), and sends it to qs/statusd as a
- * QS_ST_CMD message. statusd authenticates the sender with ConnectClientInfo: root or its service
- * uid only. Prints "ok" (plus detail) or "<E_CODE> <detail>".
+ * QS_ST_CMD message. statusd authenticates the sender with ConnectClientInfo: root only (run it as
+ * root on the target). Prints "ok" (plus detail) or "<E_CODE> <detail>".
  * Exit: 0 ok, 1 refused by statusd, 2 usage / invalid locally, 3 statusd not reachable. */
 #include <errno.h>
 #include <stdio.h>
