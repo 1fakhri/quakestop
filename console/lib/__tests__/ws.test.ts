@@ -29,7 +29,7 @@ describe("aborted replays", () => {
 
 describe("history loading", () => {
   it("marks events and corpus as loaded-with-error when the bridge answers 500, and clears it on success", async () => {
-    const store = new ConsoleStore({ bridgePort: 4311, consoleKey: "k" });
+    const store = new ConsoleStore({ bridgePort: 4311 });
     vi.stubGlobal("fetch", vi.fn(async () => new Response("boom", { status: 500 })));
     await store.loadHistory();
     expect(store.state.eventsLoaded).toBe(true);
@@ -46,7 +46,7 @@ describe("history loading", () => {
   });
 
   it("treats a rejected fetch (bridge gone) as loaded-with-error, keeping what it had", async () => {
-    const store = new ConsoleStore({ bridgePort: 4311, consoleKey: "k" });
+    const store = new ConsoleStore({ bridgePort: 4311 });
     store.dispatch({ type: "events", events: [{ id: "old" }] });
     vi.stubGlobal("fetch", vi.fn(async () => Promise.reject(new TypeError("Failed to fetch"))));
     await store.loadHistory();
@@ -56,7 +56,7 @@ describe("history loading", () => {
   });
 
   it("'Check again' reloads history even while the socket is open", async () => {
-    const store = new ConsoleStore({ bridgePort: 4311, consoleKey: "k" });
+    const store = new ConsoleStore({ bridgePort: 4311 });
     const spy = vi.spyOn(store, "loadHistory").mockResolvedValue();
     store.retryHistory();
     expect(spy).toHaveBeenCalledTimes(1);
@@ -65,7 +65,7 @@ describe("history loading", () => {
 
 describe("malformed bridge input", () => {
   it("ignores non-object messages and wave messages without a waves array", () => {
-    const store = new ConsoleStore({ bridgePort: 4311, consoleKey: "k" });
+    const store = new ConsoleStore({ bridgePort: 4311 });
     for (const raw of ["null", "42", '"x"', "[]", '{"kind":"wave"}', '{"kind":"wave","waves":"x"}', '{"kind":"wave","waves":[null,1,{"station":1}]}', '{"kind":"line","line":null}', "{not json"]) {
       expect(() => store.handleMessage(raw), raw).not.toThrow();
     }

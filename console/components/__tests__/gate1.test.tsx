@@ -51,10 +51,10 @@ const procs: ProcsInfo = {
 };
 
 function shell(state: ConsoleState, p?: ProcsInfo) {
-  const store = new TestStore({ bridgePort: 4311, consoleKey: "k" });
+  const store = new TestStore({ bridgePort: 4311 });
   store.state = state;
   render(
-    <ConsoleProvider config={{ bridgePort: 4311, consoleKey: "k", statusdAddr: "127.0.0.1:5544", procs: p }} store={store}>
+    <ConsoleProvider config={{ bridgePort: 4311, statusdAddr: "127.0.0.1:5544", procs: p }} store={store}>
       <Shell>
         <div />
       </Shell>

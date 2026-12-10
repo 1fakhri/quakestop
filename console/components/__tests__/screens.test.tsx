@@ -12,7 +12,7 @@ class TestStore extends ConsoleStore {
   start() {}
   dispose() {}
 }
-const cfg = { bridgePort: 4311, consoleKey: "k", statusdAddr: "127.0.0.1:5544" };
+const cfg = { bridgePort: 4311, statusdAddr: "127.0.0.1:5544" };
 const hello = (source?: string): Hello => ({ type: "hello", seq: 0, t: "1", version: 1, boot_id: "b", ...(source ? { source } : {}) }) as Hello;
 const live = (extra: Partial<ConsoleState>): ConsoleState => ({
   ...initialState,
@@ -25,7 +25,7 @@ const live = (extra: Partial<ConsoleState>): ConsoleState => ({
   ...extra,
 });
 function renderTiming(state: ConsoleState) {
-  const store = new TestStore({ bridgePort: 4311, consoleKey: "k" });
+  const store = new TestStore({ bridgePort: 4311 });
   store.state = state;
   const retry = vi.spyOn(store, "retryHistory").mockImplementation(() => {});
   render(

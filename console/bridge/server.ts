@@ -2,12 +2,13 @@ import http from "node:http";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { WebSocketServer, WebSocket } from "ws";
-import { assertToken, consoleKeyFromToken, keyMatches } from "./token.ts";
+import { assertToken } from "./token.ts";
+import { Sessions, setCookie } from "./session.ts";
 import { Store } from "./db.ts";
 import { StatusdClient } from "./statusd-client.ts";
 import { ID_RE, MAX_LINE, validateCommand } from "./validate.ts";
 import { runValidation as runSet, DEFAULT_CORPUS_DIR, loadSet, settingsHash, type StopSignal } from "./runner.ts";
-import { CORPUS_ID_RE, STATION_RE, QsrError, corpusDetail, findQsr, listCorpus, readQsrZ50, roundTrace } from "./corpus.ts";
+import { CORPUS_ID_RE, STATION_RE, QsrError, corpusDetail, findQsr, listCorpus, readTraceCached } from "./corpus.ts";
 import { DrillTracker, drillOf, processOf } from "./drills.ts";
 import type { ConnInfo, DrillRecord, Hello, Line, ProcessLine, StateLine, ValidationRun } from "./types.ts";
 
@@ -28,6 +29,10 @@ export interface BridgeOptions {
   drillDurationS?: number;
   /** a replay with no end line is taken as over once the target has been idle this long (default 640 s) */
   replayIdleMaxMs?: number;
+  /** M1: run-quakestop.sh's one-time launch secret, exchanged once at POST /api/session for a session cookie */
+  launchSecret?: string;
+  /** dev/e2e only (QS_DEV_SESSION): a session cookie value accepted without an exchange */
+  devSession?: string;
 }
 
 export interface Bridge {
@@ -49,6 +54,10 @@ const MAX_PROCESSES = 64;
 /** GET /api/events/:id/waves: event ids are statusd's (`ev-<ms>-<boot>`) or the store's (any up to 128). */
 const EVENT_ID_RE = /^[A-Za-z0-9_.-]{1,128}$/;
 const MAX_WAVE_STATIONS = 8;
+/** L3: a WS client this far behind is dropped rather than buffered without bound */
+const WS_MAX_BUFFERED = 1024 * 1024;
+/** M3: never framed */
+const FRAME_HEADERS = { "x-frame-options": "DENY", "content-security-policy": "frame-ancestors 'none'" } as const;
 
 /**
  * kind:"settings" for the console: the active settings (hello.settings, then each `settings` line), their
@@ -60,9 +69,11 @@ function settingsMsg(l: Line | Hello, fromHello: boolean): Record<string, unknow
   const msg: Record<string, unknown> = { kind: "settings", settings: settings ?? null, settings_hash: settingsHash(settings) };
   if (fromHello) msg.from_hello = true;
   else {
-    const { settings_rev, rejected_rev, detail } = l as Record<string, unknown>;
+    const { settings_rev, rejected_rev, deferred_rev, detail } = l as Record<string, unknown>;
     if (typeof settings_rev === "number") msg.settings_rev = settings_rev;
     if (typeof rejected_rev === "number") msg.rejected_rev = rejected_rev;
+    // H2b: the detector holds a valid revision until its open event closes; a plain line follows when applied
+    if (typeof deferred_rev === "number") msg.deferred_rev = deferred_rev;
     if (typeof detail === "string") msg.detail = detail.slice(0, 200);
   }
   return msg;
@@ -98,20 +109,24 @@ export async function startBridge(opts: BridgeOptions): Promise<Bridge> {
   const lostDrills = store.abandonDrills();
   if (lostDrills) log(`marked ${lostDrills} drill(s) left running by a previous bridge as lost`);
   const client = new StatusdClient({ addr: opts.statusdAddr, token, backoffMinMs: opts.backoffMinMs, backoffMaxMs: opts.backoffMaxMs, connectTimeoutMs: opts.connectTimeoutMs, log });
-  const consoleKey = consoleKeyFromToken(token);
-  const wss = new WebSocketServer({
-    noServer: true,
-    maxPayload: MAX_LINE,
-    // browsers require the server to echo one offered subprotocol
-    handleProtocols: (protocols) => [...protocols].find((p) => p.startsWith("qs-key.")) ?? false,
-  });
+  const sessions = new Sessions(opts.launchSecret, opts.devSession);
+  const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_LINE });
 
   let lastConn: ConnInfo = { status: "disconnected" };
   let validating = false;
 
   const broadcast = (msg: Record<string, unknown>) => {
     const data = JSON.stringify(msg);
-    for (const ws of wss.clients) if (ws.readyState === WebSocket.OPEN) ws.send(data);
+    for (const ws of wss.clients) {
+      if (ws.readyState !== WebSocket.OPEN) continue;
+      // L3: a client that stopped reading is dropped, not buffered for without bound
+      if (ws.bufferedAmount > WS_MAX_BUFFERED) {
+        log("dropped a WebSocket client more than 1 MB behind");
+        ws.terminate();
+        continue;
+      }
+      ws.send(data);
+    }
   };
   /**
    * A replay is running on the target: from its start line to its end line. If the end line is missed (a connection
@@ -274,9 +289,10 @@ export async function startBridge(opts: BridgeOptions): Promise<Bridge> {
   const hostOk = (h: string | undefined) => h === `127.0.0.1:${boundPort}` || h === `localhost:${boundPort}`;
 
   const send = (res: http.ServerResponse, status: number, body?: unknown, origin?: string) => {
-    const headers: Record<string, string> = { "content-type": "application/json", "cache-control": "no-store" };
+    const headers: Record<string, string> = { "content-type": "application/json", "cache-control": "no-store", ...FRAME_HEADERS };
     if (origin) {
       headers["access-control-allow-origin"] = origin;
+      headers["access-control-allow-credentials"] = "true";
       headers["vary"] = "Origin";
     }
     res.writeHead(status, headers);
@@ -325,8 +341,14 @@ export async function startBridge(opts: BridgeOptions): Promise<Bridge> {
     }
     if (typeof body !== "object" || body === null || Array.isArray(body)) return send(res, 400, { ok: false, error: "E_ARG" }, origin);
     const v = validateCommand(body.cmd, body.args === undefined ? [] : body.args, raw);
-    if (!v.ok) return send(res, STATUS_FOR[v.error] ?? 400, { ok: false, error: v.error }, origin);
+    if (!v.ok) return send(res, STATUS_FOR[v.error] ?? 400, { ok: false, error: v.error, ...(v.detail ? { detail: v.detail } : {}) }, origin);
     if (!client.connected) return send(res, 503, { ok: false, error: "statusd not connected" }, origin);
+    // H2b: vote_k is 1..n, n = the stations the target reports (statusd re-checks it on the merged settings)
+    if (v.cmd === "settings") {
+      const k = (v.args[0] as Record<string, unknown>).vote_k;
+      const n = Array.isArray(client.lastHello?.stations) ? client.lastHello!.stations.length : 0;
+      if (typeof k === "number" && n > 0 && k > n) return send(res, 400, { ok: false, error: "E_ARG", detail: "vote_k is above the number of stations" }, origin);
+    }
 
     if (v.cmd === "validate") {
       // Run by the bridge itself (replay each corpus event, collect results).
@@ -336,7 +358,9 @@ export async function startBridge(opts: BridgeOptions): Promise<Bridge> {
         done.catch(() => {});
         return send(res, 202, { ok: true, run_id: runId }, origin);
       } catch (e) {
-        return send(res, 400, { ok: false, error: "E_ARG", detail: (e as Error).message }, origin);
+        // L8: generic to the client; the reason goes to the bridge log
+        log(`validate refused: ${(e as Error).message}`);
+        return send(res, 400, { ok: false, error: "E_ARG", detail: "the validation set could not be loaded" }, origin);
       }
     }
 
@@ -350,7 +374,8 @@ export async function startBridge(opts: BridgeOptions): Promise<Bridge> {
       const reply = await client.sendCommand(v.cmd, v.args);
       return send(res, reply.ok ? 200 : STATUS_FOR[reply.error ?? ""] ?? 400, reply, origin);
     } catch (e) {
-      return send(res, 503, { ok: false, error: (e as Error).message }, origin);
+      log(`command not delivered: ${(e as Error).message}`);
+      return send(res, 503, { ok: false, error: "statusd unavailable" }, origin);
     }
   }
 
@@ -367,18 +392,39 @@ export async function startBridge(opts: BridgeOptions): Promise<Bridge> {
         if (!origin) return send(res, 403, { error: "origin required" });
         res.writeHead(204, {
           "access-control-allow-origin": origin,
+          "access-control-allow-credentials": "true",
           "access-control-allow-methods": "GET, POST, OPTIONS",
-          "access-control-allow-headers": "content-type, x-qs-key",
+          "access-control-allow-headers": "content-type",
           "access-control-max-age": "600",
           vary: "Origin",
+          ...FRAME_HEADERS,
         });
         return res.end();
       }
 
+      // M1: the launch secret for a session cookie (once), and a session check for a reload
+      if (path === "/api/session") {
+        if (method === "GET") return sessions.valid(req.headers.cookie) ? send(res, 200, { ok: true }, origin) : send(res, 401, { ok: false, error: "E_AUTH" }, origin);
+        if (method !== "POST") return send(res, 405, { error: "method not allowed" }, origin);
+        if (!origin) return send(res, 403, { error: "origin required" });
+        if (!String(req.headers["content-type"] ?? "").toLowerCase().startsWith("application/json")) return send(res, 415, { ok: false, error: "E_ARG" }, origin);
+        const raw = await readBody(req);
+        let secret: unknown;
+        try {
+          secret = raw === "too_large" ? undefined : JSON.parse(raw)?.secret;
+        } catch {
+          secret = undefined;
+        }
+        const value = sessions.exchange(secret);
+        if (!value) return send(res, 401, { ok: false, error: "E_AUTH", detail: "launch link not valid or already used" }, origin);
+        res.setHeader("set-cookie", setCookie(value));
+        return send(res, 200, { ok: true }, origin);
+      }
+      if (path.startsWith("/api/") && !sessions.valid(req.headers.cookie)) return send(res, 401, { ok: false, error: "E_AUTH", detail: "session required" }, origin);
+
       if (path === "/api/commands") {
         if (method !== "POST") return send(res, 405, { error: "method not allowed" }, origin);
         if (!origin) return send(res, 403, { error: "origin required" });
-        if (!keyMatches(req.headers["x-qs-key"], consoleKey)) return send(res, 401, { ok: false, error: "console key required" }, origin);
         return await handleCommand(req, res, origin);
       }
       if (method !== "GET") return send(res, 405, { error: "method not allowed" }, origin);
@@ -397,10 +443,13 @@ export async function startBridge(opts: BridgeOptions): Promise<Bridge> {
         const file = findQsr(opts.corpusDir ?? DEFAULT_CORPUS_DIR, corpusId, station);
         if (!file) return send(res, 404, { error: "not found" }, origin);
         try {
-          const t = readQsrZ50(file);
-          return send(res, 200, { corpus_id: corpusId, station, net: t.net, sta: t.sta, rate_hz: t.rate_hz, t0_ns: t.t0_ns, link_delay_ms: t.link_delay_ms, n: t.z.length, z: roundTrace(t.z) }, origin);
+          const t = await readTraceCached(file);
+          return send(res, 200, { corpus_id: corpusId, station, net: t.net, sta: t.sta, rate_hz: t.rate_hz, t0_ns: t.t0_ns, link_delay_ms: t.link_delay_ms, n: t.n, z: t.z }, origin);
         } catch (e) {
-          if (e instanceof QsrError) return send(res, 422, { error: e.message }, origin);
+          if (e instanceof QsrError) {
+            log(`unreadable recording ${corpusId}/${station}: ${e.message}`);
+            return send(res, 422, { error: "unreadable recording" }, origin);
+          }
           throw e;
         }
       }
@@ -416,11 +465,12 @@ export async function startBridge(opts: BridgeOptions): Promise<Bridge> {
         try {
           return send(res, 200, { set_id: setId, events: loadSet(opts.corpusDir ?? DEFAULT_CORPUS_DIR, setId) }, origin);
         } catch (e) {
-          return send(res, 404, { error: (e as Error).message }, origin);
+          log(`set ${setId}: ${(e as Error).message}`);
+          return send(res, 404, { error: "set not found" }, origin);
         }
       }
       const wm = /^\/api\/events\/([^/]*)\/waves$/.exec(path);
-      if (wm) return sendEventWaves(res, wm[1], origin);
+      if (wm) return await sendEventWaves(res, wm[1], origin);
       const m = /^\/api\/(events|runs|drills)\/([^/]{1,128})$/.exec(path);
       if (m) {
         let id: string;
@@ -440,7 +490,7 @@ export async function startBridge(opts: BridgeOptions): Promise<Bridge> {
   });
 
   /** Z traces of an event's recording with each station's source citation (Event review). Bounded, ids validated. */
-  function sendEventWaves(res: http.ServerResponse, raw: string, origin: string | undefined) {
+  async function sendEventWaves(res: http.ServerResponse, raw: string, origin: string | undefined) {
     let id: string;
     try {
       id = decodeURIComponent(raw);
@@ -456,17 +506,20 @@ export async function startBridge(opts: BridgeOptions): Promise<Bridge> {
     const meta = corpusDetail(dir, corpusId);
     const picked = Array.isArray(ev.picks) ? (ev.picks as { station?: unknown }[]).map((p) => p?.station).filter((x): x is string => typeof x === "string" && STATION_RE.test(x)) : [];
     const cites = meta?.citations ?? [...new Set(picked)].map((station) => ({ station, net: station.split(".")[0], sta: station.split(".")[1] }));
-    const stations = cites.slice(0, MAX_WAVE_STATIONS).map((c) => {
+    const stations = await Promise.all(cites.slice(0, MAX_WAVE_STATIONS).map(async (c) => {
       const file = findQsr(dir, corpusId, c.station);
       if (!file) return { ...c, missing: true };
       try {
-        const t = readQsrZ50(file);
-        return { ...c, rate_hz: t.rate_hz, t0_ns: t.t0_ns, link_delay_ms: t.link_delay_ms, n: t.z.length, z: roundTrace(t.z) };
+        const t = await readTraceCached(file);
+        return { ...c, rate_hz: t.rate_hz, t0_ns: t.t0_ns, link_delay_ms: t.link_delay_ms, n: t.n, z: t.z };
       } catch (e) {
-        if (e instanceof QsrError) return { ...c, error: e.message };
+        if (e instanceof QsrError) {
+          log(`unreadable recording ${corpusId}/${c.station}: ${e.message}`);
+          return { ...c, error: "unreadable recording" };
+        }
         throw e;
       }
-    });
+    }));
     const body: Record<string, unknown> = { event_id: id, corpus_id: corpusId, stations };
     if (meta) {
       const { citations: _c, stations: _s, id: _i, ...rest } = meta;
@@ -486,9 +539,7 @@ export async function startBridge(opts: BridgeOptions): Promise<Bridge> {
     if (!hostOk(req.headers.host)) return deny(403, "Forbidden");
     const origin = req.headers.origin;
     if (origin === undefined || !allowedOrigins.has(origin)) return deny(403, "Forbidden");
-    const offered = String(req.headers["sec-websocket-protocol"] ?? "").split(",").map((x) => x.trim());
-    const keyProto = offered.find((x) => x.startsWith("qs-key."));
-    if (!keyProto || !keyMatches(keyProto.slice("qs-key.".length), consoleKey)) return deny(401, "Unauthorized");
+    if (!sessions.valid(req.headers.cookie)) return deny(401, "Unauthorized");
     if (wss.clients.size >= MAX_WS_CLIENTS) return deny(503, "Service Unavailable");
     wss.handleUpgrade(req, socket, head, (ws) => {
       ws.on("error", () => {});

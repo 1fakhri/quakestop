@@ -6,13 +6,12 @@ import WebSocket from "ws";
 import { DrillTracker, drillOf, processOf } from "../drills.ts";
 import { Store } from "../db.ts";
 import { startBridge, type Bridge } from "../server.ts";
-import { consoleKeyFromToken } from "../token.ts";
+import { COOKIE, DEV_SESSION, sfetch } from "./session-helper.ts";
 import { startFake, type FakeOptions, type FakeStatusd } from "./fake-statusd.ts";
 import type { DrillRecord, Line, ProcessLine } from "../types.ts";
 
 const token = randomBytes(32).toString("hex");
 const CONSOLE = 4310;
-const KEY = consoleKeyFromToken(token);
 const GOOD = `http://127.0.0.1:${CONSOLE}`;
 
 const until = async (f: () => boolean, ms = 3000) => {
@@ -283,20 +282,20 @@ afterEach(async () => {
 });
 async function setup(o: Partial<FakeOptions> = {}) {
   fake = await startFake({ token, ...o });
-  bridge = await startBridge({ statusdAddr: `127.0.0.1:${fake.port}`, token, port: 0, consolePort: CONSOLE, dbPath: ":memory:", backoffMinMs: 20, backoffMaxMs: 80, log: () => {} });
+  bridge = await startBridge({ devSession: DEV_SESSION, statusdAddr: `127.0.0.1:${fake.port}`, token, port: 0, consolePort: CONSOLE, dbPath: ":memory:", backoffMinMs: 20, backoffMaxMs: 80, log: () => {} });
   await until(() => bridge!.client.connected);
   return `http://127.0.0.1:${bridge.port}`;
 }
 const openWs = (port: number) =>
   new Promise<{ ws: WebSocket; msgs: any[] }>((resolve, reject) => {
-    const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`, [`qs-key.${KEY}`], { origin: GOOD });
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`, { origin: GOOD, headers: { cookie: COOKIE } });
     const msgs: any[] = [];
     ws.on("message", (d) => msgs.push(JSON.parse(d.toString())));
     ws.on("open", () => resolve({ ws, msgs }));
     ws.on("error", reject);
   });
 const post = (base: string, body: unknown) =>
-  fetch(`${base}/api/commands`, { method: "POST", headers: { "content-type": "application/json", origin: GOOD, "x-qs-key": KEY }, body: JSON.stringify(body) });
+  sfetch(`${base}/api/commands`, { method: "POST", headers: { "content-type": "application/json", origin: GOOD }, body: JSON.stringify(body) });
 
 describe("bridge: process and drill lines", () => {
   it("forwards checked process lines and drops malformed ones (not cached, not broadcast)", async () => {
@@ -327,10 +326,10 @@ describe("bridge: process and drill lines", () => {
     expect(msgs.some((m) => m.kind === "line" && m.line.type === "drill")).toBe(false); // records only, never raw lines
     const done = msgs.filter((m) => m.kind === "drill").at(-1).drill;
     expect(done).toMatchObject({ name: "kill_forecaster", baseline: "first", link: { baseline_id: "ev-1", drilled_id: "ev-2" } });
-    const list = await (await fetch(`${base}/api/drills`)).json();
+    const list = await (await sfetch(`${base}/api/drills`)).json();
     expect(list.map((d: any) => d.id)).toEqual([done.id]);
-    expect(await (await fetch(`${base}/api/drills/${done.id}`)).json()).toMatchObject({ status: "pass" });
-    expect((await fetch(`${base}/api/drills/nope`)).status).toBe(404);
+    expect(await (await sfetch(`${base}/api/drills/${done.id}`)).json()).toMatchObject({ status: "pass" });
+    expect((await sfetch(`${base}/api/drills/nope`)).status).toBe(404);
     ws.close();
     const later = await openWs(bridge!.port);
     await until(() => later.msgs.some((m) => m.kind === "drill"));
@@ -348,10 +347,10 @@ describe("bridge: process and drill lines", () => {
     await until(() => bridge!.store.listDrills()[0]?.replays.filter((x) => x.ended_t).length === 2);
     fake!.send({ type: "replay", phase: "start", corpus_id: "hero-x" });
     await new Promise((r2) => setTimeout(r2, 50));
-    expect((await (await fetch(`${base}/api/state`)).json()).replaying).toBe(true);
+    expect((await (await sfetch(`${base}/api/state`)).json()).replaying).toBe(true);
     fake!.send({ type: "replay", phase: "end", corpus_id: "hero-x", event_id: "ev-9" });
     await new Promise((r2) => setTimeout(r2, 50));
-    expect((await (await fetch(`${base}/api/state`)).json()).replaying).toBe(false);
+    expect((await (await sfetch(`${base}/api/state`)).json()).replaying).toBe(false);
   });
 
   it("drops a running drill when statusd's connection drops, and clears a replay whose end line was missed", async () => {
@@ -371,10 +370,10 @@ describe("bridge: process and drill lines", () => {
     await new Promise((r) => setTimeout(r, 20));
     fake!.send({ type: "process", name: "replayer", pid: 4218, prio: 50, policy: "FIFO", state: "dead", restarts: 0 });
     await new Promise((r) => setTimeout(r, 50));
-    expect((await (await fetch(`${base}/api/state`)).json()).replaying).toBe(true); // still detecting
+    expect((await (await sfetch(`${base}/api/state`)).json()).replaying).toBe(true); // still detecting
     fake!.send({ type: "state", level: 0, detecting: false });
     await new Promise((r) => setTimeout(r, 50));
-    expect((await (await fetch(`${base}/api/state`)).json()).replaying).toBe(false);
+    expect((await (await sfetch(`${base}/api/state`)).json()).replaying).toBe(false);
   });
 
   it("rejects drill names outside the enum before anything reaches statusd", async () => {

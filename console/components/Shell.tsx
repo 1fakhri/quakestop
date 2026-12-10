@@ -7,6 +7,7 @@ import { corpusTitle, eventClock, isDevFixture, modeOf, systemOf, targetInfo } f
 import { useConsole, useConsoleStore } from "./ConsoleProvider";
 import { Rail } from "./Rail";
 import { StatusStrip } from "./StatusStrip";
+import { SessionGate } from "./SessionGate";
 
 function typing(e: KeyboardEvent): boolean {
   const t = e.target as HTMLElement | null;
@@ -50,6 +51,10 @@ export function Shell({ children }: { children: ReactNode }) {
     return () => window.removeEventListener("keydown", onKey);
   }, [router, path]);
 
+  if (s.session === "needs_link" || s.session === "link_used") {
+    const port = typeof window !== "undefined" ? Number(window.location.port) || 4310 : 4310;
+    return <SessionGate state={s.session} consolePort={port} />;
+  }
   const sys = systemOf(s, config.procs);
   const ev = eventClock(s);
   const evName = ev ? corpusTitle(s.live?.corpus_id, s.corpus)?.short ?? s.live?.corpus_id ?? s.live?.event_id : undefined;

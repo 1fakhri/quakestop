@@ -12,6 +12,18 @@ const config: NextConfig = {
   experimental: { agentUpgrade: false },
   // The bridge, dev tools and tests are not part of the Next app.
   outputFileTracingExcludes: { "*": ["bridge/**", "dev/**", "fixtures/**"] },
+  // M3 (security gate 1): the console is never framed (the bridge sends the same two headers)
+  async headers() {
+    return [
+      {
+        source: "/:path*",
+        headers: [
+          { key: "X-Frame-Options", value: "DENY" },
+          { key: "Content-Security-Policy", value: "frame-ancestors 'none'" },
+        ],
+      },
+    ];
+  },
 };
 
 export default config;

@@ -5,12 +5,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import WebSocket from "ws";
 import { startBridge, type Bridge } from "../server.ts";
-import { consoleKeyFromToken } from "../token.ts";
 import { startFake, type FakeStatusd } from "./fake-statusd.ts";
 
 const token = randomBytes(32).toString("hex");
 const CONSOLE = 4310;
-const KEY = consoleKeyFromToken(token);
+const SECRET = randomBytes(32).toString("hex");
+/** the session cookie ("qs_session=<hex>") from the launch-secret exchange in boot() */
+let KEY = "";
 const GOOD = `http://127.0.0.1:${CONSOLE}`;
 let fake: FakeStatusd;
 let bridge: Bridge;
@@ -33,9 +34,12 @@ async function boot(opts: { fakeFirst?: boolean } = {}) {
   fake = await startFake({ token, replays: { a: { level: 2, worst_us: 500, delayMs: 150 } }, ring: [{ id: "ev-1", source: "replay", started_at: 1 }] });
   bridge = await startBridge({
     statusdAddr: `127.0.0.1:${fake.port}`, token, port: 0, consolePort: CONSOLE,
-    dbPath: ":memory:", corpusDir: dir, backoffMinMs: 20, backoffMaxMs: 80, log: () => {}, validationTimeoutMs: 1000,
+    dbPath: ":memory:", corpusDir: dir, backoffMinMs: 20, backoffMaxMs: 80, log: () => {}, validationTimeoutMs: 1000, launchSecret: SECRET,
   });
   base = `http://127.0.0.1:${bridge.port}`;
+  const ex = await exchange(SECRET);
+  expect(ex.status).toBe(200);
+  KEY = ex.headers.get("set-cookie")!.split(";")[0];
   await until(() => bridge.client.connected);
 }
 beforeEach(boot);
@@ -44,10 +48,14 @@ afterEach(async () => {
   await fake.close();
 });
 
+const exchange = (secret: unknown, origin = GOOD) =>
+  fetch(`${base}/api/session`, { method: "POST", headers: { "content-type": "application/json", origin }, body: JSON.stringify({ secret }) });
+/** GET with the session cookie */
+const get = (path: string, cookie: string | null = KEY) => fetch(`${base}${path}`, { headers: cookie ? { cookie } : {} });
 const post = (body: unknown, headers: Record<string, string> = { origin: GOOD }, raw?: string, key: string | null = KEY) =>
   fetch(`${base}/api/commands`, {
     method: "POST",
-    headers: { "content-type": "application/json", ...(key ? { "x-qs-key": key } : {}), ...headers },
+    headers: { "content-type": "application/json", ...(key ? { cookie: key } : {}), ...headers },
     body: raw ?? JSON.stringify(body),
   });
 
@@ -58,13 +66,13 @@ describe("startBridge", () => {
 
   it("serves events from the resent ring", async () => {
     await until(() => bridge.store.listEvents().length === 1);
-    const list = await (await fetch(`${base}/api/events`)).json();
+    const list = await (await get(`/api/events`)).json();
     expect(list.map((e: any) => e.id)).toEqual(["ev-1"]);
-    expect((await fetch(`${base}/api/events/ev-1`)).status).toBe(200);
-    expect((await fetch(`${base}/api/events/zzz`)).status).toBe(404);
-    expect((await fetch(`${base}/api/runs`)).status).toBe(200);
-    expect((await fetch(`${base}/api/runs/zzz`)).status).toBe(404);
-    expect((await fetch(`${base}/api/nope`)).status).toBe(404);
+    expect((await get(`/api/events/ev-1`)).status).toBe(200);
+    expect((await get(`/api/events/zzz`)).status).toBe(404);
+    expect((await get(`/api/runs`)).status).toBe(200);
+    expect((await get(`/api/runs/zzz`)).status).toBe(404);
+    expect((await get(`/api/nope`)).status).toBe(404);
   });
 
   it("forwards a valid command from the console origin and returns statusd's reply", async () => {
@@ -91,11 +99,11 @@ describe("startBridge", () => {
     expect(fake.received).toHaveLength(0);
   });
 
-  it("requires the console key on /api/commands (401), even from the right origin", async () => {
+  it("requires the session cookie on /api/commands (401), even from the right origin", async () => {
     expect((await post({ cmd: "stop", args: [] }, { origin: GOOD }, undefined, null)).status).toBe(401);
-    expect((await post({ cmd: "stop", args: [] }, { origin: GOOD }, undefined, "f".repeat(64))).status).toBe(401);
-    expect((await post({ cmd: "stop", args: [] }, { origin: GOOD }, undefined, "x")).status).toBe(401);
-    // a key alone does not defeat the origin check
+    expect((await post({ cmd: "stop", args: [] }, { origin: GOOD }, undefined, `qs_session=${"f".repeat(64)}`)).status).toBe(401);
+    expect((await post({ cmd: "stop", args: [] }, { origin: GOOD }, undefined, "qs_session=x")).status).toBe(401);
+    // a session alone does not defeat the origin check
     expect((await post({ cmd: "stop", args: [] }, { origin: "http://evil.example" })).status).toBe(403);
     expect(fake.received).toHaveLength(0);
   });
@@ -152,7 +160,7 @@ describe("startBridge", () => {
   });
 
   it("requires application/json", async () => {
-    const r = await fetch(`${base}/api/commands`, { method: "POST", headers: { origin: GOOD, "x-qs-key": KEY, "content-type": "text/plain" }, body: '{"cmd":"stop","args":[]}' });
+    const r = await fetch(`${base}/api/commands`, { method: "POST", headers: { origin: GOOD, cookie: KEY, "content-type": "text/plain" }, body: '{"cmd":"stop","args":[]}' });
     expect(r.status).toBe(415);
   });
 
@@ -177,9 +185,9 @@ describe("startBridge", () => {
     expect(r.status).toBe(202);
     const { run_id } = await r.json();
     await until(() => bridge.store.getRun(run_id)?.status === "done");
-    const run = await (await fetch(`${base}/api/runs/${run_id}`)).json();
+    const run = await (await get(`/api/runs/${run_id}`)).json();
     expect(run.summary.correct_stops).toBe(1);
-    expect((await (await fetch(`${base}/api/runs`)).json()).length).toBe(1);
+    expect((await (await get(`/api/runs`)).json()).length).toBe(1);
   });
 
   it("a stop command during a validation run ends the run, leaves the interrupted event unscored", async () => {
@@ -209,7 +217,7 @@ describe("startBridge", () => {
 describe("WebSocket", () => {
   const open = (origin?: string, key: string | null = KEY) =>
     new Promise<{ ws: WebSocket; msgs: any[] }>((resolve, reject) => {
-      const ws = new WebSocket(`ws://127.0.0.1:${bridge.port}/ws`, key === null ? [] : [`qs-key.${key}`], origin ? { origin } : {});
+      const ws = new WebSocket(`ws://127.0.0.1:${bridge.port}/ws`, { ...(origin ? { origin } : {}), headers: key ? { cookie: key } : {} });
       const msgs: any[] = [];
       ws.on("message", (d) => msgs.push(JSON.parse(d.toString())));
       ws.on("open", () => resolve({ ws, msgs }));
@@ -217,12 +225,11 @@ describe("WebSocket", () => {
       ws.on("unexpected-response", (_q, res) => reject(new Error(`HTTP ${res.statusCode}`)));
     });
 
-  it("refuses upgrades with a missing or wrong console key", async () => {
+  it("refuses upgrades with a missing or wrong session cookie", async () => {
     await expect(open(GOOD, null)).rejects.toThrow(/401/);
-    await expect(open(GOOD, "0".repeat(64))).rejects.toThrow(/401/);
-    await expect(open(GOOD, "short")).rejects.toThrow(/401/);
+    await expect(open(GOOD, `qs_session=${"0".repeat(64)}`)).rejects.toThrow(/401/);
+    await expect(open(GOOD, "qs_session=short")).rejects.toThrow(/401/);
     const { ws } = await open(GOOD);
-    expect(ws.protocol).toBe(`qs-key.${KEY}`);
     ws.close();
   });
 
@@ -256,5 +263,70 @@ describe("WebSocket", () => {
     fake.drop();
     await until(() => msgs.some((m) => m.kind === "conn" && m.status === "disconnected" && m.retry_in_ms > 0));
     ws.close();
+  });
+});
+
+describe("security gate 1 (bridge side)", () => {
+  it("M1: the launch secret works once; the cookie is HttpOnly, SameSite=Strict, Path=/", async () => {
+    // boot() already exchanged SECRET: a second exchange (a reused link) is refused
+    expect((await exchange(SECRET)).status).toBe(401);
+    expect((await exchange("0".repeat(64))).status).toBe(401);
+    expect((await exchange(undefined)).status).toBe(401);
+    expect(KEY).toMatch(/^qs_session=[0-9a-f]{64}$/);
+    // attributes, from a fresh bridge
+    await bridge.close();
+    const s2 = randomBytes(32).toString("hex");
+    bridge = await startBridge({ statusdAddr: `127.0.0.1:${fake.port}`, token, port: 0, consolePort: CONSOLE, dbPath: ":memory:", log: () => {}, launchSecret: s2 });
+    base = `http://127.0.0.1:${bridge.port}`;
+    const r = await exchange(s2);
+    const c = r.headers.get("set-cookie")!;
+    expect(c).toMatch(/HttpOnly/);
+    expect(c).toMatch(/SameSite=Strict/);
+    expect(c).toMatch(/Path=\//);
+    expect(c).not.toMatch(/Max-Age|Expires/i); // gone when the browser session ends; worthless once the bridge exits
+    expect(r.headers.get("access-control-allow-credentials")).toBe("true");
+    // the exchange needs the console origin
+    const s3 = await startBridge({ statusdAddr: `127.0.0.1:${fake.port}`, token, port: 0, consolePort: CONSOLE, dbPath: ":memory:", log: () => {}, launchSecret: s2 });
+    const bad = await fetch(`http://127.0.0.1:${s3.port}/api/session`, { method: "POST", headers: { "content-type": "application/json", origin: "http://evil.example" }, body: JSON.stringify({ secret: s2 }) });
+    expect(bad.status).toBe(403);
+    await s3.close();
+  });
+
+  it("M1: every /api route but the session exchange needs the cookie; GET /api/session reports it", async () => {
+    for (const p of ["/api/events", "/api/runs", "/api/drills", "/api/state", "/api/corpus", "/api/events/ev-1", "/api/sets/t"]) {
+      expect((await get(p, null)).status, p).toBe(401);
+    }
+    expect((await get("/api/session", null)).status).toBe(401);
+    expect((await get("/api/session")).status).toBe(200);
+    expect((await get("/api/events")).status).toBe(200);
+  });
+
+  it("M3: every response says it must not be framed", async () => {
+    for (const r of [await get("/api/events"), await get("/api/events", null), await post({ cmd: "stop", args: [] })]) {
+      expect(r.headers.get("x-frame-options")).toBe("DENY");
+      expect(r.headers.get("content-security-policy")).toBe("frame-ancestors 'none'");
+    }
+  });
+
+  it("H2a: a forced reset is refused as target-local and never forwarded", async () => {
+    const r = await post({ cmd: "reset", args: ["force"] });
+    expect(r.status).toBe(400);
+    expect(await r.json()).toEqual({ ok: false, error: "E_ARG", detail: "force reset is target-local (qsctl)" });
+    expect(fake.received.some((m) => m.cmd === "reset")).toBe(false);
+  });
+
+  it("H2b: settings outside the new ranges are refused before statusd", async () => {
+    for (const patch of [{ mmi_stop: 12 }, { mmi_stop: 1 }, { trigger_ratio: 50 }, { mmi_slow: 5, mmi_stop: 5 }]) {
+      const r = await post({ cmd: "settings", args: [patch] });
+      expect(r.status, JSON.stringify(patch)).toBe(400);
+    }
+    expect(fake.received.some((m) => m.cmd === "settings")).toBe(false);
+  });
+
+  it("L8: error bodies are generic (no absolute paths)", async () => {
+    const r = await get("/api/sets/nope");
+    expect(r.status).toBe(404);
+    const body = JSON.stringify(await r.json());
+    expect(body).not.toMatch(/[A-Za-z]:\\\\|\/tmp\/|qs-srv-|\.json/);
   });
 });

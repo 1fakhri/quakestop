@@ -49,6 +49,11 @@ export interface ConsoleState {
   replaying: boolean;
   /** the last replay ended `aborted:true` (no result); cleared by the next replay or event */
   replayAborted?: { corpus_id?: string; at: number };
+  /**
+   * M1: the bridge session. "checking" until the bridge answers; "ok" with a session cookie; "needs_link" when there
+   * is no session and no launch link in the URL; "link_used" when the link's secret was refused (used or wrong).
+   */
+  session: "checking" | "ok" | "needs_link" | "link_used";
 }
 
 export const initialState: ConsoleState = {
@@ -73,6 +78,7 @@ export const initialState: ConsoleState = {
   drills: [],
   drillsLoaded: false,
   replaying: false,
+  session: "checking",
 };
 
 export type Action =
@@ -82,7 +88,8 @@ export type Action =
   | { type: "corpus"; corpus?: CorpusEvent[]; error?: string }
   | { type: "runs"; runs?: ValidationRunView[]; error?: string }
   | { type: "drills"; drills?: DrillView[]; error?: string }
-  | { type: "dismissBanner" };
+  | { type: "dismissBanner" }
+  | { type: "session"; session: ConsoleState["session"] };
 
 const str = (x: unknown): string | undefined => (typeof x === "string" ? x : typeof x === "number" ? String(x) : undefined);
 const num = (x: unknown): number | undefined => (typeof x === "number" && Number.isFinite(x) ? x : undefined);
@@ -237,6 +244,8 @@ export function reduce(s: ConsoleState, a: Action): ConsoleState {
       return { ...s, drills: a.drills.filter(isDrill).sort(drillsByNewest), drillsLoaded: true, drillsError: undefined };
     case "dismissBanner":
       return { ...s, bannerDismissed: true };
+    case "session":
+      return s.session === a.session ? s : { ...s, session: a.session };
     case "msg":
       break;
   }
@@ -293,6 +302,7 @@ export function reduce(s: ConsoleState, a: Action): ConsoleState {
       const info: SettingsInfo = { values: isObj(msg.settings) ? msg.settings : null, hash: msg.settings_hash, n: (s.settings?.n ?? 0) + 1 };
       if (num(msg.settings_rev) !== undefined) info.rev = msg.settings_rev;
       if (num(msg.rejected_rev) !== undefined) info.rejectedRev = msg.rejected_rev;
+      if (num(msg.deferred_rev) !== undefined) info.deferredRev = msg.deferred_rev;
       if (typeof msg.detail === "string") info.detail = msg.detail;
       if (msg.from_hello === true) info.fromHello = true;
       return { ...s, settings: info };
@@ -387,9 +397,27 @@ export const ratioAt = (tr: WaveTrack, i: number): [number, number] => {
 
 export interface StoreOptions {
   bridgePort: number;
-  consoleKey: string;
+  /** default: the page's own host (127.0.0.1 or localhost), so the session cookie is same-site */
   host?: string;
 }
+
+/** The one-time launch secret in the URL fragment (#k=<hex>), printed by run-quakestop.sh. */
+export const LAUNCH_RE = /(?:^#|&)k=([0-9a-f]{32,128})(?:&|$)/;
+
+/** Reads and removes #k=<secret> from the address bar (never kept in history). */
+export function takeLaunchSecret(): string | undefined {
+  if (typeof window === "undefined") return undefined;
+  const m = LAUNCH_RE.exec(window.location.hash);
+  if (!m) return undefined;
+  history.replaceState(null, "", window.location.pathname + window.location.search);
+  return m[1];
+}
+
+const pageHost = () => {
+  if (typeof window === "undefined") return "127.0.0.1";
+  const h = window.location.hostname;
+  return h === "localhost" ? "localhost" : "127.0.0.1";
+};
 
 export class ConsoleStore {
   state: ConsoleState = initialState;
@@ -403,7 +431,7 @@ export class ConsoleStore {
   readonly wsUrl: string;
 
   constructor(private opts: StoreOptions) {
-    const host = opts.host ?? "127.0.0.1";
+    const host = opts.host ?? pageHost();
     this.base = `http://${host}:${opts.bridgePort}`;
     this.wsUrl = `ws://${host}:${opts.bridgePort}/ws`;
   }
@@ -430,7 +458,44 @@ export class ConsoleStore {
 
   start() {
     this.disposed = false;
-    this.open();
+    void this.begin();
+  }
+
+  /** The launch link's secret (if any) for a session cookie, then the socket. */
+  private async begin() {
+    const secret = takeLaunchSecret();
+    if (secret) {
+      const r = await this.exchange(secret);
+      if (this.disposed) return;
+      // refused: a reload of the tab that already holds a session still works (open() checks the cookie)
+      if (r === "refused") this.linkRefused = true;
+    }
+    void this.open();
+  }
+  private linkRefused = false;
+
+  private async exchange(secret: string): Promise<"ok" | "refused" | "down"> {
+    try {
+      const r = await fetch(`${this.base}/api/session`, {
+        method: "POST",
+        credentials: "include",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ secret }),
+      });
+      return r.ok ? "ok" : "refused";
+    } catch {
+      return "down";
+    }
+  }
+
+  /** GET /api/session: "ok" (a live session cookie), "none" (no session), "down" (bridge unreachable). */
+  private async checkSession(): Promise<"ok" | "none" | "down"> {
+    try {
+      const r = await fetch(`${this.base}/api/session`, { credentials: "include", cache: "no-store" });
+      return r.ok ? "ok" : r.status === 401 ? "none" : "down";
+    } catch {
+      return "down";
+    }
   }
 
   dispose() {
@@ -448,7 +513,7 @@ export class ConsoleStore {
       this.retryHistory();
       return;
     }
-    this.open();
+    void this.open();
   }
 
   /** Retry the HTTP history (events + corpus) after a failed load. */
@@ -474,12 +539,25 @@ export class ConsoleStore {
     this.dispatch({ type: "msg", msg: msg as unknown as BridgeMsg, now: Date.now() });
   }
 
-  private open() {
+  private async open() {
     if (this.disposed) return;
     this.dispatch({ type: "bridge", status: "connecting", now: Date.now() });
+    const sess = await this.checkSession();
+    if (this.disposed) return;
+    if (sess === "down") {
+      this.scheduleRetry();
+      return;
+    }
+    if (sess === "none") {
+      // no session: the operator has to open the link run-quakestop.sh printed (a new bridge means a new link)
+      this.dispatch({ type: "session", session: this.linkRefused ? "link_used" : "needs_link" });
+      this.dispatch({ type: "bridge", status: "open", now: Date.now() });
+      return;
+    }
+    this.dispatch({ type: "session", session: "ok" });
     let ws: WebSocket;
     try {
-      ws = new WebSocket(this.wsUrl, [`qs-key.${this.opts.consoleKey}`]);
+      ws = new WebSocket(this.wsUrl);
     } catch {
       this.scheduleRetry();
       return;
@@ -503,13 +581,14 @@ export class ConsoleStore {
     if (this.disposed) return;
     const delay = Math.min(5000, 1000 * 2 ** this.attempt++);
     this.dispatch({ type: "bridge", status: "closed", retryAt: Date.now() + delay, now: Date.now() });
-    this.timer = setTimeout(() => this.open(), delay);
+    this.timer = setTimeout(() => void this.open(), delay);
   }
 
   /** GET a bridge path as JSON (screens that load their own data: event review, validation set). */
   async getJson<T>(path: string): Promise<{ ok: true; data: T } | { ok: false; status: number; error: string }> {
     try {
-      const r = await fetch(`${this.base}${path}`, { cache: "no-store" });
+      const r = await fetch(`${this.base}${path}`, { cache: "no-store", credentials: "include" });
+      if (r.status === 401) this.sessionLost();
       if (!r.ok) return { ok: false, status: r.status, error: `HTTP ${r.status}` };
       return { ok: true, data: (await r.json()) as T };
     } catch (e) {
@@ -520,7 +599,8 @@ export class ConsoleStore {
   /** GET events + corpus. Each settles to data or an error; neither leaves a screen loading forever. */
   async loadHistory() {
     const get = async (path: string): Promise<unknown[]> => {
-      const r = await fetch(`${this.base}${path}`, { cache: "no-store" });
+      const r = await fetch(`${this.base}${path}`, { cache: "no-store", credentials: "include" });
+      if (r.status === 401) this.sessionLost();
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       const body = await r.json();
       if (!Array.isArray(body)) throw new Error("unexpected response");
@@ -538,14 +618,21 @@ export class ConsoleStore {
     else this.dispatch({ type: "drills", error: why(drills.reason) });
   }
 
-  /** POST /api/commands with the console key. Never throws. */
+  /** The bridge refused the session (it restarted, so its cookies are gone): back to the launch-link screen. */
+  private sessionLost() {
+    if (this.state.session === "ok") this.dispatch({ type: "session", session: "needs_link" });
+  }
+
+  /** POST /api/commands with the session cookie. Never throws. */
   async command(cmd: string, args: unknown[] = []): Promise<{ ok: boolean; status: number; error?: string; detail?: string; run_id?: string }> {
     try {
       const r = await fetch(`${this.base}/api/commands`, {
         method: "POST",
-        headers: { "content-type": "application/json", "x-qs-key": this.opts.consoleKey },
+        credentials: "include",
+        headers: { "content-type": "application/json" },
         body: JSON.stringify({ cmd, args }),
       });
+      if (r.status === 401) this.sessionLost();
       const body = await r.json().catch(() => ({}));
       return {
         ok: r.ok && body.ok !== false,

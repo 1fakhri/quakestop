@@ -1,5 +1,6 @@
 // Reads corpus recordings (QSR1) for event review. Read-only; inputs validated by the caller.
 import { existsSync, readFileSync } from "node:fs";
+import { readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 
 /** QSR1 header: <4s8s8sHIQI little endian (magic, net, sta, rate_hz, n_samples, t0_ns, link_delay_ms). */
@@ -25,7 +26,10 @@ const cstr = (b: Buffer) => {
 
 /** Z component decimated 100 -> 50 Hz by averaging sample pairs (a 2-tap low-pass, display only). */
 export function readQsrZ50(path: string): ZTrace {
-  const raw = readFileSync(path);
+  return parseQsrZ50(readFileSync(path));
+}
+
+export function parseQsrZ50(raw: Buffer): ZTrace {
   if (raw.length < QSR_HEADER || raw.toString("latin1", 0, 4) !== "QSR1") throw new QsrError("not a QSR1 file");
   const rate = raw.readUInt16LE(20);
   const n = raw.readUInt32LE(22);
@@ -45,6 +49,32 @@ export function readQsrZ50(path: string): ZTrace {
     link_delay_ms: raw.readUInt32LE(34),
     z: out,
   };
+}
+
+/**
+ * L3: the waves routes read traces asynchronously and keep the rounded result in a small cache keyed by path,
+ * size and mtime, so repeated Event review loads don't re-read and re-decimate the same files.
+ */
+export interface CachedTrace extends Omit<ZTrace, "z"> {
+  n: number;
+  z: (number | null)[];
+}
+const TRACE_CACHE_MAX = 48;
+const traceCache = new Map<string, { key: string; t: CachedTrace }>();
+export async function readTraceCached(path: string): Promise<CachedTrace> {
+  const st = await stat(path);
+  const key = `${st.size}:${st.mtimeMs}`;
+  const hit = traceCache.get(path);
+  if (hit && hit.key === key) {
+    traceCache.delete(path); // LRU: move to the end
+    traceCache.set(path, hit);
+    return hit.t;
+  }
+  const z = parseQsrZ50(await readFile(path));
+  const t: CachedTrace = { net: z.net, sta: z.sta, rate_hz: z.rate_hz, t0_ns: z.t0_ns, link_delay_ms: z.link_delay_ms, n: z.z.length, z: roundTrace(z.z) };
+  traceCache.set(path, { key, t });
+  while (traceCache.size > TRACE_CACHE_MAX) traceCache.delete(traceCache.keys().next().value!);
+  return t;
 }
 
 /**

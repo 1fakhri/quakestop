@@ -12,12 +12,11 @@ import { listCorpus } from "../corpus.ts";
 import { StatusdClient } from "../statusd-client.ts";
 import { Store } from "../db.ts";
 import { startBridge, type Bridge } from "../server.ts";
-import { consoleKeyFromToken } from "../token.ts";
+import { COOKIE, DEV_SESSION, sfetch } from "./session-helper.ts";
 import { startFake, type FakeOptions, type FakeStatusd, type Script } from "./fake-statusd.ts";
 
 const token = randomBytes(32).toString("hex");
 const CONSOLE = 4310;
-const KEY = consoleKeyFromToken(token);
 const GOOD = `http://127.0.0.1:${CONSOLE}`;
 
 const until = async (f: () => boolean, ms = 3000) => {
@@ -246,6 +245,7 @@ async function boot(extra: Partial<FakeOptions> = {}) {
     ...extra,
   });
   bridge = await startBridge({
+    devSession: DEV_SESSION,
     statusdAddr: `127.0.0.1:${fake.port}`, token, port: 0, consolePort: CONSOLE,
     dbPath: ":memory:", corpusDir: corpus(), backoffMinMs: 20, backoffMaxMs: 80, log: () => {}, validationTimeoutMs: 1000,
   });
@@ -256,7 +256,7 @@ async function boot(extra: Partial<FakeOptions> = {}) {
 
 const openWs = (port: number) =>
   new Promise<{ ws: WebSocket; msgs: any[] }>((resolve, reject) => {
-    const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`, [`qs-key.${KEY}`], { origin: GOOD });
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`, { origin: GOOD, headers: { cookie: COOKIE } });
     const msgs: any[] = [];
     ws.on("message", (d) => msgs.push(JSON.parse(d.toString())));
     ws.on("open", () => resolve({ ws, msgs }));
@@ -264,20 +264,20 @@ const openWs = (port: number) =>
   });
 
 const post = (base: string, body: unknown) =>
-  fetch(`${base}/api/commands`, { method: "POST", headers: { "content-type": "application/json", "x-qs-key": KEY, origin: GOOD }, body: JSON.stringify(body) });
+  sfetch(`${base}/api/commands`, { method: "POST", headers: { "content-type": "application/json", origin: GOOD }, body: JSON.stringify(body) });
 
 describe("GET /api/events/:id/waves", () => {
   it("validates the id (400) and refuses unknown events (404)", async () => {
     const base = await boot();
     for (const p of ["/api/events/..%2Fx/waves", "/api/events/a%20b/waves", `/api/events/${"a".repeat(129)}/waves`, "/api/events/%E0%A4%A/waves", "/api/events/ev$1/waves"]) {
-      expect((await fetch(base + p)).status, p).toBe(400);
+      expect((await sfetch(base + p)).status, p).toBe(400);
     }
-    expect((await fetch(`${base}/api/events/ev-nope/waves`)).status).toBe(404);
+    expect((await sfetch(`${base}/api/events/ev-nope/waves`)).status).toBe(404);
   });
 
   it("returns the event's Z traces from the corpus with the source citation per station", async () => {
     const base = await boot();
-    const r = await fetch(`${base}/api/events/ev-1/waves`);
+    const r = await sfetch(`${base}/api/events/ev-1/waves`);
     expect(r.status).toBe(200);
     const body = await r.json();
     expect(body).toMatchObject({ event_id: "ev-1", corpus_id: "ls-1", origin_time: "2019-07-06T03:19:53.040Z", mag: 7.1, site: "Ridgecrest", data_centre: "SCEDC", class: "local_stop" });
@@ -291,13 +291,13 @@ describe("GET /api/events/:id/waves", () => {
 
   it("answers an event without a recording (live) with no stations", async () => {
     const base = await boot();
-    const body = await (await fetch(`${base}/api/events/ev-live/waves`)).json();
+    const body = await (await sfetch(`${base}/api/events/ev-live/waves`)).json();
     expect(body).toMatchObject({ event_id: "ev-live", corpus_id: null, stations: [] });
   });
 
   it("falls back to the picked stations when the manifest has no entry", async () => {
     const base = await boot();
-    const body = await (await fetch(`${base}/api/events/ev-gone/waves`)).json();
+    const body = await (await sfetch(`${base}/api/events/ev-gone/waves`)).json();
     expect(body).toMatchObject({ corpus_id: "nothere", stations: [{ station: "CI.SRT", missing: true }] });
     expect(body.origin_time).toBeUndefined();
   });
@@ -306,11 +306,11 @@ describe("GET /api/events/:id/waves", () => {
 describe("GET /api/sets/:id", () => {
   it("lists the set's events with label and class (what a run will replay); validates the id", async () => {
     const base = await boot();
-    const r = await fetch(`${base}/api/sets/t`);
+    const r = await sfetch(`${base}/api/sets/t`);
     expect(r.status).toBe(200);
     expect(await r.json()).toEqual({ set_id: "t", events: EVS.map((e) => ({ id: e.id, expected: e.expected, class: e.class, duration_s: 150 })) });
-    expect((await fetch(`${base}/api/sets/nope`)).status).toBe(404);
-    expect((await fetch(`${base}/api/sets/..%2Fx`)).status).toBe(400);
+    expect((await sfetch(`${base}/api/sets/nope`)).status).toBe(404);
+    expect((await sfetch(`${base}/api/sets/..%2Fx`)).status).toBe(400);
   });
 });
 

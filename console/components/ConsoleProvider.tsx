@@ -1,13 +1,12 @@
 "use client";
-// Owns the one bridge connection for the whole console. The console key arrives as a prop from a
-// server component (derived from QS_TOKEN on the server); it is used only for the WS subprotocol and X-QS-Key.
+// Owns the one bridge connection for the whole console. No key reaches the page (M1): the bridge session is an
+// HttpOnly cookie, set once from the launch link run-quakestop.sh prints (lib/ws.ts takeLaunchSecret).
 import { createContext, useContext, useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 import { ConsoleStore, initialState, type ConsoleState } from "@/lib/ws";
 import type { ProcsInfo } from "@/lib/procs";
 
 export interface ConsoleConfig {
   bridgePort: number;
-  consoleKey: string;
   /** host:port the bridge dials for statusd (display only) */
   statusdAddr: string;
   /** the shipped procs.conf (roles, run-once processes): lets the strip tell an idle replayer from a dead process */
@@ -18,7 +17,7 @@ const Ctx = createContext<{ store: ConsoleStore; config: ConsoleConfig } | null>
 
 /** `store` is for tests (a pre-filled store); the console creates its own. */
 export function ConsoleProvider({ config, children, store: given }: { config: ConsoleConfig; children: ReactNode; store?: ConsoleStore }) {
-  const [store] = useState(() => given ?? new ConsoleStore({ bridgePort: config.bridgePort, consoleKey: config.consoleKey }));
+  const [store] = useState(() => given ?? new ConsoleStore({ bridgePort: config.bridgePort }));
   useEffect(() => {
     store.start();
     return () => store.dispose();

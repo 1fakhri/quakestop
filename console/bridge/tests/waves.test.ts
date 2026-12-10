@@ -5,13 +5,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import WebSocket from "ws";
 import { startBridge, type Bridge } from "../server.ts";
-import { consoleKeyFromToken } from "../token.ts";
+import { COOKIE, DEV_SESSION, sfetch } from "./session-helper.ts";
 import { readQsrZ50 } from "../corpus.ts";
 import { startFake, type FakeStatusd } from "./fake-statusd.ts";
 
 const token = randomBytes(32).toString("hex");
 const CONSOLE = 4310;
-const KEY = consoleKeyFromToken(token);
 const GOOD = `http://127.0.0.1:${CONSOLE}`;
 let fake: FakeStatusd;
 let bridge: Bridge;
@@ -57,6 +56,7 @@ beforeEach(async () => {
   writeFileSync(join(corpusDir, "out", "manifest.json"), JSON.stringify({ events: [{ event_id: "hero-x", mag: 1 }, { event_id: "ncedc-1", expected: "no_stop", stations: [] }] }));
   fake = await startFake({ token });
   bridge = await startBridge({
+    devSession: DEV_SESSION,
     statusdAddr: `127.0.0.1:${fake.port}`, token, port: 0, consolePort: CONSOLE,
     dbPath: ":memory:", corpusDir, backoffMinMs: 20, backoffMaxMs: 80, log: () => {},
   });
@@ -70,7 +70,7 @@ afterEach(async () => {
 
 const openWs = () =>
   new Promise<{ ws: WebSocket; msgs: any[] }>((resolve, reject) => {
-    const ws = new WebSocket(`ws://127.0.0.1:${bridge.port}/ws`, [`qs-key.${KEY}`], { origin: GOOD });
+    const ws = new WebSocket(`ws://127.0.0.1:${bridge.port}/ws`, { origin: GOOD, headers: { cookie: COOKIE } });
     const msgs: any[] = [];
     ws.on("message", (d) => msgs.push(JSON.parse(d.toString())));
     ws.on("open", () => resolve({ ws, msgs }));
@@ -122,7 +122,7 @@ describe("process table cache", () => {
 
 describe("GET /api/corpus", () => {
   it("lists replayable events from both manifests, hero first, ids validated", async () => {
-    const r = await fetch(`${base}/api/corpus`);
+    const r = await sfetch(`${base}/api/corpus`);
     expect(r.status).toBe(200);
     const list = await r.json();
     expect(list.map((e: any) => e.id)).toEqual(["hero-x", "ncedc-1"]);
@@ -132,7 +132,7 @@ describe("GET /api/corpus", () => {
 
 describe("GET /api/corpus/:id/waves", () => {
   it("returns a 50 Hz decimated Z trace with header metadata", async () => {
-    const r = await fetch(`${base}/api/corpus/hero-x/waves?station=CI.SRT`);
+    const r = await sfetch(`${base}/api/corpus/hero-x/waves?station=CI.SRT`);
     expect(r.status).toBe(200);
     const body = await r.json();
     expect(body).toMatchObject({ corpus_id: "hero-x", station: "CI.SRT", rate_hz: 50, link_delay_ms: 180, t0_ns: "1562383163040000000" });
@@ -158,15 +158,15 @@ describe("GET /api/corpus/:id/waves", () => {
       `/api/corpus/${"a".repeat(65)}/waves?station=CI.SRT`,
     ];
     for (const p of bad) {
-      const r = await fetch(base + p);
+      const r = await sfetch(base + p);
       expect(r.status, p).toBe(400);
     }
-    expect((await fetch(`${base}/api/corpus/hero-x/waves?station=CI.ABC`)).status).toBe(404);
-    expect((await fetch(`${base}/api/corpus/nope/waves?station=CI.SRT`)).status).toBe(404);
+    expect((await sfetch(`${base}/api/corpus/hero-x/waves?station=CI.ABC`)).status).toBe(404);
+    expect((await sfetch(`${base}/api/corpus/nope/waves?station=CI.SRT`)).status).toBe(404);
   });
 
   it("rejects a truncated or foreign file", async () => {
     writeFileSync(join(corpusDir, "out", "hero-x", "CI.BAD.qsr"), Buffer.from("NOTQSR"));
-    expect((await fetch(`${base}/api/corpus/hero-x/waves?station=CI.BAD`)).status).toBe(422);
+    expect((await sfetch(`${base}/api/corpus/hero-x/waves?station=CI.BAD`)).status).toBe(422);
   });
 });
