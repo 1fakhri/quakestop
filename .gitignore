@@ -24,3 +24,6 @@ console/tsconfig.tsbuildinfo
 console/*.tsbuildinfo
 console/test-results/
 console/playwright-report/
+# QNX target image (scripts/make-image.sh output; ~1.2 GB) and the local public key it was built with
+qnx/image/
+qnx/*.pub
