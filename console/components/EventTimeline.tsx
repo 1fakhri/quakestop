@@ -203,7 +203,7 @@ export function EventTimeline({ event, waves, wavesStatus, onRetryWaves, station
               {!m.decision && (
                 <span className="relative z-[1] flex h-full items-center justify-end">
                   <span className="rounded-[3px] bg-panel pl-1 text-body text-ink-3">
-                    {m.picks.length > 0 ? `${m.picks.length} ${m.picks.length === 1 ? "trigger" : "triggers"} at t+0, ` : ""}no level: the detector did not reach slow or stop.
+                    {m.picks.length > 0 ? (m.picks.length === 1 ? "1 trigger at t+0, " : `${m.picks.length} triggers, the first at t+0, `) : ""}no level: the detector did not reach slow or stop.
                   </span>
                 </span>
               )}

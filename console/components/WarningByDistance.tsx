@@ -78,6 +78,22 @@ function name(p: WarnPoint, corpus: CorpusEvent[]): string {
   return corpusTitle(p.event_id, corpus)?.title ?? p.event_id;
 }
 
+const LABEL_W = 182;
+const LABEL_H = 20;
+
+/** Top-left corner for the zone label: the first corner of the zone where it clears every dot (8 px), or null. */
+export function placeLabel(dots: { x: number; y: number }[], zone: { left: number; right: number; top: number; bottom: number }): { x: number; y: number } | null {
+  if (zone.bottom - zone.top < LABEL_H || zone.right - zone.left < LABEL_W) return null;
+  const spots = [
+    { x: zone.right - LABEL_W, y: zone.bottom - LABEL_H },
+    { x: zone.left, y: zone.bottom - LABEL_H },
+    { x: zone.right - LABEL_W, y: zone.top },
+    { x: zone.left, y: zone.top },
+  ];
+  const clear = (sp: { x: number; y: number }) => dots.every((d) => d.x < sp.x - 8 || d.x > sp.x + LABEL_W + 8 || d.y < sp.y - 8 || d.y > sp.y + LABEL_H + 8);
+  return spots.find(clear) ?? null;
+}
+
 function Chart({ points, corpus }: { points: WarnPoint[]; corpus: CorpusEvent[] }) {
   const host = useRef<HTMLDivElement>(null);
   const [W, setW] = useState(640);
@@ -96,6 +112,10 @@ function Chart({ points, corpus }: { points: WarnPoint[]; corpus: CorpusEvent[] 
   const y = (s: number) => PAD.t + ((ys.hi - s) / (ys.hi - ys.lo)) * (H - PAD.t - PAD.b);
   const y0 = y(0);
   const h = hover !== null ? points[hover] : undefined;
+  const zoneLabel = placeLabel(
+    points.map((p) => ({ x: x(p.dist_km), y: y(p.warning_s) })),
+    { left: PAD.l + 4, right: W - PAD.r - 4, top: y0 + 4, bottom: H - PAD.b - 4 },
+  );
   return (
     <div ref={host} className="relative mt-3" data-testid="warn-chart">
       <svg width={W} height={H} role="img" aria-label={`Warning time against distance, ${points.length} stops. The table view lists every value.`} className="block">
@@ -122,11 +142,13 @@ function Chart({ points, corpus }: { points: WarnPoint[]; corpus: CorpusEvent[] 
         ))}
         <text x={PAD.l} y={H - 4} fontSize="12" fill={AXIS}>Distance, epicentre to site station (km)</text>
         <text x={PAD.l + 6} y={PAD.t + 4} dy="0.7em" fontSize="12" fill={AXIS}>Warning (s)</text>
-        {/* in-place label for the shaded zone, on a background chip */}
-        <g transform={`translate(${W - PAD.r - 8}, ${Math.min(H - PAD.b - 10, y0 + 18)})`}>
-          <rect x={-182} y={-13} width={182} height={20} rx="4" fill={PANEL} />
-          <text x={-6} y={0} textAnchor="end" fontSize="12" fill="#a9abb2">Blind zone · warning ≤ 0 s</text>
-        </g>
+        {/* in-place label for the shaded zone, on a background chip, only where it covers no dot (the caption says it too) */}
+        {zoneLabel && (
+          <g transform={`translate(${zoneLabel.x}, ${zoneLabel.y})`} data-testid="zone-label">
+            <rect x={0} y={0} width={LABEL_W} height={LABEL_H} rx="4" fill={PANEL} />
+            <text x={LABEL_W - 6} y={14} textAnchor="end" fontSize="12" fill="#a9abb2">Blind zone · warning ≤ 0 s</text>
+          </g>
+        )}
         {points.map((p, i) => {
           const cx = x(p.dist_km), cy = y(p.warning_s);
           const epi = p.site_mode === "epicentral";

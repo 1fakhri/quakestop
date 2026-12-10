@@ -14,13 +14,13 @@ describe("decision timeline strip", () => {
   it("shows each step from the record, a pending count while assets confirm, and the safe icon once all are safe", () => {
     const budget = { wave_s: 3.24, vote_s: 2.96, decide_to_cmd_us: { T1: 212 } };
     const { rerender } = render(<DecisionTimeline timeline={decisionTimeline({ level: 2, budget, firstTriggerNs: at(0), commands: [{ t_safe: at(3) }, {}] })} />);
-    expect(screen.getByTestId("tl-trigger")).toHaveTextContent("First triggert+3.24 s");
-    expect(screen.getByTestId("tl-decision")).toHaveTextContent("Stop decidedt+6.20 s");
-    expect(screen.getByTestId("tl-commands")).toHaveTextContent("+212 µs");
+    expect(screen.getByTestId("tl-trigger")).toHaveTextContent("First trigger+3.24 s");
+    expect(screen.getByTestId("tl-decision")).toHaveTextContent("Stop decided+6.20 s");
+    expect(screen.getByTestId("tl-commands")).toHaveTextContent("+212 µs later");
     expect(screen.getByTestId("tl-safe")).toHaveTextContent("1 of 2");
     expect(screen.getByTestId("tl-safe")).toHaveAttribute("data-pending", "true");
     rerender(<DecisionTimeline timeline={decisionTimeline({ level: 2, budget, firstTriggerNs: at(0), commands: [{ t_safe: at(3) }, { t_safe: at(25) }] })} />);
-    expect(screen.getByTestId("tl-safe")).toHaveTextContent("All 2 safet+28.24 s");
+    expect(screen.getByTestId("tl-safe")).toHaveTextContent("All 2 safe+28.24 s");
     expect(screen.getByTestId("tl-safe").querySelectorAll("svg")).toHaveLength(2); // the arrow and the safe icon
   });
 
@@ -75,5 +75,15 @@ describe("place titles (P1)", () => {
     const noPlace: CorpusEvent[] = [{ id: "n", stations: [], mag: 6.02, site: "Oakland", origin_time: "2014-08-24T10:20:44Z" }];
     expect(corpusTitle("n", noPlace)).toEqual({ title: "M6.0 Oakland · 2014-08-24", short: "M6.0 Oakland", site: "Oakland" });
     expect(corpusTitle("b", corpus)).toBeUndefined();
+  });
+});
+
+describe("blind-zone label placement", () => {
+  it("takes the first zone corner that clears every dot, and none when every corner is taken", async () => {
+    const { placeLabel } = await import("../WarningByDistance");
+    const zone = { left: 50, right: 650, top: 200, bottom: 280 };
+    expect(placeLabel([], zone)).toEqual({ x: 468, y: 260 });
+    expect(placeLabel([{ x: 600, y: 270 }], zone)).toEqual({ x: 50, y: 260 });
+    expect(placeLabel([{ x: 600, y: 270 }, { x: 100, y: 270 }, { x: 600, y: 205 }, { x: 100, y: 205 }], zone)).toBeNull();
   });
 });

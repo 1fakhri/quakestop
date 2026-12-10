@@ -11,10 +11,10 @@ describe("decision timeline", () => {
   it("places trigger, decision, commands and all-safe from the budget and the safe confirmations", () => {
     const tl = decisionTimeline({ level: 2, budget, firstTriggerNs: at(0), commands: [{ t_safe: at(3.5) }, { t_safe: at(25.2) }, { t_safe: at(6.4) }] })!;
     expect(tl.steps.map((s) => [s.key, s.label, s.value])).toEqual([
-      ["trigger", "First trigger", "t+3.24 s"],
-      ["decision", "Stop decided", "t+6.20 s"],
-      ["commands", "Commands out", "+488 µs"],
-      ["safe", "All 3 safe", "t+28.44 s"],
+      ["trigger", "First trigger", "+3.24 s"],
+      ["decision", "Stop decided", "+6.20 s"],
+      ["commands", "Commands out", "+488 µs later"],
+      ["safe", "All 3 safe", "+28.44 s"],
     ]);
     expect(tl.steps[3].t_s).toBeCloseTo(28.44, 6);
     expect(tl.steps[2].us).toBe(488);
@@ -23,7 +23,7 @@ describe("decision timeline", () => {
   it("worst_us wins over the per-asset map; slow decisions say so", () => {
     const tl = decisionTimeline({ level: 1, budget: { ...budget, worst_us: 501 }, commands: [] })!;
     expect(tl.steps[1].label).toBe("Slow decided");
-    expect(tl.steps[2].value).toBe("+501 µs");
+    expect(tl.steps[2].value).toBe("+501 µs later");
   });
 
   it("pending while commands and confirmations are still landing", () => {
@@ -57,7 +57,7 @@ describe("decision timeline", () => {
       picks: [{ station: "CI.LRL", t: at(2.41) }, { station: "CI.SRT", t: at(0) }],
       commands: [{ asset_id: "T1", t_cmd: at(2.96), t_safe: at(25) }, { asset_id: "D-CEN", t_cmd: at(2.96), t_safe: at(3.5) }],
     };
-    expect(storedTimeline(ev)!.steps.map((s) => s.value)).toEqual(["t+3.24 s", "t+6.20 s", "+488 µs", "t+28.24 s"]);
+    expect(storedTimeline(ev)!.steps.map((s) => s.value)).toEqual(["+3.24 s", "+6.20 s", "+488 µs later", "+28.24 s"]);
     expect(storedTimeline(undefined)).toBeNull();
   });
 });

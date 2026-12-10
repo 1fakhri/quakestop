@@ -1,18 +1,18 @@
-// The decision timeline strip under the Line banner (W1): t = the quake's origin (catalogue), every value from the
+// The decision timeline strip under the Line banner (W1): seconds since the quake's origin (catalogue), every value from the
 // event's own record, never a staged delay or a hard-coded number:
-//   first trigger  t + wave_s                         (budget: first trigger - origin)
-//   decision       t + wave_s + vote_s                (budget: first decision - first trigger)
-//   commands       + worst decision -> command, µs    (budget decide_to_cmd_us; pending until one lands)
-//   all safe       t + wave_s + (last t_safe - first trigger)   (each commanded asset's safe-state confirmation)
+//   first trigger  + wave_s                         (budget: first trigger - origin)
+//   decision       + wave_s + vote_s                (budget: first decision - first trigger)
+//   commands       + worst decision -> command, µs, after the decision (budget decide_to_cmd_us; pending until one lands)
+//   all safe       + wave_s + (last t_safe - first trigger)   (each commanded asset's safe-state confirmation)
 // A step is present only once its data has arrived; the strip renders each step as it appears.
-import { fmtRel, fmtUs, nsDiffS } from "./format";
+import { fmtUs, nsDiffS } from "./format";
 import type { Budget, LiveEvent, StoredEvent } from "./types";
 
 export type StepKey = "trigger" | "decision" | "commands" | "safe";
 export interface TimelineStep {
   key: StepKey;
   label: string;
-  /** "t+3.24 s", "+212 µs", or a count while pending */
+  /** "+3.24 s" (since the origin), "+212 µs later" (after the decision), or a count while pending */
   value: string;
   /** s after the origin (commands: µs after the decision, in `us`) */
   t_s?: number;
@@ -39,6 +39,14 @@ export interface TimelineInput {
 
 const finite = (x: unknown): x is number => typeof x === "number" && Number.isFinite(x);
 
+/**
+ * Seconds since the quake's origin, "+4.19 s". Deliberately not the "t+" form: on Line, "t+" counts from the first
+ * trigger (banner, waveforms), so the strip, which counts from the origin, uses its own form under its own header.
+ */
+export function fmtSince(s: number, digits = 2): string {
+  return `${s < 0 ? "−" : "+"}${Math.abs(s).toFixed(digits)} s`;
+}
+
 function worstUs(b: NonNullable<TimelineInput["budget"]>): number | undefined {
   if (finite(b.worst_us)) return b.worst_us;
   if (finite(b.decide_to_cmd_us_worst)) return b.decide_to_cmd_us_worst;
@@ -54,20 +62,20 @@ export function decisionTimeline(input: TimelineInput): DecisionTimeline | null 
   const steps: TimelineStep[] = [];
   const trig = b.wave_s;
   const dec = b.wave_s + b.vote_s;
-  steps.push({ key: "trigger", label: "First trigger", value: fmtRel(trig, 2), t_s: trig });
-  steps.push({ key: "decision", label: level === 2 ? "Stop decided" : "Slow decided", value: fmtRel(dec, 2), t_s: dec });
+  steps.push({ key: "trigger", label: "First trigger", value: fmtSince(trig), t_s: trig });
+  steps.push({ key: "decision", label: level === 2 ? "Stop decided" : "Slow decided", value: fmtSince(dec), t_s: dec });
   const w = worstUs(b);
   steps.push(
     w === undefined
       ? { key: "commands", label: "Commands out", value: "pending", pending: true }
-      : { key: "commands", label: "Commands out", value: `+${fmtUs(w)}`, us: w },
+      : { key: "commands", label: "Commands out", value: `+${fmtUs(w)} later`, us: w },
   );
   const commanded = input.commands.length;
   const safe = input.commands.filter((c) => c.safe || !!c.t_safe).length;
   const times = input.commands.map((c) => (c.t_safe && input.firstTriggerNs ? nsDiffS(input.firstTriggerNs, c.t_safe) : undefined));
   if (commanded > 0 && safe === commanded && times.every(finite)) {
     const last = trig + Math.max(...(times as number[]));
-    steps.push({ key: "safe", label: `All ${commanded} safe`, value: fmtRel(last, 2), t_s: last });
+    steps.push({ key: "safe", label: `All ${commanded} safe`, value: fmtSince(last), t_s: last });
   } else {
     steps.push({ key: "safe", label: "Assets safe", value: `${safe} of ${commanded}`, pending: true });
   }

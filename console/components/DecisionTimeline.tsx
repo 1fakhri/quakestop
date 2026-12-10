@@ -1,5 +1,5 @@
 "use client";
-// The decision timeline strip under the Line banner (W1). t = the quake's origin. Each step mounts when its data
+// The decision timeline strip under the Line banner (W1), in seconds since the quake's origin. Each step mounts when its data
 // arrives on the wire (budget at the decision, each command's µs, each asset's safe-state confirmation), so the
 // sequence plays at the event's real pace: never a staged delay. Entry is a 200 ms opacity/transform fade
 // (none under prefers-reduced-motion). Between events it shows the last closed event as history (neutral).
@@ -24,7 +24,7 @@ export function DecisionTimeline({ timeline, history = false, stale = false }: D
     >
       <p className="flex shrink-0 items-baseline gap-2">
         <span className="label-micro">{history ? "Last event" : "Decision timeline"}</span>
-        <span className="text-[12px] leading-4 text-ink-3">t = quake origin</span>
+        <span className="text-[12px] leading-4 text-ink-3">since the quake’s origin</span>
       </p>
       {timeline ? (
         <ol className="grid min-w-0 flex-1 grid-cols-2 gap-x-4 gap-y-1.5 md:flex md:items-center md:gap-3">
