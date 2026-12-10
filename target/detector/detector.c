@@ -14,8 +14,9 @@
  * name_open is made as the detector uid), its log / control / heartbeat threads, and opens the
  * stations (0640, group 1002; read admission by uid); it re-reads settings.conf (0640, group 1002) on QS_PC_SETTINGS. Senders
  * (qs_senders.h): ESCALATE root or the forecaster uid 1007, SETTINGS root or -u (1002), TICK root
- * or the replayer's writer uid 1001. name_open of qs/detector (_IO_CONNECT) only from root, 1001,
- * 1002 or 1007 (EPERM otherwise). Pulses out go at the receiver's priority (assets 65, forecaster
+ * or the replayer's writer uid 1001, checked per pulse: that is H1's enforcement (on QNX 8.0 name_open
+ * sends no _IO_CONNECT, so any uid holding PROCMGR_AID_CONNECTION connects; security-review KL-10). An
+ * _IO_CONNECT, where a system sends one, is refused unless root, 1001, 1002 or 1007. Pulses out go at the receiver's priority (assets 65, forecaster
  * 20): a pulse above 63 must lie in the receiver's own range.
  *
  * Stations (= detector station index order): the command line, else `stations=` in the conf, else
@@ -36,8 +37,8 @@
  *    QS_PC_ESCALATE -> the core's escalation fence, QS_PC_SETTINGS (statusd, value = settings_rev)
  *    -> re-read the conf, validate, apply in place or keep the old settings. ESCALATE, SETTINGS and
  *    TICK are sender-checked (ConnectClientInfo on the pulse's scoid; rules above, qs_senders.h);
- *    others are dropped with a QS_DN_PULSE_DROPPED note. _IO_CONNECT replies
- *    for name_open(), disconnect pulses detach.
+ *    others are dropped with a QS_DN_PULSE_DROPPED note. _IO_CONNECT (not sent by QNX 8.0's
+ *    name_open) is answered by the uid rule; disconnect pulses detach.
  *  - heartbeat thread: a CLOCK_MONOTONIC timer (timer_create, SIGEV_PULSE) every 50 ms into a
  *    private channel; on each pulse QS_PC_HEARTBEAT (value = current level) to every asset, but
  *    only while a station device was open within the last 2 s (security gate 1 run 3, L-b: with
@@ -227,9 +228,11 @@ static void format_msg(const logged_t *l, char *buf, size_t cap)
 #define LOG_TEXT_MAX 512
 typedef struct {
     _Atomic uint32_t seq;
-    int is_text;
-    logged_t l;
-    char text[LOG_TEXT_MAX];
+    int is_text;                       /* which member below holds the line */
+    union {                            /* one or the other: the slot costs max(), not the sum (all mlockall'd) */
+        logged_t l;
+        char text[LOG_TEXT_MAX];
+    };
 } logslot_t;
 static logslot_t g_logq[LOGQ];
 static _Atomic uint32_t g_logq_head;     /* next slot to claim (producers) */
@@ -470,7 +473,8 @@ static void *control_thread(void *arg)
             log_msgs(log, n);
             continue;
         }
-        if (msg.type == _IO_CONNECT) {     /* name_open(): only the uids that send here (H1, qs_senders.h) */
+        if (msg.type == _IO_CONNECT) {     /* defence in depth only: never reached on QNX 8.0 (name_open sends
+                                            * no _IO_CONNECT); the per-pulse check above is H1 (KL-10) */
             struct _client_info ci;
             if (ConnectClientInfo(info.scoid, &ci, 0) == 0 && qs_ok_detector_peer((long)ci.cred.euid, &g_uids))
                 MsgReply(rcvid, EOK, NULL, 0);
