@@ -30,7 +30,7 @@ export function ProcStatePill({ kind, label, stale = false }: { kind: StatusKind
       ) : (
         <span aria-hidden className="h-2 w-2 shrink-0 rounded-full border border-dashed border-ink-2" />
       )}
-      <span>{label}</span>
+      <span className="whitespace-nowrap">{label}</span>
     </span>
   );
 }

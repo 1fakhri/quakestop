@@ -5,10 +5,12 @@ import { useEffect, useState } from "react";
 import * as Popover from "@radix-ui/react-popover";
 import { CaretRightIcon, CheckIcon, CircleIcon, CircleNotchIcon, StopIcon, WarningIcon } from "@phosphor-icons/react";
 import type { DrillName, DrillView } from "@/lib/types";
-import { DRILLS, DRILL_LABEL, faultRows, logResult, progressOf, type Comparison, type FaultRow, type StepState } from "@/lib/drills";
+import { DRILLS, DRILL_LABEL, faultRows, fmtDeltaMs, logResult, parseDetail, progressOf, type Comparison, type FaultRow, type StepState } from "@/lib/drills";
+import { LEVEL_LABEL } from "@/lib/status";
+import { fmtLocalFull } from "@/lib/format";
 import { fmtWhen } from "@/lib/validation";
 import { Button, Kbd } from "./ui";
-import { ConfirmButton } from "./Confirm";
+import { ConfirmBar, ConfirmButton, usePopoverPadding } from "./Confirm";
 import { StatusIcon, iconWeight } from "./Status";
 
 export type CmdResult = { ok: boolean; status: number; error?: string; detail?: string };
@@ -49,6 +51,7 @@ export function DrillPicker({ blocked, drillEvent, durationS, onRun }: { blocked
 
   // M3: picking a drill only arms it; the confirm step runs it
   const [armed, setArmed] = useState<DrillName | null>(null);
+  const padding = usePopoverPadding();
   const pick = async (name: DrillName) => {
     setBusy(name);
     setError(null);
@@ -69,7 +72,7 @@ export function DrillPicker({ blocked, drillEvent, durationS, onRun }: { blocked
           </Button>
         </Popover.Trigger>
         <Popover.Portal>
-          <Popover.Content align="end" sideOffset={8} collisionPadding={{ top: 72, bottom: 72, left: 12, right: 12 }} aria-labelledby="drill-title" className="z-50 w-[min(480px,calc(100vw-24px))] rounded-panel border border-control-border bg-raised">
+          <Popover.Content align="end" sideOffset={8} avoidCollisions collisionPadding={padding} aria-labelledby="drill-title" className="z-50 w-[min(480px,calc(100vw-24px))] rounded-panel border border-control-border bg-raised">
             <div className="flex items-center gap-2 border-b border-divider px-4 py-3">
               <p id="drill-title" className="text-body font-medium text-ink">Run a fault drill</p>
               <span className="ml-auto hidden items-center gap-1 text-body text-ink-2 sm:flex"><Kbd>D</Kbd> opens · <Kbd>Esc</Kbd> closes</span>
@@ -78,17 +81,17 @@ export function DrillPicker({ blocked, drillEvent, durationS, onRun }: { blocked
               Replays <span className="font-mono text-ink">{drillEvent}</span> with the fault, after a clean baseline replay of it (reused when the last clean one is recent). Each replay runs <span className="font-mono text-ink">{durationS} s</span>.
             </p>
             {armed ? (
-              <div data-testid="drill-confirm" className="flex flex-col gap-3 px-4 py-3">
-                <p className="text-body font-medium text-ink">{armed === "all" ? "Run all four faults as one drill on the target?" : `Run the ${DRILLS.find((d) => d.id === armed)?.label.toLowerCase()} drill on the target?`}</p>
-                <p className="text-body text-ink-2">{DRILLS.find((d) => d.id === armed)?.fault} The supervisor injects it for real and judges the result.</p>
-                <div className="flex items-center gap-2">
-                  <Button variant="primary" onClick={() => void pick(armed)} disabled={busy !== null} autoFocus>
-                    {busy ? "Starting…" : "Run drill"}
-                  </Button>
-                  <Button variant="ghost" onClick={() => setArmed(null)} disabled={busy !== null}>
-                    Back
-                  </Button>
-                </div>
+              <div className="px-4 py-3">
+                <ConfirmBar
+                  testId="drill-confirm"
+                  question={armed === "all" ? "Run all four faults as one drill on the target?" : `Run the ${DRILLS.find((d) => d.id === armed)?.label.toLowerCase()} drill on the target?`}
+                  consequence={<>{DRILLS.find((d) => d.id === armed)?.fault} The supervisor injects it for real and judges the result; every asset on the line takes the replay’s commands.</>}
+                  verb="Run drill"
+                  busyVerb="Starting…"
+                  busy={busy !== null}
+                  onConfirm={() => void pick(armed)}
+                  onCancel={() => setArmed(null)}
+                />
               </div>
             ) : (
             <ul className="py-2">
@@ -98,7 +101,7 @@ export function DrillPicker({ blocked, drillEvent, durationS, onRun }: { blocked
                     type="button"
                     onClick={() => setArmed(d.id)}
                     disabled={busy !== null}
-                    className="flex w-full items-start gap-3 px-4 py-2 text-left hover:bg-white/5 focus-visible:bg-white/5 disabled:text-ink-off"
+                    className="flex w-full items-start gap-3 border-l-2 border-transparent py-2 pl-3.5 pr-4 text-left hover:border-ink focus-visible:border-ink focus-visible:outline-offset-[-2px] disabled:text-ink-off"
                   >
                     <span className="min-w-0 flex-1">
                       <span className="block text-body font-medium text-ink">{d.label}</span>
@@ -159,7 +162,7 @@ export function DrillProgress({ drill: d, nowT, onStop, readOnly }: { drill: Dri
         {!readOnly && onStop && (
           // read-only at phone width, like the picker
           <span className="hidden md:ml-auto md:block">
-            <ConfirmButton testId="stop-drill" question="Stop the drill? It ends without a verdict." confirmLabel="Stop drill" onConfirm={onStop}>
+            <ConfirmButton testId="stop-drill" question="Stop the drill?" consequence="It ends without a verdict; assets that took a command stay in their safe state until reset on the target." confirmLabel="Stop drill" onConfirm={onStop}>
               <StopIcon size={12} weight={iconWeight(12)} aria-hidden />
               Stop drill
             </ConfirmButton>
@@ -238,14 +241,39 @@ export function DrillLog({ drills, selected, onSelect, compare }: { drills: Dril
                 <span className="flex flex-wrap items-baseline gap-x-2">
                   <span className="text-body font-medium text-ink">{DRILL_LABEL[d.name] ?? d.name}</span>
                   <span className="text-body text-ink-2">{r.label}</span>
-                  <span className="ml-auto font-mono text-body text-ink-2">{fmtWhen(d.started_at ?? d.ended_at)}</span>
+                  <span className="ml-auto font-mono text-body text-ink-2" title={fmtLocalFull(d.started_at ?? d.ended_at)}>{fmtWhen(d.started_at ?? d.ended_at)}</span>
                 </span>
-                <span className="block truncate font-mono text-body text-ink-2">{d.detail ?? d.lost_reason ?? d.start_detail ?? ""}</span>
+                <DetailCells detail={d.detail} fallback={d.lost_reason ?? d.start_detail} />
               </span>
             </button>
           </li>
         );
       })}
     </ul>
+  );
+}
+
+/** The supervisor's end-line detail as labelled cells (as in the verdict panel), never the raw "level 2=2, dt …". */
+function DetailCells({ detail, fallback }: { detail?: string; fallback?: string }) {
+  const det = parseDetail(detail);
+  const lvl = (n: number | undefined) => (n === 0 || n === 1 || n === 2 ? LEVEL_LABEL[n] : "–");
+  const cells: { k: string; v: string }[] = [];
+  if (det.levelRun !== undefined) cells.push({ k: "decision", v: det.levelRun === det.levelBase ? `${lvl(det.levelRun)} in both` : `${lvl(det.levelRun)} vs ${lvl(det.levelBase)} baseline` });
+  if (det.dtMs !== undefined) cells.push({ k: "Δt", v: fmtDeltaMs(det.dtMs) });
+  if (det.safe !== undefined && det.total !== undefined) cells.push({ k: "safe", v: `${det.safe}/${det.total}` });
+  for (const r of det.restarts) cells.push({ k: `${r.name} restarts`, v: String(r.k) });
+  if (cells.length === 0) {
+    const text = det.reason ?? fallback ?? "";
+    return text ? <span className="block text-body text-ink-2">{text}</span> : null;
+  }
+  return (
+    <span data-testid="drill-detail" className="flex flex-wrap gap-x-3 text-body text-ink-2">
+      {cells.map((c) => (
+        <span key={c.k} className="whitespace-nowrap">
+          {c.k} <span className="font-mono text-ink">{c.v}</span>
+        </span>
+      ))}
+      {det.reason && <span className="text-ink">{det.reason}</span>}
+    </span>
   );
 }

@@ -68,14 +68,14 @@ export function fmtClock(ms: number | undefined | null): string {
   return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
 }
 
-/** Uptime at a glance: "47 s", "12 m", "2 h 05 m" (M4). */
+/** Uptime at a glance: "47 s", "12 min", "2 h 05 min" (M4; N16: minutes are "min"). */
 export function fmtUptime(ms: number | undefined | null): string {
   if (!finite(ms) || ms < 0) return "–";
   const s = Math.floor(ms / 1000);
   if (s < 60) return `${s} s`;
   const m = Math.floor(s / 60);
-  if (m < 60) return `${m} m`;
-  return `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, "0")} m`;
+  if (m < 60) return `${m} min`;
+  return `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, "0")} min`;
 }
 
 /** Nearest-rank percentile (p in 0..100) of a non-empty list. */
@@ -94,4 +94,20 @@ export function nsCmp(a: string | undefined, b: string | undefined): number {
   if (!a || !b || !/^\d+$/.test(a) || !/^\d+$/.test(b)) return 0;
   const x = BigInt(a), y = BigInt(b);
   return x < y ? -1 : x > y ? 1 : 0;
+}
+
+/** A past moment as its age: "12 s ago", "4 min ago", "2 h 05 min ago" (stamps without a zone read as ambiguous). */
+export function fmtAgo(ms: number | undefined | null, now: number): string {
+  if (!finite(ms)) return "–";
+  return `${fmtUptime(Math.max(0, now - ms))} ago`;
+}
+
+/** Local date and time with the zone named: "2026-12-11 00:28:43 local (UTC+07:00)". */
+export function fmtLocalFull(ms: number | undefined | null): string {
+  if (!finite(ms)) return "–";
+  const d = new Date(ms);
+  const p = (n: number) => String(n).padStart(2, "0");
+  const off = -d.getTimezoneOffset();
+  const zone = `UTC${off >= 0 ? "+" : "−"}${p(Math.floor(Math.abs(off) / 60))}:${p(Math.abs(off) % 60)}`;
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())} local (${zone})`;
 }

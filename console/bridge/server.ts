@@ -544,7 +544,7 @@ export async function startBridge(opts: BridgeOptions): Promise<Bridge> {
     wss.handleUpgrade(req, socket, head, (ws) => {
       ws.on("error", () => {});
       ws.on("message", () => {}); // read-only channel; commands go through POST /api/commands
-      ws.send(JSON.stringify({ kind: "conn", ...(client.connected ? { status: "connected", last_seen: client.lastSeen } : lastConn) }));
+      ws.send(JSON.stringify({ kind: "conn", ...(client.connected ? { status: "connected", last_seen: client.lastSeen, since: client.connectedAt } : lastConn) }));
       ws.send(JSON.stringify(stateMsg()));
       if (lastSettings) ws.send(JSON.stringify(lastSettings));
       for (const p of processes.values()) ws.send(JSON.stringify({ kind: "line", line: p }));

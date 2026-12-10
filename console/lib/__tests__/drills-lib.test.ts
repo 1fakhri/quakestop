@@ -118,10 +118,20 @@ describe("procRow and sortProcs", () => {
   const P = (p: Partial<ProcessLine>): ProcessLine => ({ type: "process", seq: 1, t: "1", name: "x", pid: 1, prio: 10, policy: "FIFO", state: "running", restarts: 0, ...p });
   it("maps every process state to a status and a label", () => {
     expect(procRow(P({ state: "dead", optional: true, missing: true }))).toMatchObject({ kind: "normal", label: "Not installed" });
-    expect(procRow(P({ state: "dead" }))).toMatchObject({ kind: "fault", label: "Dead" });
-    expect(procRow(P({ state: "restarting", backoff_ms: 100 }))).toMatchObject({ kind: "fault", label: "Restarting · next start in 100 ms" });
+    expect(procRow(P({ state: "dead" }))).toMatchObject({ kind: "fault", label: "Dead · not restarted" });
+    expect(procRow(P({ state: "dead", restarts: 2 }))).toMatchObject({ kind: "fault", label: "Dead" });
+    expect(procRow(P({ state: "restarting", backoff_ms: 100 }))).toMatchObject({ kind: "fault", label: "Restart in 100 ms" });
+    expect(procRow(P({ state: "backoff", backoff_ms: 1600 }))).toMatchObject({ kind: "fault", label: "Backoff · restart in 1600 ms" });
     expect(procRow(P({ state: "running", storm: true })).tags).toContain("restart storm · 5 in 30 s");
     expect(procRow(P({ state: "dead" }), { name: "qs_hog", role: "hog", restart: "never", optional: false }).kind).toBe("normal");
+  });
+  it("N20: a stall says how long it has been silent, ticking from its report, and what the supervisor will do", () => {
+    const st = P({ name: "asset-D-CEN", state: "stalled", rx: 10_000 });
+    expect(procRow(st)).toMatchObject({ kind: "fault", label: "Stalled · silent over 1 s" });
+    expect(procRow(st, undefined, { now: 12_400 })).toMatchObject({ label: "Stalled · silent over 3.4 s", detail: "killed and restarted 2 s after the stall unless it reports" });
+    expect(procRow(st, undefined, { now: 10_500 }).detail).toBe("killed and restarted in 1.5 s unless it reports");
+    // its last pulse latched a level (the asset holds a safe state): never killed
+    expect(procRow(st, undefined, { now: 12_400, assetState: "held" }).detail).toBe("holds its latched level · the supervisor will not kill it (kill -9 by hand)");
   });
   it("puts the supervisor first, then priority high to low", () => {
     expect(sortProcs([P({ name: "a", prio: 10 }), P({ name: "supervisor", prio: 5 }), P({ name: "b", prio: 60 })]).map((p) => p.name)).toEqual(["supervisor", "b", "a"]);

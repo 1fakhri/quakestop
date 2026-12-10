@@ -69,6 +69,8 @@ export class StatusdClient extends EventEmitter<Events> {
   /** Active statusd settings: from hello.settings, refreshed by `settings` lines. */
   lastSettings?: unknown;
   lastSeen?: number;
+  /** bridge ms when the current statusd connection authenticated (the link's age: "up" on the console, M4) */
+  connectedAt?: number;
   private _connected = false;
   private socket?: net.Socket;
   private timer?: NodeJS.Timeout;
@@ -183,9 +185,10 @@ export class StatusdClient extends EventEmitter<Events> {
       chal = undefined;
       clearTimeout(this.deadline);
       this.lastSeen = Date.now();
+      this.connectedAt = this.lastSeen;
       this._connected = true;
       this.attempt = 0;
-      this.emit("conn", { status: "connected", last_seen: this.lastSeen });
+      this.emit("conn", { status: "connected", last_seen: this.lastSeen, since: this.connectedAt });
     };
     const splitter = new LineSplitter(
       MAX_LINE,
@@ -213,6 +216,7 @@ export class StatusdClient extends EventEmitter<Events> {
       this.socket = undefined;
       const wasConnected = this._connected;
       this._connected = false;
+      this.connectedAt = undefined;
       this.failPending(new Error("statusd disconnected"));
       if (this.stopped) return;
       const retry = this.nextDelay();

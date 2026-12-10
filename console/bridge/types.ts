@@ -124,6 +124,8 @@ export interface ConnInfo {
   status: "connected" | "disconnected" | "auth_failed" | "identity_failed";
   retry_in_ms?: number;
   last_seen?: number;
+  /** bridge ms when this statusd connection authenticated (connected only) */
+  since?: number;
 }
 
 export interface RunResult {

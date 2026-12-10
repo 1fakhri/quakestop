@@ -1,15 +1,21 @@
 "use client";
 // The supervisor's process table, straight from QNX via statusd `process` lines: name, PID, priority, policy, state,
 // restarts, last restart. Roles and restart policy come from the shipped procs.conf (a process line carries neither).
+import { useEffect, useState } from "react";
 import type { ProcessLine } from "@/lib/types";
 import type { ProcsInfo } from "@/lib/procs";
 import { procRow, roleLabel, sortProcs, type ProcRow } from "@/lib/drills";
-import { fmtClock, nsToMs } from "@/lib/format";
+import { fmtAgo, fmtLocalFull, nsToMs } from "@/lib/format";
 import { ProcStatePill } from "./ProcState";
 import { Skel } from "./ui";
 
 function StatePill({ row, stale }: { row: ProcRow; stale?: boolean }) {
-  return <ProcStatePill kind={row.kind} label={row.label} stale={stale} />;
+  return (
+    <span className="flex min-w-[220px] flex-col items-start gap-0.5">
+      <ProcStatePill kind={row.kind} label={row.label} stale={stale} />
+      {row.detail && !stale && <span data-testid={`proc-detail-${row.p.name}`} className="pl-2 text-[12px] leading-4 text-ink-2">{row.detail}</span>}
+    </span>
+  );
 }
 
 function Tags({ row }: { row: ProcRow }) {
@@ -25,12 +31,25 @@ function Tags({ row }: { row: ProcRow }) {
   );
 }
 
-const lastRestart = (p: ProcessLine) => (p.last_restart ? fmtClock(nsToMs(p.last_restart)) : "–");
+/** the last restart as its age, with the local time and zone on hover (a bare "00:12:32" names no zone) */
+const lastRestart = (p: ProcessLine, now: number) => (p.last_restart ? fmtAgo(nsToMs(p.last_restart), now) : "–");
+const lastRestartTitle = (p: ProcessLine) => (p.last_restart ? fmtLocalFull(nsToMs(p.last_restart)) : undefined);
 const HEAD = ["Process", "PID", "Priority", "Policy", "State", "Restarts", "Last restart"];
 
-export function ProcessTable({ processes, procs, loading = false, stale = false }: {
+export function ProcessTable({ processes, procs, loading = false, stale = false, assetStates = {} }: {
   processes: ProcessLine[]; procs?: ProcsInfo; loading?: boolean; stale?: boolean;
+  /** asset id -> its last state (a stalled controller's second line says what its asset holds) */
+  assetStates?: Record<string, string>;
 }) {
+  // a stalled process's silence ticks once a second (N20)
+  const anyStalled = processes.some((p) => p.state === "stalled" || !!p.last_restart);
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!anyStalled || stale) return;
+    setNow(Date.now());
+    const id = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, [anyStalled, stale]);
   if (loading) {
     return (
       <div role="status" aria-busy="true" aria-label="Loading the process table" className="flex flex-col gap-2">
@@ -48,7 +67,10 @@ export function ProcessTable({ processes, procs, loading = false, stale = false 
     );
   }
   const conf = new Map((procs?.procs ?? []).map((c) => [c.name, c]));
-  const rows = sortProcs(processes).map((p) => procRow(p, conf.get(p.name)));
+  const rows = sortProcs(processes).map((p) => {
+    const c = conf.get(p.name);
+    return procRow(p, c, { now, assetState: c?.asset ? assetStates[c.asset] : undefined });
+  });
   return (
     <div data-stale={stale || undefined}>
       <ul aria-label="Processes" className="flex flex-col divide-y divide-divider text-body sm:hidden">
@@ -68,7 +90,7 @@ export function ProcessTable({ processes, procs, loading = false, stale = false 
               </div>
               <p className="text-ink-2">
                 {roleLabel(p.name, row.conf) ?? "process"} · pid <span className="font-mono text-ink-2">{p.pid || "–"}</span> · restarts <span className="font-mono text-ink-2">{p.restarts}</span>
-                {p.last_restart ? <> · last <span className="font-mono text-ink-2">{lastRestart(p)}</span></> : null}
+                {p.last_restart ? <> · last restart <span className="font-mono text-ink-2" title={lastRestartTitle(p)}>{lastRestart(p, now)}</span></> : null}
               </p>
             </li>
           );
@@ -114,7 +136,7 @@ export function ProcessTable({ processes, procs, loading = false, stale = false 
                   </div>
                 </td>
                 <td className={`px-2 text-right font-mono ${p.restarts > 0 ? "text-ink" : "text-ink-2"}`}>{p.restarts}</td>
-                <td className="pl-3 text-right font-mono text-ink-2">{lastRestart(p)}</td>
+                <td className="pl-3 text-right font-mono text-ink-2" title={lastRestartTitle(p)}>{lastRestart(p, now)}</td>
               </tr>
             );
           })}

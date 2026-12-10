@@ -248,15 +248,28 @@ export interface ProcRow {
   label: string;
   /** extra state words ("restart storm", "optional") */
   tags: string[];
+  /** a second line: what the state means for the line (N20) */
+  detail?: string;
 }
 
-export function procRow(p: ProcessLine, conf?: ProcConf): ProcRow {
+/** What procRow needs besides the line: the console's clock and the asset's own state (for a stalled controller). */
+export interface ProcContext {
+  /** client ms now (a stall's silence ticks from its report) */
+  now?: number;
+  /** the state the process's asset last reported, when it is an asset controller */
+  assetState?: string;
+}
+
+const LATCHED = new Set(["stopped", "parked", "held", "slowing", "braking", "parking", "stopping", "holding"]);
+
+export function procRow(p: ProcessLine, conf?: ProcConf, ctx: ProcContext = {}): ProcRow {
   const tags: string[] = [];
   if (p.optional && !p.missing) tags.push("optional");
   if (p.storm) tags.push("restart storm · 5 in 30 s");
-  const backoff = typeof p.backoff_ms === "number" ? ` · next start in ${p.backoff_ms} ms` : "";
+  const backoff = typeof p.backoff_ms === "number" ? ` · restart in ${p.backoff_ms} ms` : "";
   let kind: StatusKind;
   let label: string;
+  let detail: string | undefined;
   if (p.missing) {
     kind = "normal";
     label = "Not installed";
@@ -270,11 +283,17 @@ export function procRow(p: ProcessLine, conf?: ProcConf): ProcRow {
     label = "Restarting · planned, before a replay";
   } else if (p.state === "restarting") {
     kind = "fault";
-    label = `Restarting${backoff}`;
+    label = `Restart in ${p.backoff_ms} ms`;
   } else if (p.state === "stalled") {
-    // security gate 1 M4: an asset alive but silent for over 1 s; the supervisor restarts it 2 s later
+    // security gate 1 M4 / N20: an asset alive but silent for over 1 s (docs/procs-conf.md "Stalled asset"). The
+    // silence ticks from the report; still silent 2 s after it, the supervisor kills and restarts it, unless its last
+    // pulse said a level is latched: then it stays stalled and is never killed.
     kind = "fault";
-    label = "Stalled · silent over 1 s";
+    const since = ctx.now !== undefined && p.rx !== undefined ? Math.max(0, (ctx.now - p.rx) / 1000) : undefined;
+    label = since === undefined ? "Stalled · silent over 1 s" : `Stalled · silent over ${(1 + since).toFixed(1)} s`;
+    if (ctx.assetState && LATCHED.has(ctx.assetState)) detail = "holds its latched level · the supervisor will not kill it (kill -9 by hand)";
+    else if (since !== undefined && since < 2) detail = `killed and restarted in ${(2 - since).toFixed(1)} s unless it reports`;
+    else detail = "killed and restarted 2 s after the stall unless it reports";
   } else if (p.state === "backoff") {
     kind = "fault";
     label = `Backoff${backoff}`;
@@ -284,9 +303,10 @@ export function procRow(p: ProcessLine, conf?: ProcConf): ProcRow {
     label = conf.role === "hog" ? "Not running · starts with a CPU hog drill" : "Not running · starts with each replay";
   } else {
     kind = "fault";
-    label = "Dead";
+    // N20: a death with no restart says so (the supervisor reported none; procs.conf has no other reason to give)
+    label = p.restarts === 0 ? "Dead · not restarted" : "Dead";
   }
-  return { p, conf, kind, label, tags };
+  return { p, conf, kind, label, tags, detail };
 }
 
 const ROLE_LABEL: Record<string, string> = {

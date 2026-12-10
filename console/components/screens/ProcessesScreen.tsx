@@ -136,7 +136,7 @@ export function ProcessesScreen({ procs }: { procs: ProcsInfo }) {
             ) : undefined
           }
         >
-          <ProcessTable processes={processes} procs={procs} loading={tableLoading} stale={phase === "stale"} />
+          <ProcessTable processes={processes} procs={procs} loading={tableLoading} stale={phase === "stale"} assetStates={Object.fromEntries(Object.values(s.assets).map((a) => [a.id, a.state]))} />
           <p className="mt-3 text-body text-ink-2">
             Roles and restart policy from the shipped <span className="font-mono">{procs.source}</span>; priorities, PIDs and states are what the target reports.
           </p>

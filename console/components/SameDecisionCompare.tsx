@@ -11,7 +11,8 @@ import { StatusIcon, StatusPill } from "./Status";
 import { Skel } from "./ui";
 
 const lvl = (n: number | undefined) => (n === 0 || n === 1 || n === 2 ? LEVEL_LABEL[n] : "–");
-const fmtLatency = (ms: number | undefined) => (ms === undefined ? "–" : `${(ms / 1000).toFixed(4)} s`);
+/** seconds at 2 decimals, as everywhere else; the difference (ms) is the main value beside them */
+const fmtLatency = (ms: number | undefined) => (ms === undefined ? "–" : `${(ms / 1000).toFixed(2)} s`);
 
 /** serious mark with icon + label: never colour alone */
 function Flag({ children }: { children: ReactNode }) {
@@ -180,8 +181,8 @@ export function SameDecisionCompare({ drill: d, base, run, loading = false }: { 
             </tr>
             <tr data-testid="cmp-dt" className="border-b border-divider">
               <th scope="row" className="py-2 pr-2 text-left font-normal text-ink-2">First trigger → decision</th>
-              <td className="whitespace-nowrap px-2 text-right font-mono text-ink">{cmp ? fmtLatency(cmp.base.latencyMs) : "–"}</td>
-              <td className="whitespace-nowrap px-2 text-right font-mono text-ink">{cmp ? fmtLatency(cmp.run.latencyMs) : "–"}</td>
+              <td className="whitespace-nowrap px-2 text-right font-mono text-ink-2">{cmp ? fmtLatency(cmp.base.latencyMs) : "–"}</td>
+              <td className="whitespace-nowrap px-2 text-right font-mono text-ink-2">{cmp ? fmtLatency(cmp.run.latencyMs) : "–"}</td>
               <td className="pl-2 text-right">
                 {dtOk && disagree && !targetDtOk ? (
                   <span className="inline-flex flex-col items-end gap-0.5">

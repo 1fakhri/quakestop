@@ -177,7 +177,7 @@ describe("ProcessTable", () => {
     expect(row("detector")).toHaveTextContent("Dead");
     expect(row("detector").querySelector('[data-status="fault"]')).not.toBeNull();
     expect(row("replayer")).toHaveTextContent("Not running · starts with each replay");
-    expect(row("forecaster")).toHaveTextContent("Backoff · next start in 1600 ms");
+    expect(row("forecaster")).toHaveTextContent("Backoff · restart in 1600 ms");
     expect(row("forecaster")).toHaveTextContent(/restart storm/);
   });
 
