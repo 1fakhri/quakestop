@@ -483,7 +483,7 @@ section2() {
         done
         [ "$na" = "$nst" ] && ok "R: uid 4242 with no access mode (stat, O_ACCMODE open): EACCES on all $nst stations" \
             || { bad "R: no-access opens by 4242 not refused with EACCES"; cat "$TMP"/R.na.* | sed 's/^/       /'; }
-        [ "$nb" = "$nst" ] && ok "R: an admitted uid (1002) stats and opens with no access mode, but poll(POLLIN) on that descriptor fails (N4-1)" \
+        [ "$nb" = "$nst" ] && ok "R: an admitted uid (1002) stats and opens with no access mode, but poll(POLLIN, POLLOUT, POLLRDBAND, POLLPRI) on that descriptor all fail (N4-1, S2 L2)" \
             || { bad "R: admitted uid 1002: stat/open/poll not as expected"; cat "$TMP"/R.nb.* | sed 's/^/       /'; }
         [ "$good" = $((nst * 4)) ] && ok "R: on $nst stations: 1007/1002/1001 got 2 readers each then EBUSY; 4242 got none (EACCES)" \
             || { bad "R: reader admission: $good of $((nst * 4)) as expected"; cat "$TMP"/R.fill.* | sed 's/^/       /' | head -12; }
@@ -782,6 +782,7 @@ section3() {
     "$BIN/qs_probe" sleep-ms 1500
     s3_mark                                          # block 6 ends 1.5 s after the kill: still fed (2 s grace)
     sleep 2                                          # block 7 ends ~4.5 s after the kill
+    s3_mark                                          # S2 L1: closes block 7 (without it block 7 is never printed)
     n6=0; n7=0
     for a in $ASSETS; do
         [ "$(af 6 "$a" wd)" = 0 ] && n6=$((n6 + 1))

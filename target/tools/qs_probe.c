@@ -54,7 +54,7 @@
  *       refused=<errno name>" (N1: who may take reader slots, and how many).
  *   qs_probe noaccess <dev> <uid> <gid>   as uid/gid: stat() (an open with no access mode, ioflag 0)
  *       and open(dev, O_ACCMODE) (QNX maps oflag to ioflag (oflag + 1) & 7: O_ACCMODE = 7 gives 0, no
- *       read, no write), then poll(POLLIN) on that descriptor; prints "noaccess uid=U stat=<errno|ok>
+ *       read, no write), then poll(POLLIN, POLLOUT, POLLRDBAND, POLLPRI) on that descriptor, each must fail; prints "noaccess uid=U stat=<errno|ok>
  *       open=<errno|ok> poll=<fail(...)|armed(...)|none>" (run 3 L1, run 4 N4-1: a stranger is
  *       refused, an admitted uid opens but cannot arm a notification).
  *   qs_probe sleep-ms <ms>                sleep that many milliseconds
@@ -637,12 +637,22 @@ static int cmd_noaccess(int argc, char **argv)
     int fd = open(argv[2], O_ACCMODE);              /* QNX: ioflag = (oflag + 1) & 7 = 0: no access mode */
     int e2 = fd >= 0 ? 0 : errno;
     char pr[64] = "none";
-    if (fd >= 0) {                                   /* N4-1: notification on it must fail */
-        struct pollfd pf = { fd, POLLIN, 0 };
-        int r = poll(&pf, 1, 100);
-        if (r < 0) snprintf(pr, sizeof pr, "fail(%s)", ename(errno));
-        else if (r > 0 && (pf.revents & (POLLERR | POLLNVAL))) snprintf(pr, sizeof pr, "fail(revents=0x%x)", (unsigned)pf.revents);
-        else snprintf(pr, sizeof pr, "armed(r=%d revents=0x%x)", r, (unsigned)pf.revents);
+    if (fd >= 0) {                                   /* N4-1, S2 L2: notification of ANY kind on it must fail */
+        static const struct { short ev; const char *nm; } evs[] = {
+            { POLLIN, "POLLIN" }, { POLLOUT, "POLLOUT" }, { POLLRDBAND, "POLLRDBAND" }, { POLLPRI, "POLLPRI" } };
+        int nfail = 0;
+        char armed[96] = "";
+        for (size_t k = 0; k < sizeof evs / sizeof evs[0]; k++) {
+            struct pollfd pf = { fd, evs[k].ev, 0 };
+            int r = poll(&pf, 1, 100);
+            if (r < 0 || (r > 0 && (pf.revents & (POLLERR | POLLNVAL)))) nfail++;
+            else {
+                size_t l = strlen(armed);
+                snprintf(armed + l, sizeof armed - l, "%s%s:r=%d,revents=0x%x", l ? " " : "", evs[k].nm, r, (unsigned)pf.revents);
+            }
+        }
+        if (nfail == (int)(sizeof evs / sizeof evs[0])) snprintf(pr, sizeof pr, "fail");
+        else snprintf(pr, sizeof pr, "armed(%s)", armed);   /* the smoke test counts anything but poll=fail as bad */
         close(fd);
     }
     printf("noaccess uid=%u stat=%s open=%s poll=%s\n", (unsigned)uid, ename(e1), ename(e2), pr);
