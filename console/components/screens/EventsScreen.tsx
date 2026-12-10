@@ -127,7 +127,7 @@ export function EventsScreen() {
             <caption className="sr-only">Closed events, newest first. M is the catalogue magnitude.</caption>
             <colgroup>
               <col />
-              <col className="w-[104px]" />
+              <col className="w-[128px]" />
               <col className="w-[112px]" />
               <col className="w-[160px]" />
               <col className="w-[112px]" />

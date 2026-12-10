@@ -108,7 +108,7 @@ export function EventTimeline({ event, waves, wavesStatus, onRetryWaves, station
               aria-pressed={whole === o.k}
               disabled={o.k && !extent}
               onClick={() => setWhole(o.k)}
-              className={`h-6 rounded-[4px] px-2.5 text-body transition-colors duration-150 disabled:cursor-not-allowed disabled:text-ink-off ${whole === o.k ? "bg-raised text-ink ring-1 ring-inset ring-ink-3" : "text-ink-2 hover:text-ink"}`}
+              className={`h-6 rounded-[4px] px-2.5 text-body transition-colors duration-150 disabled:cursor-not-allowed disabled:text-ink-off ${whole === o.k ? "border border-ink-3 bg-raised text-ink" : "border border-transparent text-ink-2 hover:text-ink"}`}
             >
               {o.label}
             </button>

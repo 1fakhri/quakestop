@@ -28,7 +28,7 @@ export function Panel({ title, meta, stamp, children, className = "", bodyClassN
 /** "Last known 19:17:27" chip on a frozen panel. */
 export function StaleStamp({ children }: { children: ReactNode }) {
   return (
-    <span data-testid="stale-stamp" className="stale-hatch inline-flex h-5 items-center whitespace-nowrap rounded-full border border-control-off px-2 text-body text-ink-2">
+    <span data-testid="stale-stamp" className="stale-hatch inline-block h-5 whitespace-nowrap leading-[18px] rounded-full border border-control-off px-2 text-body text-ink-2">
       {children}
     </span>
   );
