@@ -168,6 +168,14 @@ describe("N6/N7 · one state for 'assets holding a safe state after a replay'", 
   });
 });
 
+describe("B3 · controllers down", () => {
+  it("the idle band never calls assets with a dead controller 'in normal service'", () => {
+    render(<DecisionBanner live={null} stations={3} detecting={false} commanded={{ total: 0, safe: 0 }} assetsTotal={5} assetsSafe={0} assetsFaulted={3} dismissed={false} onDismiss={() => {}} />);
+    expect(screen.getByTestId("banner-summary")).toHaveTextContent("3 of 5 assets have their controller down: see Processes & drills.");
+    expect(screen.getByTestId("banner-summary")).not.toHaveTextContent("normal service");
+  });
+});
+
 describe("N12 · who stopped the replay", () => {
   const running = (s: ConsoleState) =>
     reduce(s, { type: "msg", now: 1000, msg: { kind: "line", line: { type: "replay", seq: 1, t: at(-1), phase: "start", corpus_id: "hero-ridgecrest-38457511" } } });

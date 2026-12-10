@@ -11,7 +11,7 @@ import { Skel } from "./ui";
 
 function StatePill({ row, stale }: { row: ProcRow; stale?: boolean }) {
   return (
-    <span className="flex min-w-[220px] flex-col items-start gap-0.5">
+    <span className="flex flex-col items-start gap-0.5">
       <ProcStatePill kind={row.kind} label={row.label} stale={stale} />
       {row.detail && !stale && <span data-testid={`proc-detail-${row.p.name}`} className="pl-2 text-[12px] leading-4 text-ink-2">{row.detail}</span>}
     </span>
@@ -98,13 +98,14 @@ export function ProcessTable({ processes, procs, loading = false, stale = false,
       </ul>
       <table className="hidden w-full table-fixed border-collapse text-body sm:table">
         <colgroup>
-          <col className="w-[22%]" />
-          <col className="w-[9%]" />
+          <col className="w-[19%]" />
+          <col className="w-[8%]" />
           <col className="w-[9%]" />
           <col className="w-[8%]" />
-          <col />
-          <col className="w-[10%]" />
-          <col className="w-[14%]" />
+          {/* the state column: at least 220 px at 1440 (N20) */}
+          <col className="min-w-[220px]" />
+          <col className="w-[9%]" />
+          <col className="w-[12%]" />
         </colgroup>
         <caption className="sr-only">QNX processes from the supervisor, by scheduling priority</caption>
         <thead>

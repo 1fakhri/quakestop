@@ -157,6 +157,7 @@ export function LineScreen() {
         aborted={s.replayAborted && phase === "live" ? { ...s.replayAborted, name: corpusTitle(s.replayAborted.corpus_id, s.corpus)?.short } : undefined}
         eventName={title?.short}
         holding={holding}
+        assetsFaulted={faultedAssets(s, config.procs).size}
       />
       <DecisionTimeline timeline={liveTl ?? histTl} history={!liveTl && !!histTl} stale={stale} />
       <div className="grid grid-cols-1 gap-4 md:grid-cols-[2fr_1fr]">

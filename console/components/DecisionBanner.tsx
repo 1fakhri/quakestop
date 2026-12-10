@@ -63,6 +63,8 @@ export interface DecisionBannerProps {
   eventName?: string;
   /** the line holds a safe state and no event is running (N6) */
   holding?: HoldingInfo;
+  /** assets whose controller process is down (B3): never called "in normal service" */
+  assetsFaulted?: number;
 }
 
 // U+2011 non-breaking hyphens: a phone line never breaks inside "SAFE-STOP"
@@ -288,7 +290,7 @@ function Aborted(a: AbortedInfo) {
   );
 }
 
-function Summary({ live, stations, detecting, commanded, assetsTotal, assetsSafe, lastClosed, prefix, mode = "live", eventName }: DecisionBannerProps & { prefix: string }) {
+function Summary({ live, stations, detecting, commanded, assetsTotal, assetsSafe, lastClosed, prefix, mode = "live", eventName, assetsFaulted = 0 }: DecisionBannerProps & { prefix: string }) {
   const running = live?.phase === "running";
   const trig = running && !live!.decision ? live!.triggers.length : 0;
   const isDetecting = (trig > 0 || detecting) && !(live?.decision && live.decision.level >= 1 && running);
@@ -314,16 +316,17 @@ function Summary({ live, stations, detecting, commanded, assetsTotal, assetsSafe
             <>Idle · no live feed · <span className="font-mono">{stations}</span> stations configured</>
           )}
         </p>
-        <p className="mt-0.5 text-body text-ink-2">{lastEventLine(live, commanded, assetsTotal, assetsSafe, eventName, lastClosed)}</p>
+        <p className="mt-0.5 text-body text-ink-2">{lastEventLine(live, commanded, assetsTotal, assetsSafe, eventName, lastClosed, assetsFaulted)}</p>
       </div>
     </div>
   );
 }
 
-function lastEventLine(live: LiveEvent | null, commanded: { total: number; safe: number }, assetsTotal: number, assetsSafe: number, eventName?: string, lastClosed?: string): ReactNode {
+function lastEventLine(live: LiveEvent | null, commanded: { total: number; safe: number }, assetsTotal: number, assetsSafe: number, eventName?: string, lastClosed?: string, assetsFaulted = 0): ReactNode {
   if (!live) {
     const last = lastClosed ? <>Last closed event {lastClosed}. </> : null;
     if (assetsSafe > 0) return <>{last}<span className="font-mono">{assetsSafe}</span> of <span className="font-mono">{assetsTotal}</span> assets holding a safe state.</>;
+    if (assetsFaulted > 0) return <>{last}<span className="font-mono">{assetsFaulted}</span> of <span className="font-mono">{assetsTotal}</span> assets have their controller down: see Processes &amp; drills.</>;
     return <>{last ?? "No event yet. "}All <span className="font-mono">{assetsTotal}</span> assets in normal service.</>;
   }
   const level = live.decision?.level ?? 0;
