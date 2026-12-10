@@ -172,10 +172,15 @@ typedef struct {
  * `type` after receiving into a buffer of at least sizeof(qs_replay_status_t). */
 #define QS_REPLAY_START  0
 #define QS_REPLAY_END    1   /* all packets delivered */
-#define QS_REPLAY_ABORT  2   /* stopped early (signal or write error) */
+#define QS_REPLAY_ABORT  2   /* stopped early (signal or write error), or never started (below) */
+/* source: the replayer sends every phase; the supervisor sends one QS_REPLAY_ABORT (t0_ns 0, no
+ * START before it) when a replay run ends before its replayer was spawned (the run's preparation
+ * failed, or the operator stopped it), so clients still get the `replay` end line. */
+#define QS_REPLAY_SRC_REPLAYER   0
+#define QS_REPLAY_SRC_SUPERVISOR 1
 typedef struct {
     uint16_t type;                /* QS_ST_REPLAY */
-    uint16_t source;              /* 0 */
+    uint16_t source;              /* QS_REPLAY_SRC_* */
     uint32_t pad_;
     uint64_t t_ns;                /* wall ns when sent */
     uint32_t phase;               /* QS_REPLAY_* */

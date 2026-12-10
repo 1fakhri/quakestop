@@ -45,7 +45,10 @@ typedef struct {
     /* the assets' periodic statuses (every 100 ms in step()): an asset is protection_degraded
      * until a detector has been up for 300 ms (its heartbeats), unless no_hb (never fed) */
     int auto_status, no_hb;
+    int silent_as;                       /* 1 + index of an asset that sends no status (0 = none) */
     uint64_t det_spawn_now;
+    int n_rs;
+    qs_replay_status_t rs[16];           /* replay statuses the supervisor sent (prep-failure ends) */
     struct { char id[QS_ASSET_ID_MAX]; int state, level; uint64_t t_safe; } as[8];
     int n_as;
 } fake_t;
@@ -114,7 +117,9 @@ static void f_log(void *ctx, const char *line)
     (void)ctx;
     if (F.n_log < 512) snprintf(F.log[F.n_log++], sizeof F.log[0], "%s", line);
 }
-static const qs_sup_ops_t OPS = { f_spawn, f_kill, f_event_stations, f_devs_ready, f_inject, f_reset, f_ps, f_ds, f_log };
+static void f_rs(void *ctx, const qs_replay_status_t *m) { (void)ctx; if (F.n_rs < 16) F.rs[F.n_rs++] = *m; }
+static const qs_sup_ops_t OPS = { f_spawn, f_kill, f_event_stations, f_devs_ready, f_inject, f_reset, f_ps, f_ds, f_log,
+                                  f_rs };
 
 static void fake_reset(void)
 {
@@ -167,7 +172,7 @@ static void step(uint64_t ns)   /* advance time in 50 ms ticks, delivering death
         NOW += QS_SUP_TICK_NS;
         deliver();
         if (F.auto_status && (NOW / QS_SUP_TICK_NS) % 2 == 0)
-            for (int i = 0; i < F.n_as; i++) asset_status_now(i);
+            for (int i = 0; i < F.n_as; i++) if (F.silent_as != i + 1) asset_status_now(i);
         qs_sup_tick(&SUP, NOW, W0 + NOW);
     }
 }
@@ -508,7 +513,7 @@ static void send_decision(int level, uint32_t seq, uint64_t t_ns, uint64_t ev_ns
     m.type = QS_ST_DECISION; m.level = level; m.event_seq = seq; m.t_ns = t_ns; m.event_ns = ev_ns;
     qs_sup_on_status(&SUP, &m, sizeof m, NOW, W0 + NOW);
 }
-static void send_asset_raw(const char *id, int state, int level, uint64_t t_safe)
+static void send_asset_wd(const char *id, int state, int level, uint64_t t_safe, int wd)
 {
     qs_status_t m;
     memset(&m, 0, sizeof m);
@@ -516,13 +521,20 @@ static void send_asset_raw(const char *id, int state, int level, uint64_t t_safe
     snprintf(m.u.asset.id, sizeof m.u.asset.id, "%s", id);
     m.u.asset.state = (uint8_t)state; m.u.asset.level = (uint8_t)level; m.u.asset.t_safe_ns = t_safe;
     m.u.asset.cmd_level = (uint8_t)level; m.u.asset.t_cmd_ns = t_safe ? t_safe - S(5) : 0;
+    m.u.asset.wd = (uint8_t)wd;
     qs_sup_on_status(&SUP, &m, sizeof m, NOW, W0 + NOW);
 }
+static void send_asset_raw(const char *id, int state, int level, uint64_t t_safe)
+{
+    send_asset_wd(id, state, level, t_safe, state == QS_AS_DEGRADED);
+}
+/* like asset_core.c derive(): the watchdog flag follows the heartbeats; the state shows
+ * protection_degraded only when no safe/commanded state outranks it */
 static void asset_status_now(int i)
 {
     int fed = alive("detector") && !F.no_hb && NOW >= F.det_spawn_now + MS(300);
     int st = F.as[i].state == QS_AS_NORMAL && !fed ? QS_AS_DEGRADED : F.as[i].state;
-    send_asset_raw(F.as[i].id, st, F.as[i].level, F.as[i].t_safe);
+    send_asset_wd(F.as[i].id, st, F.as[i].level, F.as[i].t_safe, !fed);
 }
 static void send_asset(const char *id, int state, int level, uint64_t t_safe)   /* an asset changes state */
 {
@@ -885,13 +897,64 @@ static void replay_waits_for_assets(void)
     CHECK(qs_sup_command(&SUP, QS_SUP_REPLAY, "hero-napa-72282711", d, sizeof d, NOW, W0 + NOW) == QS_SUP_OK);
     step(QS_SUP_ASSET_WAIT_NS + S(1));
     CHECK(spawns_of("replayer") == 1 && !qs_sup_busy(&SUP));
-    CHECK(logged("run failed event=hero-napa-72282711: assets protection_degraded after detector restart"));
-    /* a drill in the same state: the drill fails with that detail */
+    CHECK(logged("run failed event=hero-napa-72282711: asset T1 watchdog tripped after detector restart"));
+    /* no replayer, so the supervisor sends the replay end itself (aborted), once */
+    CHECK(F.n_rs == 1 && F.rs[0].type == QS_ST_REPLAY && F.rs[0].phase == QS_REPLAY_ABORT &&
+          F.rs[0].source == QS_REPLAY_SRC_SUPERVISOR && !strcmp(F.rs[0].corpus_id, "hero-napa-72282711") &&
+          F.rs[0].t0_ns == 0 && F.rs[0].n_stations == 3);
+    /* a drill in the same state: the drill fails with that detail (and its baseline replay's end) */
     CHECK(qs_sup_command(&SUP, QS_SUP_DRILL, "cpu_hog", d, sizeof d, NOW, W0 + NOW) == QS_SUP_OK);
     step(QS_SUP_ASSET_WAIT_NS + S(2));
     qs_drill_status_t e;
-    CHECK(drill_end(&e) && e.result == QS_DRILL_FAIL && strstr(e.detail, "assets protection_degraded"));
+    CHECK(drill_end(&e) && e.result == QS_DRILL_FAIL && strstr(e.detail, "asset T1 watchdog tripped"));
+    CHECK(F.n_rs == 2 && !strcmp(F.rs[1].corpus_id, "hero-ridgecrest-38457511"));
     CHECK(spawns_of("replayer") == 1 && !qs_sup_busy(&SUP));
+    /* the normal run sent no replay status of its own (the replayer does) */
+    F.no_hb = 0;
+    step(S(1));
+    CHECK(qs_sup_command(&SUP, QS_SUP_REPLAY, "hero-napa-72282711", d, sizeof d, NOW, W0 + NOW) == QS_SUP_OK);
+    step(S(3));
+    CHECK(spawns_of("replayer") == 2);
+    die("replayer", 0, 0);
+    step(MS(100));
+    CHECK(F.n_rs == 2 && !qs_sup_busy(&SUP));
+}
+
+/* the detail names the asset and why: silent (no status at all) vs watchdog tripped; an asset latched
+ * in a safe state (stopped) with no heartbeats is not fed, although its state is not
+ * protection_degraded */
+static void assets_fed_names_the_asset(void)
+{
+    start_full(CONF_FULL);
+    step(S(3));
+    char d[64];
+    F.silent_as = 3;                                   /* E-CEN sends nothing */
+    CHECK(qs_sup_command(&SUP, QS_SUP_REPLAY, "hero-napa-72282711", d, sizeof d, NOW, W0 + NOW) == QS_SUP_OK);
+    step(QS_SUP_ASSET_WAIT_NS + S(1));
+    CHECK(spawns_of("replayer") == 0 && !qs_sup_busy(&SUP));
+    CHECK(logged("run failed event=hero-napa-72282711: asset E-CEN silent after detector restart"));
+    F.silent_as = 0;
+    /* T2 latched stopped (a previous event, not reset) and no heartbeats reach the assets */
+    F.no_hb = 1;
+    F.as[1].state = QS_AS_SAFE; F.as[1].level = 2; F.as[1].t_safe = W0 + NOW;
+    F.as[0].state = QS_AS_SAFE; F.as[0].level = 2; F.as[0].t_safe = W0 + NOW;
+    F.as[2].state = QS_AS_SAFE; F.as[2].level = 2; F.as[2].t_safe = W0 + NOW;
+    F.n_log = 0;
+    CHECK(qs_sup_command(&SUP, QS_SUP_REPLAY, "hero-napa-72282711", d, sizeof d, NOW, W0 + NOW) == QS_SUP_OK);
+    step(QS_SUP_ASSET_WAIT_NS + S(1));
+    CHECK(spawns_of("replayer") == 0 && !qs_sup_busy(&SUP));
+    CHECK(logged("run failed event=hero-napa-72282711: asset T1 watchdog tripped after detector restart"));
+    const qs_sup_asrec_t *a = NULL;
+    for (int i = 0; i < SUP.run.rec.n_as; i++) if (!strcmp(SUP.run.rec.as[i].id, "T1")) a = &SUP.run.rec.as[i];
+    CHECK(a && a->state == QS_AS_SAFE && a->wd == 1);
+    CHECK(F.n_rs == 2);
+    /* the supervisor's own end, echoed back by statusd, never lands in a run's record */
+    qs_sup_rec_t r;
+    qs_sup_rec_init(&r, "hero-napa-72282711", NULL, 0, W0);
+    CHECK(qs_sup_rec_status(&r, &F.rs[1], sizeof F.rs[1]) == 0 && !r.ended && !r.aborted);
+    qs_replay_status_t own = F.rs[1];
+    own.source = QS_REPLAY_SRC_REPLAYER;
+    CHECK(qs_sup_rec_status(&r, &own, sizeof own) == 1 && r.ended && r.aborted);
 }
 
 /* an old station_rm that cannot be stopped: the run fails, no replay on the wrong station set */
@@ -907,6 +970,31 @@ static void stop_old_timeout_fails(void)
     CHECK(killed_with(F.kill_ignored_pid, SIGKILL));
     CHECK(spawns_of("station_rm") == nrm && spawns_of("replayer") == 0 && !qs_sup_busy(&SUP));
     CHECK(logged("run failed event=hero-napa-72282711: old station_rm did not exit"));
+    CHECK(F.n_rs == 1 && F.rs[0].phase == QS_REPLAY_ABORT && !strcmp(F.rs[0].corpus_id, "hero-napa-72282711"));
+}
+
+/* the old detector cannot be stopped but station_rm did exit: station_rm comes back on the old
+ * stations (running), never left down while its process line says restarting */
+static void stop_old_timeout_station_rm_back(void)
+{
+    start_full(CONF_FULL);
+    step(S(3));
+    char d[64];
+    F.kill_ignored_pid = pid_of("detector");
+    int nrm = spawns_of("station_rm");
+    CHECK(alive("station_rm") && strstr(F.sp[last_spawn("station_rm")].argv, "CI.SRT"));
+    CHECK(qs_sup_command(&SUP, QS_SUP_REPLAY, "hero-napa-72282711", d, sizeof d, NOW, W0 + NOW) == QS_SUP_OK);
+    step(S(1));
+    const qs_process_status_t *p = last_ps("station_rm");
+    CHECK(!alive("station_rm") && p && p->state == QS_PROC_RESTARTING);    /* the intended restart, meanwhile */
+    step(S(8));
+    CHECK(logged("run failed event=hero-napa-72282711: old detector did not exit"));
+    CHECK(spawns_of("station_rm") == nrm + 1 && alive("station_rm"));
+    CHECK(strstr(F.sp[last_spawn("station_rm")].argv, "CI.LRL CI.SRT CI.WBM") != NULL);   /* the old (Ridgecrest) set */
+    p = last_ps("station_rm");
+    CHECK(p && p->state == QS_PROC_RUNNING && p->pid == (uint32_t)pid_of("station_rm"));
+    CHECK(spawns_of("replayer") == 0 && !qs_sup_busy(&SUP));
+    CHECK(F.n_rs == 1 && F.rs[0].phase == QS_REPLAY_ABORT);
 }
 
 /* a run whose t0 was only estimated (no START status) never becomes the drill baseline */
@@ -1192,6 +1280,8 @@ int main(int argc, char **argv)
     TH_RUN(drill_stop_and_settings_invalidate);
     TH_RUN(replay_waits_for_assets);
     TH_RUN(stop_old_timeout_fails);
+    TH_RUN(stop_old_timeout_station_rm_back);
+    TH_RUN(assets_fed_names_the_asset);
     TH_RUN(estimated_t0_not_baseline);
     TH_RUN(drill_fault_not_in_effect);
     TH_RUN(drill_duration_checked);

@@ -16,7 +16,8 @@
  *    Every loop pass stores a progress stamp (monotonic). A select() error other than EINTR
  *    probes each fd (fcntl F_GETFL, then a zero-timeout select on that fd alone) and drops the
  *    failing ones, so the reopen path runs.
- *  - control thread: name_attach("qs/detector") and MsgReceive: QS_PC_TICK (replayer) -> tick,
+ *  - control thread: name_attach("qs/detector") on a _NTO_CHF_FIXED_PRIORITY channel (it runs at -p
+ *    whoever sends) and MsgReceive: QS_PC_TICK (replayer) -> tick,
  *    QS_PC_ESCALATE -> the core's escalation fence, QS_PC_SETTINGS (statusd, value = settings_rev)
  *    -> re-read the conf, validate, apply in place or keep the old settings. ESCALATE and SETTINGS
  *    are accepted only from a sender whose effective uid (ConnectClientInfo on the pulse's scoid)
@@ -709,8 +710,15 @@ int main(int argc, char **argv)
         if (!g_as[i].link) { perror("detector: asset link"); return 1; }
     }
 
-    name_attach_t *att = name_attach(NULL, QS_CH_DETECTOR, 0);
+    /* fixed-priority channel, then the name on it (as asset_ctl / statusd / supervisor): a pulse runs the
+     * control thread at its own -p, never at the sender's (the forecaster's ESCALATE comes from FIFO 20) */
+    int chid = ChannelCreate(_NTO_CHF_FIXED_PRIORITY | _NTO_CHF_DISCONNECT);
+    if (chid == -1) { perror("detector: ChannelCreate"); return 1; }
+    dispatch_t *dpp = dispatch_create_channel(chid, DISPATCH_FLAG_NOLOCK);
+    if (!dpp) { perror("detector: dispatch_create_channel"); return 1; }
+    name_attach_t *att = name_attach(dpp, QS_CH_DETECTOR, 0);
     if (!att) { perror("detector: name_attach " QS_CH_DETECTOR); return 1; }
+    if (att->chid != chid) { fprintf(stderr, "detector: name_attach used channel %d, not %d\n", att->chid, chid); return 1; }
 
     log_init();
     atomic_store(&g_progress, qs_now_ns());

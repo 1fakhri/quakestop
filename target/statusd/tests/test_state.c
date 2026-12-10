@@ -480,6 +480,20 @@ static void replay_without_event(void)
     CHECK(!qs_sd_busy(&sd));
 }
 
+/* the supervisor's QS_REPLAY_ABORT for a run that never got to replay (no START before it): one
+ * end line, aborted, no event (docs/statusd-protocol.md) */
+static void replay_aborted_before_start(void)
+{
+    setup();
+    qs_replay_status_t ab = replay_msg(QS_REPLAY_ABORT, W0 + MS(100));
+    ab.source = QS_REPLAY_SRC_SUPERVISOR;
+    ab.t0_ns = 0;
+    SEND(ab, W0 + MS(100));
+    CHECK(cap_n == 1 && line_is(0, "{\"type\":\"replay\",\"seq\":0,\"t\":\"1765400000100000000\",\"phase\":\"end\","
+                                   "\"corpus_id\":\"hero-ridgecrest-38457511\",\"aborted\":true}"));
+    CHECK(!qs_sd_busy(&sd) && !sd.ev.open);
+}
+
 static void live_event_and_ring_wraps_at_32(void)
 {
     setup();
@@ -897,6 +911,7 @@ int main(int argc, char **argv)
     TH_RUN(golden_event_lines);
     TH_RUN(budget_math);
     TH_RUN(replay_without_event);
+    TH_RUN(replay_aborted_before_start);
     TH_RUN(live_event_and_ring_wraps_at_32);
     TH_RUN(new_event_closes_the_open_one);
     TH_RUN(settings_flow);

@@ -378,6 +378,7 @@ int qs_sup_rec_status(qs_sup_rec_t *r, const void *msg, size_t len)
         qs_replay_status_t m;
         if (len < sizeof m) return 0;
         memcpy(&m, msg, sizeof m);
+        if (m.source == QS_REPLAY_SRC_SUPERVISOR) return 0;   /* our own prep-failure end, echoed back */
         char id[sizeof m.corpus_id + 1];
         bcopy_str(id, sizeof id, m.corpus_id, sizeof m.corpus_id);
         if (strcmp(id, r->event)) return 0;
@@ -425,6 +426,7 @@ int qs_sup_rec_status(qs_sup_rec_t *r, const void *msg, size_t len)
         a->state = m.u.asset.state;
         a->level = m.u.asset.level;
         a->cmd_level = m.u.asset.cmd_level;
+        a->wd = m.u.asset.wd;
         a->t_cmd_ns = m.u.asset.t_cmd_ns;
         a->t_safe_ns = m.u.asset.t_safe_ns;
         a->t_ns = m.t_ns;
@@ -896,14 +898,21 @@ static int all_safe(const qs_sup_t *s)
     return 1;
 }
 
-/* every asset has reported, at least QS_SUP_HB_FRESH_NS after the new detector's spawn, a state
- * other than protection_degraded: the detector's heartbeats reach it */
-static int assets_fed(const qs_sup_t *s)
+/* every asset has reported, at least QS_SUP_HB_FRESH_NS after the new detector's spawn, a status
+ * with its watchdog clear: the detector's heartbeats reach it. The watchdog flag, not the state: an
+ * asset latched in its safe state (stopped, parked, held) shows that state even with no heartbeats.
+ * 1 fed; 0 and, if why, "asset <id> silent" (no fresh status) or "asset <id> watchdog tripped"
+ * (the id cut to 16 chars, so the reason fits the run note). */
+static int assets_fed(const qs_sup_t *s, char *why, size_t cap)
 {
     const qs_sup_run_t *r = &s->run;
     for (int i = 0; i < s->n_assets; i++) {
         const qs_sup_asrec_t *a = rec_asset(&r->rec, s->assets[i]);
-        if (!a || a->t_ns < r->t_det_wall + QS_SUP_HB_FRESH_NS || a->state == QS_AS_DEGRADED) return 0;
+        int silent = !a || a->t_ns < r->t_det_wall + QS_SUP_HB_FRESH_NS;
+        if (silent || a->wd || a->state == QS_AS_DEGRADED) {
+            if (why) snprintf(why, cap, "asset %.16s %s", s->assets[i], silent ? "silent" : "watchdog tripped");
+            return 0;
+        }
     }
     return 1;
 }
@@ -949,7 +958,16 @@ static void run_step(qs_sup_t *s)
                 const char *who = rm >= 0 && s->ps[rm].alive ? "old station_rm did not exit" :
                                   det >= 0 && s->ps[det].alive ? "old detector did not exit" :
                                   fcx >= 0 && s->ps[fcx].alive ? "old forecaster did not exit" : "old replayer did not exit";
-                if (rm >= 0) s->ps[rm].respawn = 0;
+                if (rm >= 0) {
+                    s->ps[rm].respawn = 0;
+                    /* it did exit (another process did not): back on the old stations, not left down
+                     * while its process line says restarting */
+                    if (!s->ps[rm].alive && s->n_st > 0) spawn_proc(s, rm);
+                    else if (!s->ps[rm].alive && s->ps[rm].state == QS_PROC_RESTARTING) {
+                        s->ps[rm].state = QS_PROC_DEAD;
+                        report(s, rm);
+                    }
+                }
                 if (fcx >= 0) {
                     s->ps[fcx].respawn = 0;
                     if (!s->ps[fcx].alive) spawn_proc(s, fcx);  /* back on the old list, like the detector */
@@ -973,9 +991,14 @@ static void run_step(qs_sup_t *s)
             /* the replayer only once the new detector is up and its heartbeats reach every asset (no
              * protection_degraded line at replay start) */
             uint64_t since = s->now - r->t_phase;
-            int ready = r->abort || r->no_replay || assets_fed(s);
+            char fed_why[40] = "";                       /* "asset <id, 16 max> watchdog tripped" */
+            int ready = r->abort || r->no_replay || assets_fed(s, fed_why, sizeof fed_why);
             if (since >= QS_SUP_DET_SETTLE_NS && ready) enter(s, r->drill && !r->abort && !r->no_replay ? QS_RP_RESET : QS_RP_REPLAY);
-            else if (!ready && since >= QS_SUP_ASSET_WAIT_NS) run_fail(s, "assets protection_degraded after detector restart");
+            else if (!ready && since >= QS_SUP_ASSET_WAIT_NS) {
+                char why[sizeof s->run.note];                /* + " after detector restart": 62 max */
+                snprintf(why, sizeof why, "%s after detector restart", fed_why);
+                run_fail(s, why);
+            }
             break;
         }
         case QS_RP_RESET:
@@ -1091,6 +1114,20 @@ static void run_done(qs_sup_t *s)
     qs_sup_run_t *r = &s->run;
     clear_flat(s);
     r->active = 0;
+    if (!r->no_replay && !r->replayer_pid && s->ops->replay_status) {
+        /* no replayer, so no replay START/END from it: the console still gets the end line (aborted) */
+        qs_replay_status_t m;
+        memset(&m, 0, sizeof m);
+        m.type = QS_ST_REPLAY;
+        m.source = QS_REPLAY_SRC_SUPERVISOR;
+        m.t_ns = s->wall;
+        m.phase = QS_REPLAY_ABORT;
+        m.n_stations = (uint32_t)r->rec.n_st;
+        m.speed = 1.0f;
+        snprintf(m.corpus_id, sizeof m.corpus_id, "%s", r->rec.event);
+        s->ops->replay_status(s->ctx, &m);
+        slog(s, "replay end sent: event=%s aborted before the replayer started", r->rec.event);
+    }
     if (r->failed) slog(s, "run failed event=%s: %s", r->rec.event, r->note);
     else slog(s, "run done event=%s level=%d latency_ms=%.1f aborted=%d", r->rec.event, r->rec.max_level,
               r->rec.max_level ? (double)qs_sup_rec_latency(&r->rec) / 1e6 : 0.0, r->rec.aborted);
@@ -1260,9 +1297,13 @@ int qs_sup_command(qs_sup_t *s, int op, const char *arg, char *detail, size_t dc
         int n = s->ops->event_stations(s->ctx, s->cfg.corpus, s->cfg.drill_event, st, QS_SUP_MAX_ST, &why);
         if (n < 1) { snprintf(detail, dcap, "drill event %.24s: %s", s->cfg.drill_event, why); return QS_SUP_FAIL; }
         if (s->have_baseline && !strcmp(s->baseline.event, s->cfg.drill_event)) {
-            char why[64];
-            duration_check(s, f, &s->baseline, why, sizeof why);       /* a config that cannot hold the faults */
-            if (why[0]) { snprintf(detail, dcap, "%s", why); slog(s, "drill %s refused: %s", arg, why); return QS_SUP_FAIL; }
+            char short_why[64];
+            duration_check(s, f, &s->baseline, short_why, sizeof short_why);   /* a config that cannot hold the faults */
+            if (short_why[0]) {
+                snprintf(detail, dcap, "%s", short_why);
+                slog(s, "drill %s refused: %s", arg, short_why);
+                return QS_SUP_FAIL;
+            }
         }
         qs_sup_drill_t *d = &s->drill;
         memset(d, 0, sizeof *d);

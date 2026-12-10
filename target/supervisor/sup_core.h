@@ -137,11 +137,14 @@ typedef struct {
     void (*process_status)(void *ctx, const qs_process_status_t *m);
     void (*drill_status)(void *ctx, const qs_drill_status_t *m);
     void (*log)(void *ctx, const char *line);
+    /* a replay run that ended before its replayer was spawned (preparation failed, or the operator's
+     * stop): QS_REPLAY_ABORT from QS_REPLAY_SRC_SUPERVISOR, so statusd still sends `replay` end */
+    void (*replay_status)(void *ctx, const qs_replay_status_t *m);
 } qs_sup_ops_t;
 
 /* ---- a run's record, built from the statuses statusd copies to the supervisor ---- */
 typedef struct { uint16_t st; uint32_t seq; uint64_t t_ns; } qs_sup_trrec_t;
-typedef struct { char id[QS_ASSET_ID_MAX]; uint8_t kind, state, level, cmd_level; uint64_t t_cmd_ns, t_safe_ns, t_ns; } qs_sup_asrec_t;
+typedef struct { char id[QS_ASSET_ID_MAX]; uint8_t kind, state, level, cmd_level, wd; uint64_t t_cmd_ns, t_safe_ns, t_ns; } qs_sup_asrec_t;
 typedef struct {
     char     event[QS_SUP_EVENT_MAX];
     uint64_t t_start_wall;            /* the run began: asset safe states must be newer */

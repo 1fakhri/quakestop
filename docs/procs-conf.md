@@ -24,7 +24,7 @@ At most 24 entries. Fields come in any order, with `args=` last (it takes the re
 | `path` | yes | absolute path (< 128 chars) |
 | `prio` | yes | 1..254, set at spawn (`POSIX_SPAWN_SETSCHEDPARAM`) |
 | `policy` | no | `fifo` (default), `rr`, `other` (`POSIX_SPAWN_SETSCHEDULER`) |
-| `uid` / `gid` | no | 0..65535 (default 0; gid defaults to uid). A non-zero value is applied with `POSIX_SPAWN_SETCRED`. QuakeStop's own programs start as root and drop to their `-u` service uid themselves, after they take their channels and real-time threads |
+| `uid` / `gid` | no | 0..65535 (default 0; gid defaults to uid). A non-zero value is applied with `POSIX_SPAWN_SETCRED`. statusd, the forecaster and the replayer start as root and drop to their service uid themselves, after they take their channels and real-time threads; station_rm, the detector and asset_ctl keep root and use `-u` only to decide which senders/writers they accept (see the README, "Where QNX is used") |
 | `restart` | no | `always` (default) or `never`. A `replayer` or `hog` must be `never`, and defaults to it |
 | `optional` | no | `0` (default) or `1`. A missing binary (ENOENT) on an optional entry is reported once (`process` line `state:"dead"`, `optional`, `missing`) and is not retried |
 | `asset` | for role `asset` | the asset id (`--id`), also used for `QS_PC_RESET` and `kill_asset` |
@@ -37,12 +37,14 @@ At most 24 entries. Fields come in any order, with `args=` last (it takes the re
 - **Replay** (statusd's `replay`): the supervisor replies `OK`, `BUSY` (a replay or drill is running) or `BADARG` (bad id, no corpus directory, no `event.conf`, no `.qsr`) at once. Then, without blocking the caller, it works through these steps:
   - It SIGTERMs the old replayer, hog, detector and station_rm (and a forecaster with `{stations}`).
   - It restarts `station_rm` for exactly the event's stations, then the detector (and that forecaster) with them once the devices exist.
-  - It spawns the replayer at least 1.5 s later, and only once every asset has sent a status that is not `protection_degraded` at least 400 ms after the new detector's spawn. That proves the heartbeats reach it, so no replay starts on a degraded line.
+  - It spawns the replayer at least 1.5 s later, and only once every asset has sent a status with its watchdog clear (`wd` 0, not `protection_degraded`) at least 400 ms after the new detector's spawn. That proves the heartbeats reach it, so no replay starts on a degraded line. The watchdog flag is checked, not only the state: an asset still held in its safe state (stopped, parked, held) shows that state even when no heartbeat arrives.
   - statusd has already sent `QS_PC_RESET` before forwarding, and the supervisor does not repeat it.
 
   These intended restarts do not count as restarts, and their process lines say `restarting`, never `dead`. Two cases fail the run, with no replay and a `run failed event=<id>: <why>` log line (for a drill, its end detail):
-  - the assets are still degraded after 6 s: `assets protection_degraded after detector restart`;
-  - the old station_rm (or detector, or a following forecaster) survives SIGTERM and SIGKILL for 5 s: `old station_rm did not exit`, so the replay never runs on the wrong station set. The detector comes back on the old stations.
+  - an asset is still not fed after 6 s. The first such asset is named, with the reason (the id is cut to 16 characters): `asset T2 silent after detector restart` (no status since the detector's spawn + 400 ms) or `asset T2 watchdog tripped after detector restart` (it reports, but no heartbeat reaches it);
+  - the old station_rm (or detector, or a following forecaster) survives SIGTERM and SIGKILL for 5 s: `old station_rm did not exit`, so the replay never runs on the wrong station set. The detector, station_rm and a following forecaster that did exit come back on the old stations (their process lines go from `restarting` to `running`); one that never exits is reported `dead` once it does.
+
+  A replay run that ends before its replayer was spawned (either failure above, a replayer that cannot be spawned, or the operator's `stop` during the preparation) still ends with a `replay` end line: the supervisor sends `QS_REPLAY_ABORT` itself (source `QS_REPLAY_SRC_SUPERVISOR`), so statusd emits `{"type":"replay","phase":"end","corpus_id":<id>,"aborted":true}` with no `start` line before it.
 - **A replay without a START status** (the replayer's status link lost) gets an estimated t0 and is never recorded as a drill baseline.
 - **Stop**: SIGTERM to the replayer and the hog, the flatline injection cleared, and a running drill ended as `fail` "stopped by operator".
 - **Shutdown** (SIGTERM/SIGINT to the supervisor): stops the entries one at a time in reverse table order (SIGTERM, then SIGKILL after 2 s), then exits.

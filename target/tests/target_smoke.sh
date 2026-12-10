@@ -892,9 +892,10 @@ section5() {
             nas=$(sed -n "${ws},${we}p" "$S5/stream" | grep -c '"type":"asset"')
             nst=$(sed -n "${ws},${we}p" "$S5/stream" | grep -c '"type":"state"')
             noff=$(sed -n "${ws},${we}p" "$S5/stream" | grep '"type":"state"' | grep -c '"state":"offline"')
-            [ "$nas" -ge "$NAS5" ] && [ "$noff" = 0 ] \
+            # state lines are statusd's 10 Hz summary: none in the window means the stream stalled
+            [ "$nas" -ge "$NAS5" ] && [ "$nst" -gt 0 ] && [ "$noff" = 0 ] \
                 && ok "telemetry under the hog: $nas asset lines, $nst state lines, no asset offline" \
-                || bad "telemetry under the hog: $nas asset lines (want >= $NAS5), $noff state lines with an offline asset ($nst state lines)"
+                || bad "telemetry under the hog: $nas asset lines (want >= $NAS5), $nst state lines (want > 0), $noff with an offline asset"
         else bad "telemetry under the hog: no qs_hog running/dead process lines on the stream ($W)"; fi
     fi
     grep -q "baseline: clean replay first" "$S5/sup.log" && ok "first drill ran its own clean baseline replay" || bad "first drill: no baseline note"
@@ -958,8 +959,10 @@ fc_case() { # fc_case <label> <kill seq: 0 = no kill>: leaves $TMP/<label>.{det,
         n=0
         while ! grep -q "forecaster: pulse trigger ev=$kill_seq " "$TMP/$label.fc" && [ $n -lt 55 ]; do sleep 1; n=$((n + 1)); done
         if grep -q "forecaster: pulse trigger ev=$kill_seq " "$TMP/$label.fc"; then
-            kill -KILL $fc_pid 2>/dev/null && KILLED=1
-            echo "       forecaster SIGKILLed after the TRIGGER pulse of ev $kill_seq (the decided event)"
+            if kill -KILL $fc_pid 2>/dev/null; then
+                KILLED=1
+                echo "       forecaster SIGKILLed after the TRIGGER pulse of ev $kill_seq (the decided event)"
+            else bad "$label: SIGKILL to the forecaster (pid $fc_pid) failed: it had already exited"; fi
         else bad "$label: the forecaster never logged the TRIGGER pulse of ev $kill_seq"; fi
     else
         sleep 5

@@ -276,6 +276,12 @@ static void op_drill_status(void *ctx, const qs_drill_status_t *m)
     if (g_st_link) qs_link_post(g_st_link, m, sizeof *m);
 }
 
+static void op_replay_status(void *ctx, const qs_replay_status_t *m)
+{
+    (void)ctx;
+    if (g_st_link) qs_link_post(g_st_link, m, sizeof *m);
+}
+
 static void op_log(void *ctx, const char *line)
 {
     (void)ctx;
@@ -283,7 +289,7 @@ static void op_log(void *ctx, const char *line)
 }
 
 static const qs_sup_ops_t OPS = { op_spawn, op_kill, op_event_stations, op_devs_ready, op_inject, op_reset_assets,
-                                  op_process_status, op_drill_status, op_log };
+                                  op_process_status, op_drill_status, op_log, op_replay_status };
 
 static void resend_table(void)
 {

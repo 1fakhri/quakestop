@@ -1,6 +1,6 @@
 # QuakeStop priority layout (QNX 8.0, SCHED_FIFO)
 
-This is the single source for the layout. `QS_TELEMETRY_PRIO` lives in `target/include/qs_proto.h`; the other numbers live in `target/conf/procs.conf` (spawn priority, set by the supervisor with `POSIX_SPAWN_SETSCHEDPARAM`) and in each program's `-p` default. Every receive channel is `_NTO_CHF_FIXED_PRIORITY`, so a server runs at its own priority, never at the sender's.
+This is the single source for the layout. `QS_TELEMETRY_PRIO` lives in `target/include/qs_proto.h`; the other numbers live in `target/conf/procs.conf` (spawn priority, set by the supervisor with `POSIX_SPAWN_SETSCHEDPARAM`) and in each program's `-p` default. Every service channel (qs/detector, qs/asset/<id>, qs/statusd, qs/supervisor, qs/forecaster; not the qs_probe test tool's) is `_NTO_CHF_FIXED_PRIORITY`, so a server runs at its own priority, never at the sender's. station_rm's resource-manager channel (`/dev/qs/station/<id>`) keeps QNX's default client-priority inheritance: its pool threads serve the detector's reads at 60 and the replayer's writes at 50.
 
 The ordering, top to bottom: **decision path 50–60 > supervisor 40 > statusd 30 > telemetry 25 > forecaster 20 > statusd wave reader 18 > qs_hog 15 > log threads 10.**
 
