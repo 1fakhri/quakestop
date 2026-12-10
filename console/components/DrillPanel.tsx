@@ -1,0 +1,216 @@
+"use client";
+// Drills: the picker (primary action "Run drill"), a running drill's progress, the faults it injected as the target's
+// own lines show them, and the drill log. The supervisor on QNX runs and judges every drill; nothing here simulates one.
+import { useEffect, useState } from "react";
+import * as Popover from "@radix-ui/react-popover";
+import { CaretRightIcon, CheckIcon, CircleIcon, CircleNotchIcon, StopIcon } from "@phosphor-icons/react";
+import type { DrillName, DrillView } from "@/lib/types";
+import { DRILLS, DRILL_LABEL, faultRows, progressOf, type FaultRow, type StepState } from "@/lib/drills";
+import { fmtWhen } from "@/lib/validation";
+import { Button, Kbd } from "./ui";
+import { StatusIcon, iconWeight } from "./Status";
+
+export type CmdResult = { ok: boolean; status: number; error?: string; detail?: string };
+
+/** Plain words for a refused drill; E_BUSY carries statusd's detail inline. */
+export function refusal(r: CmdResult): string {
+  if (r.status === 0) return "The bridge is not reachable.";
+  if (r.status === 503) return "The QNX target is not connected.";
+  if (r.error === "E_BUSY") {
+    if (r.detail === "no supervisor") return "The target refused the drill: no supervisor is running (E_BUSY).";
+    return `The target is busy: ${r.detail ?? "a replay or drill is running"} (E_BUSY).`;
+  }
+  if (r.error === "E_ARG") return `The target refused this drill (E_ARG${r.detail ? `: ${r.detail}` : ""}).`;
+  return `The drill was refused (${r.error ?? `HTTP ${r.status}`}${r.detail ? `: ${r.detail}` : ""}).`;
+}
+
+export function DrillPicker({ blocked, drillEvent, durationS, onRun }: { blocked?: string; drillEvent: string; durationS: number; onRun: (name: DrillName) => Promise<CmdResult> }) {
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState<DrillName | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const onOpen = () => !blocked && setOpen(true);
+    window.addEventListener("qs:open-drill", onOpen);
+    if (typeof window !== "undefined" && window.location.hash === "#drill" && !blocked) {
+      setOpen(true);
+      history.replaceState(null, "", window.location.pathname);
+    }
+    return () => window.removeEventListener("qs:open-drill", onOpen);
+  }, [blocked]);
+
+  const pick = async (name: DrillName) => {
+    setBusy(name);
+    setError(null);
+    const r = await onRun(name);
+    setBusy(null);
+    setOpen(false);
+    if (!r.ok) setError(refusal(r));
+  };
+
+  return (
+    <div className="flex flex-col items-start gap-1 sm:items-end">
+      <Popover.Root open={open} onOpenChange={setOpen}>
+        <Popover.Trigger asChild>
+          <Button variant="primary" disabled={!!blocked} aria-keyshortcuts="D" aria-describedby={blocked ? "drill-why" : undefined}>
+            Run drill
+            <CaretRightIcon size={12} weight={iconWeight(12)} aria-hidden />
+          </Button>
+        </Popover.Trigger>
+        <Popover.Portal>
+          <Popover.Content align="end" sideOffset={8} collisionPadding={12} className="z-50 w-[min(460px,calc(100vw-24px))] rounded-panel border border-hairline bg-raised">
+            <div className="flex items-center gap-2 border-b border-divider px-4 py-3">
+              <p className="text-body font-medium text-ink">Run a fault drill</p>
+              <span className="ml-auto flex items-center gap-1 text-micro text-ink-3"><Kbd>D</Kbd> opens · <Kbd>Esc</Kbd> closes</span>
+            </div>
+            <p className="px-4 pt-3 text-body text-ink-2">
+              Replays <span className="font-mono text-ink">{drillEvent}</span> with the fault, after a clean baseline replay of it (reused when the last clean one is recent). Each replay runs <span className="font-mono text-ink">{durationS} s</span>.
+            </p>
+            <ul className="py-2">
+              {DRILLS.map((d) => (
+                <li key={d.id}>
+                  <button
+                    type="button"
+                    onClick={() => void pick(d.id)}
+                    disabled={busy !== null}
+                    className="flex w-full items-start gap-3 px-4 py-2 text-left hover:bg-white/5 focus-visible:bg-white/5 disabled:opacity-60"
+                  >
+                    <span className="min-w-0 flex-1">
+                      <span className="block text-body font-medium text-ink">{d.label}</span>
+                      <span className="block text-body text-ink-2">{d.fault}</span>
+                    </span>
+                    <span className="shrink-0 font-mono text-micro text-ink-3">{busy === d.id ? "Starting…" : d.id}</span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </Popover.Content>
+        </Popover.Portal>
+      </Popover.Root>
+      {blocked && <p id="drill-why" className="text-body text-ink-3">{blocked}</p>}
+      {error && (
+        <p role="alert" className="flex max-w-[52ch] items-start gap-1.5 text-body text-ink">
+          <StatusIcon kind="fault" size={14} className="mt-0.5" />
+          {error}
+        </p>
+      )}
+    </div>
+  );
+}
+
+const STEP_TEXT: Record<StepState, string> = {
+  reused: "reused",
+  waiting: "waiting",
+  preparing: "preparing",
+  running: "running",
+  done: "done",
+  aborted: "aborted",
+};
+function StepMark({ state }: { state: StepState }) {
+  if (state === "done" || state === "reused") return <CheckIcon size={14} weight={iconWeight(14)} className="shrink-0 text-ink" aria-hidden />;
+  if (state === "running" || state === "preparing") return <CircleNotchIcon size={14} weight={iconWeight(14)} className="shrink-0 text-ink-2" aria-hidden />;
+  if (state === "aborted") return <StatusIcon kind="fault" size={14} />;
+  return <CircleIcon size={14} weight={iconWeight(14)} className="shrink-0 text-ink-off" aria-hidden />;
+}
+
+const capital = (x: string) => x.charAt(0).toUpperCase() + x.slice(1);
+
+export function DrillProgress({ drill: d, nowT, onStop, readOnly }: { drill: DrillView; nowT?: string; onStop?: () => void; readOnly?: boolean }) {
+  const p = progressOf(d, nowT);
+  const steps: { label: string; state: StepState; note?: string }[] = [
+    { label: "Baseline replay, no fault", state: p.baseline.state, note: p.baseline.state === "reused" && p.baseline.ageS !== undefined ? `clean replay ${p.baseline.ageS} s before the drill` : undefined },
+    { label: "Replay with the fault", state: p.faulted.state },
+    { label: "Verdict from the supervisor", state: p.faulted.state === "done" ? "running" : "waiting" },
+  ];
+  return (
+    <section data-testid="drill-progress" aria-label="Drill in progress" className="flex flex-col gap-3">
+      <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+        <p className="flex items-center gap-2 text-em font-medium text-ink">
+          <CircleNotchIcon size={16} weight={iconWeight(16)} className="shrink-0 text-ink-2" aria-hidden />
+          {p.now}
+          {p.elapsedS !== undefined && <span className="font-mono text-ink-2">· {Math.floor(p.elapsedS)} s</span>}
+        </p>
+        {!readOnly && onStop && (
+          // read-only at phone width, like the picker
+          <span className="hidden md:ml-auto md:block">
+            <Button size="sm" onClick={onStop}>
+              <StopIcon size={12} weight={iconWeight(12)} aria-hidden />
+              Stop drill
+            </Button>
+          </span>
+        )}
+      </div>
+      <p className="text-body text-ink-2">
+        {d.start_detail ? capital(d.start_detail) : "Baseline: not stated by the target"}
+        {p.corpusId && <> · replaying <span className="font-mono text-ink">{p.corpusId}</span></>}
+      </p>
+      <ol className="flex flex-col gap-1.5 text-body">
+        {steps.map((s) => (
+          <li key={s.label} className="flex items-center gap-2">
+            <StepMark state={s.state} />
+            <span className={s.state === "waiting" ? "text-ink-3" : "text-ink"}>{s.label}</span>
+            <span className="text-ink-3">· {s.note ?? STEP_TEXT[s.state]}</span>
+          </li>
+        ))}
+      </ol>
+    </section>
+  );
+}
+
+const FAULT_KIND = { scheduled: "normal", seen: "safe", failed: "fault", "not-seen": "normal" } as const;
+export function FaultList({ drill: d }: { drill: DrillView }) {
+  const rows: FaultRow[] = faultRows(d);
+  return (
+    <div>
+      <p className="label-micro mb-1.5">{d.name === "all" ? "Faults · four in one replay" : "Fault"}</p>
+      <ul data-testid="drill-faults" className="flex flex-col divide-y divide-divider border-y border-divider text-body">
+        {rows.map((r) => (
+          <li key={r.fault} className="flex items-start gap-2 py-1.5">
+            <StatusIcon kind={FAULT_KIND[r.state]} size={14} className="mt-0.5" />
+            <span className="w-[112px] shrink-0 text-ink sm:w-[136px]">{DRILL_LABEL[r.fault]}</span>
+            <span className={`min-w-0 ${r.state === "failed" ? "text-ink" : "text-ink-2"}`}>
+              {r.state === "failed" ? <>failed: <span className="font-mono">{r.text}</span></> : r.text}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+const RESULT: Record<DrillView["status"], { kind: "normal" | "safe" | "fault"; label: string }> = {
+  running: { kind: "normal", label: "Running" },
+  pass: { kind: "safe", label: "Pass" },
+  fail: { kind: "fault", label: "Fail" },
+  lost: { kind: "fault", label: "No result" },
+};
+
+export function DrillLog({ drills, selected, onSelect }: { drills: DrillView[]; selected?: string; onSelect: (id: string) => void }) {
+  return (
+    <ul className="-mx-4 flex flex-col">
+      {drills.map((d) => {
+        const r = RESULT[d.status];
+        return (
+          <li key={d.id}>
+            <button
+              type="button"
+              onClick={() => onSelect(d.id)}
+              aria-current={d.id === selected ? "true" : undefined}
+              className={`flex w-full items-start gap-3 px-4 py-2 text-left hover:bg-white/5 focus-visible:bg-white/5 ${d.id === selected ? "bg-white/[0.04]" : ""}`}
+            >
+              <span className="mt-0.5">{d.status === "running" ? <CircleNotchIcon size={14} weight={iconWeight(14)} className="text-ink-2" aria-hidden /> : <StatusIcon kind={r.kind} size={14} />}</span>
+              <span className="min-w-0 flex-1">
+                <span className="flex flex-wrap items-baseline gap-x-2">
+                  <span className="text-body font-medium text-ink">{DRILL_LABEL[d.name] ?? d.name}</span>
+                  <span className="text-body text-ink-2">{r.label}</span>
+                  <span className="ml-auto font-mono text-body text-ink-3">{fmtWhen(d.started_at ?? d.ended_at)}</span>
+                </span>
+                <span className="block truncate font-mono text-body text-ink-3">{d.detail ?? d.lost_reason ?? d.start_detail ?? ""}</span>
+              </span>
+            </button>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}

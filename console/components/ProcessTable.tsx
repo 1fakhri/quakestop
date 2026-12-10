@@ -1,0 +1,121 @@
+"use client";
+// The supervisor's process table, straight from QNX via statusd `process` lines: name, PID, priority, policy, state,
+// restarts, last restart. Roles and restart policy come from the shipped procs.conf (a process line carries neither).
+import type { ProcessLine } from "@/lib/types";
+import type { ProcsInfo } from "@/lib/procs";
+import { procRow, roleLabel, sortProcs, type ProcRow } from "@/lib/drills";
+import { fmtClock, nsToMs } from "@/lib/format";
+import { StatusIcon, STATUS_TINT } from "./Status";
+import { Skel } from "./ui";
+
+function StatePill({ row }: { row: ProcRow }) {
+  return (
+    <span data-status={row.kind} className={`inline-flex min-h-5 items-center gap-1.5 rounded-full px-2 ${STATUS_TINT[row.kind]} ${row.kind === "normal" ? "text-ink-2" : "text-ink"}`}>
+      <StatusIcon kind={row.kind} size={12} />
+      <span>{row.label}</span>
+    </span>
+  );
+}
+
+function Tags({ row }: { row: ProcRow }) {
+  if (row.tags.length === 0) return null;
+  return (
+    <>
+      {row.tags.map((t) => (
+        <span key={t} className={`ml-1.5 inline-flex h-5 items-center rounded-full border px-2 text-micro ${t.startsWith("restart storm") ? "border-serious/50 text-ink" : "border-hairline text-ink-3"}`}>
+          {t}
+        </span>
+      ))}
+    </>
+  );
+}
+
+const lastRestart = (p: ProcessLine) => (p.last_restart ? fmtClock(nsToMs(p.last_restart)) : "–");
+const HEAD = ["Process", "PID", "Priority", "Policy", "State", "Restarts", "Last restart"];
+
+export function ProcessTable({ processes, procs, loading = false, stale = false }: {
+  processes: ProcessLine[]; procs?: ProcsInfo; loading?: boolean; stale?: boolean;
+}) {
+  if (loading) {
+    return (
+      <div aria-busy="true" aria-label="Loading the process table" className="flex flex-col gap-2">
+        {Array.from({ length: 9 }, (_, i) => (
+          <Skel key={i} className="h-7 w-full" />
+        ))}
+      </div>
+    );
+  }
+  if (processes.length === 0) {
+    return (
+      <p className="text-body text-ink-2">
+        No process table from the target yet. The supervisor sends it when it starts, and statusd repeats it to every new connection; if it stays empty, the supervisor is not running.
+      </p>
+    );
+  }
+  const conf = new Map((procs?.procs ?? []).map((c) => [c.name, c]));
+  const rows = sortProcs(processes).map((p) => procRow(p, conf.get(p.name)));
+  return (
+    <div className={stale ? "opacity-60 grayscale" : ""}>
+      <ul aria-label="Processes" className="flex flex-col divide-y divide-divider text-body sm:hidden">
+        {rows.map((row) => {
+          const p = row.p;
+          return (
+            <li key={p.name} className="flex flex-col gap-1 py-2.5">
+              <div className="flex items-baseline gap-2">
+                <span className="min-w-0 truncate font-mono text-ink">{p.name}</span>
+                <span className="ml-auto font-mono text-ink">
+                  {p.prio} <span className="text-micro text-ink-2">{p.policy}</span>
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-y-1">
+                <StatePill row={row} />
+                <Tags row={row} />
+              </div>
+              <p className="text-ink-3">
+                {roleLabel(p.name, row.conf) ?? "process"} · pid <span className="font-mono text-ink-2">{p.pid || "–"}</span> · restarts <span className="font-mono text-ink-2">{p.restarts}</span>
+                {p.last_restart ? <> · last <span className="font-mono text-ink-2">{lastRestart(p)}</span></> : null}
+              </p>
+            </li>
+          );
+        })}
+      </ul>
+      <table className="hidden w-full border-collapse text-body sm:table">
+        <caption className="sr-only">QNX processes from the supervisor, by scheduling priority</caption>
+        <thead>
+          <tr className="text-left">
+            {HEAD.map((h, i) => (
+              <th key={h} scope="col" className={`label-micro h-7 whitespace-nowrap border-b border-hairline font-medium ${i === 0 ? "pr-2" : "px-2"} ${[1, 2, 5, 6].includes(i) ? "text-right" : ""}`}>
+                {h}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((row) => {
+            const p = row.p;
+            const role = roleLabel(p.name, row.conf);
+            return (
+              <tr key={p.name} className="border-b border-divider">
+                <td className="py-1.5 pr-2">
+                  <span className="block font-mono text-ink">{p.name}</span>
+                  {role && <span className="block whitespace-nowrap text-micro text-ink-3">{role}</span>}
+                </td>
+                <td className="px-2 text-right font-mono text-ink-2">{p.pid || "–"}</td>
+                <td className="px-2 text-right font-mono text-ink">{p.prio}</td>
+                <td className="px-2 font-mono text-ink-2">{p.policy}</td>
+                <td className="px-2 py-1.5">
+                  <div className="flex flex-wrap items-center gap-y-1">
+                    <StatePill row={row} />
+                    <Tags row={row} />
+                  </div>
+                </td>
+                <td className={`px-2 text-right font-mono ${p.restarts > 0 ? "text-ink" : "text-ink-2"}`}>{p.restarts}</td>
+                <td className="pl-2 text-right font-mono text-ink-2">{lastRestart(p)}</td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
+  );
+}

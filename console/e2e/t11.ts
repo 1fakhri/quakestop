@@ -191,7 +191,7 @@ try {
   {
     const real = await (await fetch(`${BRIDGE}/api/events/${encodeURIComponent(eventId)}`)).json();
     const quiet = { ...real, id: "ev-mock-quiet", decision: undefined, commands: [], forecast: [], final_level: 0, escalated_by_ai: false, budget: { wave_s: real.budget?.wave_s, link_ms: real.budget?.link_ms }, picks: real.picks?.slice(0, 1) };
-    const escalated = { ...real, id: "ev-mock-escalated", decision: { ...real.decision, level: 1 }, final_level: 2, escalated_by_ai: true, forecast: [{ est_mmi: 6.9, model: "gbm-onnx v1", changed: true }] };
+    const escalated = { ...real, id: "ev-mock-escalated", decision: { ...real.decision, level: 1 }, final_level: 2, escalated_by_ai: true, forecast: [{ est_mmi: 6.9, model: "gbm-c v1", changed: true }] };
     for (const [name, ev] of [["mock-event-nodecision", quiet], ["mock-event-escalated", escalated]] as const) {
       const c = await ctx("1440");
       await c.route(new RegExp(`:4311/api/events/${ev.id}$`), (r) => r.fulfill({ json: ev }));

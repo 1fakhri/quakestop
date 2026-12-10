@@ -276,7 +276,7 @@ const stopEvent: StoredEvent = {
   picks: [{ station: "CI.SRT", t: T(0) }, { station: "CI.LRL", t: T(1.87) }],
   vote: { k: 2, n: 3, stations: ["CI.SRT", "CI.LRL"] },
   decision: { t: T(1.873), mode: "vote", level: 1, intensity: 4.2 },
-  forecast: [{ est_mmi: 6.9, model: "gbm-onnx v1", changed: true }],
+  forecast: [{ est_mmi: 6.9, model: "gbm-c v1", changed: true }],
   commands: [{ asset_id: "T1", t_cmd: T(1.8732), t_safe: T(19) }, { asset_id: "D-CEN", t_cmd: T(1.8734), state: "protection_degraded" }],
   budget: { wave_s: 2.32, link_ms: 120, vote_s: 1.873, decide_to_cmd_us: { T1: 196, "D-CEN": 266 }, decide_to_cmd_us_worst: 266, warning_s: 6.4 },
   final_level: 2, escalated_by_ai: true, settings_rev: 3,
@@ -293,7 +293,7 @@ describe("EventTimeline", () => {
   });
 
   it("says 'no change' when the forecast did not escalate", () => {
-    render(<EventTimeline event={{ ...stopEvent, escalated_by_ai: false, final_level: 1, forecast: [{ est_mmi: 3.1, model: "gbm-onnx v1", changed: false }] }} waves={null} wavesStatus="loading" stations={hello.stations} />);
+    render(<EventTimeline event={{ ...stopEvent, escalated_by_ai: false, final_level: 1, forecast: [{ est_mmi: 3.1, model: "gbm-c v1", changed: false }] }} waves={null} wavesStatus="loading" stations={hello.stations} />);
     expect(screen.getByTestId("timeline-ai")).toHaveTextContent(/no change/i);
     expect(screen.getByTestId("timeline-ai")).not.toHaveTextContent(/escalated by AI/i);
   });

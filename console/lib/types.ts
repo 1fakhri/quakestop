@@ -128,11 +128,43 @@ export interface ProcessLine extends WireLine {
   policy: string;
   state: "running" | "dead" | "restarting" | "backoff";
   restarts: number;
+  /** wall ns of the last restart */
+  last_restart?: string;
+  /** while restarting / in backoff: the delay before the next start */
+  backoff_ms?: number;
+  /** 5 restarts within 30 s */
+  storm?: true;
+  optional?: true;
+  /** an optional binary that is not installed */
+  missing?: true;
+}
+
+export type DrillName = "cpu_hog" | "kill_forecaster" | "flatline_station" | "kill_asset" | "all";
+export type FaultName = Exclude<DrillName, "all">;
+/** bridge/types.ts DrillRecord, as the console reads it. */
+export interface DrillView {
+  id: string;
+  name: DrillName;
+  status: "running" | "pass" | "fail" | "lost";
+  started_at?: number;
+  t_start?: string;
+  start_detail?: string;
+  baseline: "first" | "reused" | "unknown";
+  baseline_age_s?: number;
+  ended_at?: number;
+  t_end?: string;
+  detail?: string;
+  lost_reason?: string;
+  replays: { corpus_id?: string; started_t: string; ended_t?: string; event_id?: string; aborted?: true }[];
+  observed: { fault: FaultName; t: string; what: string }[];
+  link?: { baseline_id: string; drilled_id: string } | { error: string };
+  dev_fixture?: true;
 }
 
 export type BridgeMsg =
   | ({ kind: "conn" } & ConnInfo)
-  | { kind: "state"; state: StateLine | null; hello: Hello | null }
+  | { kind: "state"; state: StateLine | null; hello: Hello | null; replaying?: boolean }
+  | { kind: "drill"; drill: unknown }
   | { kind: "event"; event: StoredEvent }
   | { kind: "run"; run: unknown }
   | { kind: "settings"; settings: Record<string, unknown> | null; settings_hash: string; settings_rev?: number; rejected_rev?: number; detail?: string; from_hello?: true }

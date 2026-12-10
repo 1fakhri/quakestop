@@ -1,7 +1,7 @@
 import Database from "better-sqlite3";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
-import type { StoredEvent, ValidationRun } from "./types.ts";
+import type { DrillRecord, StoredEvent, ValidationRun } from "./types.ts";
 
 export class Store {
   private db: Database.Database;
@@ -12,6 +12,7 @@ export class Store {
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS events (id TEXT PRIMARY KEY, json TEXT NOT NULL, started_at REAL NOT NULL DEFAULT 0);
       CREATE TABLE IF NOT EXISTS runs (id TEXT PRIMARY KEY, settings_hash TEXT NOT NULL, json TEXT NOT NULL, started_at REAL NOT NULL DEFAULT 0);
+      CREATE TABLE IF NOT EXISTS drills (id TEXT PRIMARY KEY, json TEXT NOT NULL, started_at REAL NOT NULL DEFAULT 0);
     `);
   }
 
@@ -66,6 +67,34 @@ export class Store {
   }
   runSettingsHash(id: string): string | undefined {
     return (this.db.prepare("SELECT settings_hash FROM runs WHERE id = ?").get(id) as { settings_hash: string } | undefined)?.settings_hash;
+  }
+  /** Drill results (bridge/drills.ts), upserted by id as the drill progresses. */
+  saveDrill(d: DrillRecord): void {
+    const t = d.started_at ?? d.ended_at ?? 0;
+    this.db
+      .prepare("INSERT INTO drills (id, json, started_at) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET json = excluded.json, started_at = excluded.started_at")
+      .run(d.id, JSON.stringify(d), t);
+  }
+  getDrill(id: string): DrillRecord | undefined {
+    const r = this.db.prepare("SELECT json FROM drills WHERE id = ?").get(id) as { json: string } | undefined;
+    return r && JSON.parse(r.json);
+  }
+  listDrills(limit = 100): DrillRecord[] {
+    const rows = this.db.prepare("SELECT json FROM drills ORDER BY started_at DESC, rowid DESC LIMIT ?").all(limit) as { json: string }[];
+    return rows.map((r) => JSON.parse(r.json));
+  }
+  /** Drills still "running" from a bridge that stopped can never see their end line: mark them lost. */
+  abandonDrills(): number {
+    let n = 0;
+    for (const r of this.db.prepare("SELECT json FROM drills").all() as { json: string }[]) {
+      const d = JSON.parse(r.json) as DrillRecord;
+      if (d.status !== "running") continue;
+      d.status = "lost";
+      d.lost_reason = "the bridge stopped during the drill";
+      this.saveDrill(d);
+      n++;
+    }
+    return n;
   }
   close(): void {
     this.db.close();

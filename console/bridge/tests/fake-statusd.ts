@@ -18,6 +18,25 @@ export interface Script {
   warning_s?: number | null;
 }
 
+/** A scripted drill (docs/procs-conf.md "Drills"): baseline replay (unless reused), the faulted replay, then the verdict. */
+export interface DrillScript {
+  corpus_id?: string;
+  baseline: "first" | "reused";
+  reused_age_s?: number;
+  result: "pass" | "fail";
+  detail: string;
+  /** decision latency (first trigger -> decision), ms, of the baseline and of the drilled run */
+  base_latency_ms?: number;
+  drilled_latency_ms?: number;
+  /** decision levels of the two runs (default 2) */
+  base_level?: 0 | 1 | 2;
+  drilled_level?: 0 | 1 | 2;
+  /** never send the end line */
+  hang?: boolean;
+  /** ms between steps (default 5) */
+  stepMs?: number;
+}
+
 export interface FakeOptions {
   token: string;
   port?: number;
@@ -28,6 +47,7 @@ export interface FakeOptions {
   source?: string;
   /** the detector refuses every settings revision: the old object comes back with rejected_rev + detail */
   rejectSettings?: string;
+  drill?: DrillScript;
 }
 
 export interface FakeStatusd {
@@ -51,6 +71,7 @@ export async function startFake(opts: FakeOptions): Promise<FakeStatusd> {
   let nAuthFail = 0;
   let evCounter = 0;
   let rev = 0;
+  let drilling = false;
 
   const line = (type: string, body: Record<string, unknown>) =>
     JSON.stringify({ type, seq: seq++, t: String(Date.now() * 1_000_000), ...body }) + "\n";
@@ -59,6 +80,39 @@ export async function startFake(opts: FakeOptions): Promise<FakeStatusd> {
     const l = line(type, body);
     for (const s of authed) s.write(l);
   };
+
+  const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  /** one replay inside a drill: replay start, decision, event, replay end. Times in wall ns from Date.now(). */
+  async function drillReplay(cid: string, latencyMs: number, level: 0 | 1 | 2, step: number): Promise<string> {
+    const eid = `ev-${++evCounter}`;
+    const t0 = BigInt(Date.now()) * 1_000_000n;
+    const trig = t0 + 2_000_000_000n;
+    const dec = trig + BigInt(Math.round(latencyMs * 1e6));
+    broadcast("replay", { phase: "start", corpus_id: cid });
+    await wait(step);
+    if (level > 0) broadcast("decision", { event_id: eid, level, mode: "vote", est_mmi: 6, t_decision: String(dec) });
+    const ev = {
+      id: eid, source: "replay", corpus_id: cid, started_at: Number(trig / 1_000_000n),
+      picks: [{ station: "CI.SRT", t: String(trig) }, { station: "CI.WBM", t: String(trig + 800_000_000n) }],
+      ...(level > 0 ? { decision: { t: String(dec), mode: "vote", level, intensity: 6 } } : {}),
+      commands: level > 0 ? [{ asset_id: "T1", t_cmd: String(dec + 200_000n), t_safe: String(dec + 17_000_000_000n) }, { asset_id: "D-CEN", t_cmd: String(dec + 260_000n), t_safe: String(dec + 320_000_000n) }] : [],
+      final_level: level,
+    };
+    broadcast("event", { id: eid, event: ev });
+    broadcast("replay", { phase: "end", event_id: eid, corpus_id: cid });
+    await wait(step);
+    return eid;
+  }
+  async function runDrill(name: string, d: DrillScript) {
+    const step = d.stepMs ?? 5;
+    const cid = d.corpus_id ?? "hero-x";
+    broadcast("drill", { phase: "start", name, detail: d.baseline === "first" ? "baseline: clean replay first" : `baseline: reused (clean replay ${d.reused_age_s ?? 0} s ago)` });
+    await wait(step);
+    if (d.baseline === "first") await drillReplay(cid, d.base_latency_ms ?? 1873, d.base_level ?? 2, step);
+    await drillReplay(cid, d.drilled_latency_ms ?? d.base_latency_ms ?? 1873, d.drilled_level ?? 2, step);
+    if (d.hang) return;
+    broadcast("drill", { phase: "end", name, result: d.result, detail: d.detail });
+  }
 
   const server = net.createServer((sock) => {
     socks.add(sock);
@@ -107,6 +161,25 @@ export async function startFake(opts: FakeOptions): Promise<FakeStatusd> {
         }
         received.push(msg);
         const ok = { ok: true, ...(msg.req ? { req: msg.req } : {}) };
+        if (msg.cmd === "drill") {
+          if (drilling) {
+            sock.write(line("reply", { ...ok, ok: false, error: "E_BUSY", detail: "a replay or drill is running" }));
+            continue;
+          }
+          const d = opts.drill;
+          if (!d) {
+            sock.write(line("reply", { ...ok, ok: false, error: "E_BUSY", detail: "no supervisor" }));
+            continue;
+          }
+          sock.write(line("reply", ok));
+          drilling = true;
+          void runDrill(msg.args[0], d).finally(() => (drilling = d.hang === true));
+          continue;
+        }
+        if (msg.cmd === "replay" && drilling) {
+          sock.write(line("reply", { ...ok, ok: false, error: "E_BUSY", detail: "a replay or drill is running" }));
+          continue;
+        }
         if (msg.cmd === "replay") {
           const sc = opts.replays?.[msg.args?.[0]];
           if (!sc) {

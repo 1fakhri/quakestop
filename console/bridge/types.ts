@@ -45,6 +45,81 @@ export interface StoredEvent {
   [k: string]: unknown;
 }
 
+/** A `process` line after the bridge's shape check (docs/statusd-protocol.md). */
+export interface ProcessLine extends Line {
+  type: "process";
+  name: string;
+  pid: number;
+  prio: number;
+  policy: "FIFO" | "RR" | "OTHER";
+  state: "running" | "dead" | "restarting" | "backoff";
+  restarts: number;
+  last_restart?: string;
+  backoff_ms?: number;
+  storm?: true;
+  optional?: true;
+  missing?: true;
+}
+
+export type DrillName = "cpu_hog" | "kill_forecaster" | "flatline_station" | "kill_asset" | "all";
+export type FaultName = Exclude<DrillName, "all">;
+
+/** A `drill` line after the bridge's shape check. */
+export interface DrillLine extends Line {
+  type: "drill";
+  phase: "start" | "end";
+  name: DrillName;
+  result?: "pass" | "fail";
+  detail?: string;
+}
+
+/** One replay the supervisor ran inside a drill (from `replay` lines between the drill's start and end). */
+export interface DrillReplay {
+  corpus_id?: string;
+  /** wall ns of the `replay start` line */
+  started_t: string;
+  ended_t?: string;
+  /** statusd's event id for this replay (from `replay end`) */
+  event_id?: string;
+  aborted?: true;
+}
+
+/** A fault seen in the target's own lines while the faulted run was going (process restarts, health flags). */
+export interface DrillObservation {
+  fault: FaultName;
+  /** wall ns of the line that showed it */
+  t: string;
+  what: string;
+}
+
+/**
+ * One drill as the bridge saw it. The supervisor's verdict (`status` pass/fail, `detail`) is authoritative;
+ * `link` names the two event records (clean baseline, drilled run) the console compares, or why it could not.
+ * "lost": no end line ever came (the bridge stopped, or a new drill started first).
+ */
+export interface DrillRecord {
+  id: string;
+  name: DrillName;
+  status: "running" | "pass" | "fail" | "lost";
+  /** unix ms of the start line (target clock); absent when the bridge saw only the end line */
+  started_at?: number;
+  t_start?: string;
+  /** the start line's detail: "baseline: clean replay first" or "baseline: reused (clean replay N s ago)" */
+  start_detail?: string;
+  baseline: "first" | "reused" | "unknown";
+  baseline_age_s?: number;
+  ended_at?: number;
+  t_end?: string;
+  /** the end line's detail: numbers first, then the first failed check */
+  detail?: string;
+  /** why a "lost" drill has no verdict */
+  lost_reason?: string;
+  replays: DrillReplay[];
+  observed: DrillObservation[];
+  link?: { baseline_id: string; drilled_id: string } | { error: string };
+  dev_fixture?: true;
+}
+
 export interface ConnInfo {
   status: "connected" | "disconnected" | "auth_failed";
   retry_in_ms?: number;

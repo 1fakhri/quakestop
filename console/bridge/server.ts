@@ -8,7 +8,8 @@ import { StatusdClient } from "./statusd-client.ts";
 import { ID_RE, MAX_LINE, validateCommand } from "./validate.ts";
 import { runValidation as runSet, DEFAULT_CORPUS_DIR, loadSet, settingsHash } from "./runner.ts";
 import { CORPUS_ID_RE, STATION_RE, QsrError, corpusDetail, findQsr, listCorpus, readQsrZ50, roundTrace } from "./corpus.ts";
-import type { ConnInfo, Hello, Line, StateLine, ValidationRun } from "./types.ts";
+import { DrillTracker, drillOf, processOf } from "./drills.ts";
+import type { ConnInfo, DrillRecord, Hello, Line, ProcessLine, StateLine, ValidationRun } from "./types.ts";
 
 export interface BridgeOptions {
   statusdAddr: string; // host:port of statusd
@@ -90,6 +91,8 @@ export async function startBridge(opts: BridgeOptions): Promise<Bridge> {
   const store = new Store(opts.dbPath ?? DEFAULT_DB);
   const abandoned = store.abandonRunning();
   if (abandoned) log(`closed ${abandoned} validation run(s) left running by a previous bridge`);
+  const lostDrills = store.abandonDrills();
+  if (lostDrills) log(`marked ${lostDrills} drill(s) left running by a previous bridge as lost`);
   const client = new StatusdClient({ addr: opts.statusdAddr, token, backoffMinMs: opts.backoffMinMs, backoffMaxMs: opts.backoffMaxMs, connectTimeoutMs: opts.connectTimeoutMs, log });
   const consoleKey = consoleKeyFromToken(token);
   const wss = new WebSocketServer({
@@ -106,11 +109,19 @@ export async function startBridge(opts: BridgeOptions): Promise<Bridge> {
     const data = JSON.stringify(msg);
     for (const ws of wss.clients) if (ws.readyState === WebSocket.OPEN) ws.send(data);
   };
-  const stateMsg = () => ({ kind: "state", state: client.lastState ?? null, hello: client.lastHello ?? null });
+  /** a replay is running on the target (replay start .. end lines; unknown after a reconnect until the next one) */
+  let replaying = false;
+  const stateMsg = () => ({ kind: "state", state: client.lastState ?? null, hello: client.lastHello ?? null, replaying });
 
   client.on("conn", (c) => {
     lastConn = c;
     broadcast({ kind: "conn", ...c });
+  });
+  // a statusd restart (new boot_id) ends whatever replay the old one reported
+  let bootId: string | undefined;
+  client.on("hello", (h) => {
+    if (bootId !== undefined && h.boot_id !== bootId) replaying = false;
+    bootId = h.boot_id;
   });
   client.on("hello", () => broadcast(stateMsg()));
   // active settings: from hello (no revision yet), then every `settings` line; replayed to new consoles
@@ -141,9 +152,17 @@ export async function startBridge(opts: BridgeOptions): Promise<Bridge> {
     wavePending = [];
     broadcast({ kind: "wave", waves });
   };
-  // latest process line per name, replayed to every new console connection (the priority map)
-  const processes = new Map<string, Line>();
+  // latest process line per name, replayed to every new console connection (the priority map, Processes & drills)
+  const processes = new Map<string, ProcessLine>();
   client.on("hello", () => processes.clear());
+  // drills: tracked from start to end line, persisted, sent as kind:"drill" (never as raw lines)
+  const drills = new DrillTracker({
+    store,
+    processes: () => processes,
+    devFixture: () => client.lastHello?.source === "dev-fixture",
+    onChange: (d: DrillRecord) => broadcast({ kind: "drill", drill: d }),
+    log,
+  });
   client.on("line", (l: Line) => {
     if (l.type === "wave") {
       const w = waveOf(l);
@@ -153,7 +172,27 @@ export async function startBridge(opts: BridgeOptions): Promise<Bridge> {
       waveTimer ??= setTimeout(flushWaves, WAVE_FLUSH_MS);
       return;
     }
-    if (l.type === "process" && typeof l.name === "string" && (processes.has(l.name) || processes.size < MAX_PROCESSES)) processes.set(l.name, l);
+    if (l.type === "process") {
+      const p = processOf(l);
+      if (!p) return log("dropped malformed process line");
+      if (!processes.has(p.name) && processes.size >= MAX_PROCESSES) return;
+      drills.onProcess(p);
+      processes.set(p.name, p);
+      broadcast({ kind: "line", line: p });
+      return;
+    }
+    if (l.type === "drill") {
+      const d = drillOf(l);
+      if (!d) return log("dropped malformed drill line");
+      drills.onDrill(d);
+      return;
+    }
+    if (l.type === "replay") {
+      if (l.phase === "start") replaying = true;
+      else if (l.phase === "end") replaying = false;
+      drills.onReplay(l);
+    }
+    if (l.type === "health") drills.onHealth(l);
     if (!["hello", "state", "event", "reply", "settings"].includes(l.type)) broadcast({ kind: "line", line: l });
   });
 
@@ -297,6 +336,7 @@ export async function startBridge(opts: BridgeOptions): Promise<Bridge> {
       const limit = Math.min(500, Math.max(1, Number(url.searchParams.get("limit")) || 200));
       if (path === "/api/events") return send(res, 200, store.listEvents(limit), origin);
       if (path === "/api/runs") return send(res, 200, store.listRuns(limit), origin);
+      if (path === "/api/drills") return send(res, 200, store.listDrills(limit), origin);
       if (path === "/api/state") return send(res, 200, { conn: lastConn, ...stateMsg(), validating }, origin);
       if (path === "/api/corpus") return send(res, 200, listCorpus(opts.corpusDir ?? DEFAULT_CORPUS_DIR), origin);
       const cm = /^\/api\/corpus\/([^/]*)\/waves$/.exec(path);
@@ -331,7 +371,7 @@ export async function startBridge(opts: BridgeOptions): Promise<Bridge> {
       }
       const wm = /^\/api\/events\/([^/]*)\/waves$/.exec(path);
       if (wm) return sendEventWaves(res, wm[1], origin);
-      const m = /^\/api\/(events|runs)\/([^/]{1,128})$/.exec(path);
+      const m = /^\/api\/(events|runs|drills)\/([^/]{1,128})$/.exec(path);
       if (m) {
         let id: string;
         try {
@@ -339,7 +379,7 @@ export async function startBridge(opts: BridgeOptions): Promise<Bridge> {
         } catch {
           return send(res, 400, { error: "bad id" }, origin);
         }
-        const found = m[1] === "events" ? store.getEvent(id) : store.getRun(id);
+        const found = m[1] === "events" ? store.getEvent(id) : m[1] === "runs" ? store.getRun(id) : store.getDrill(id);
         return found ? send(res, 200, found, origin) : send(res, 404, { error: "not found" }, origin);
       }
       return send(res, 404, { error: "not found" }, origin);
@@ -407,6 +447,8 @@ export async function startBridge(opts: BridgeOptions): Promise<Bridge> {
       ws.send(JSON.stringify(stateMsg()));
       if (lastSettings) ws.send(JSON.stringify(lastSettings));
       for (const p of processes.values()) ws.send(JSON.stringify({ kind: "line", line: p }));
+      const lastDrill = drills.active ?? store.listDrills(1)[0];
+      if (lastDrill) ws.send(JSON.stringify({ kind: "drill", drill: lastDrill }));
     });
   });
 

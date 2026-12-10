@@ -67,7 +67,7 @@ export function Rail() {
               className={`flex flex-1 flex-col items-center justify-center gap-0.5 text-micro ${active ? "text-ink" : "text-ink-3"}`}
             >
               <I size={22} weight="regular" aria-hidden />
-              {n.label}
+              <span className="max-w-full truncate px-0.5">{n.short ?? n.label}</span>
             </Link>
           );
         })}

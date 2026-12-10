@@ -34,10 +34,16 @@ export function Shell({ children }: { children: ReactNode }) {
         if (path?.startsWith("/line")) window.dispatchEvent(new Event("qs:open-replay"));
         else router.push("/line#replay");
       }
-      // V opens Validation (a run is started from its primary action, never by a key alone). D (drills): Task 12.
+      // V opens Validation (a run is started from its primary action, never by a key alone).
       if (e.key === "v" || e.key === "V") {
         e.preventDefault();
         router.push("/validation");
+      }
+      // D opens the drill picker (a drill starts only when one is picked in it).
+      if (e.key === "d" || e.key === "D") {
+        e.preventDefault();
+        if (path?.startsWith("/processes")) window.dispatchEvent(new Event("qs:open-drill"));
+        else router.push("/processes#drill");
       }
     };
     window.addEventListener("keydown", onKey);

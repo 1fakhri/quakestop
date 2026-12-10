@@ -172,7 +172,7 @@ for (const a of ASSETS) {
   push(c, { type: "asset", event_id: "$EVENT", asset: a.id, t_cmd: rel(c), decide_to_cmd_us: D2C[a.id], ...assetStateAt(a.id, c) });
   push(safeAt[a.id], { type: "asset", event_id: "$EVENT", asset: a.id, t_cmd: rel(c), t_safe: rel(safeAt[a.id]), ...assetStateAt(a.id, safeAt[a.id]) });
 }
-push(forecastS, { type: "forecast", event_id: "$EVENT", est_mmi: 7.1, model: "gbm-onnx v1", changed: false });
+push(forecastS, { type: "forecast", event_id: "$EVENT", est_mmi: 7.1, model: "gbm-c v1", changed: false });
 const LINK_MS = 120; // synthetic: the recordings carry link_delay_ms = 0
 const worst = Math.max(...Object.values(D2C));
 const physics = { wave_s: Math.round((order[0].t - originS) * 1000) / 1000, link_ms: LINK_MS, vote_s: Math.round((decisionS - order[0].t) * 1000) / 1000 };

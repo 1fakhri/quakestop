@@ -1,8 +1,14 @@
 // DEV ONLY: a stand-in for statusd while the QNX target is unavailable. Never imported by app code.
 // Speaks docs/statusd-protocol.md exactly on 127.0.0.1:5544 (or QS_STATUSD_ADDR's port): hello with
 // "source":"dev-fixture" (the console then shows "Dev fixture · not from QNX"), token auth, the
-// replay / stop / settings / reset commands, and plays fixtures/dev-ridgecrest.jsonl (see dev/make-fixture.ts:
+// replay / stop / settings / reset / drill commands, and plays fixtures/dev-ridgecrest.jsonl (see dev/make-fixture.ts:
 // real waveforms and trigger times, synthetic decisions and assets).
+// Process lines follow the shipped procs.conf names and priorities (PIDs are made up). Drills follow the supervisor's
+// sequence (docs/procs-conf.md "Drills"): start line, clean baseline replay (or reuse), the replay with its fault
+// lines (process restarts, qs_hog, a flat-line health flag), then an end line computed from the two closed events
+// with the supervisor's rules. The fixture's decision times are scripted, so a dev drill's dt is 0.0 ms unless
+// QS_FAKE_DRILL_SHIFT_MS shifts the faulted run's decision; QS_FAKE_DRILL_LIE=1 makes the "supervisor" report a pass
+// regardless (to see the console/target disagreement state). Neither is ever QNX behaviour.
 //
 // Usage: pnpm dev:fake-target
 import net from "node:net";
@@ -86,14 +92,22 @@ function advanceIdle() {
 }
 
 // ---------------------------------------------------------------- replay player
-interface Play { eventId: string; startNs: bigint; startMs: number; timers: NodeJS.Timeout[]; collected: Record<string, any>[]; triggerMs?: number }
+interface Play {
+  eventId: string; startNs: bigint; startMs: number; timers: NodeJS.Timeout[]; collected: Record<string, any>[]; triggerMs?: number;
+  /** ms added to t_decision / t_cmd / t_safe (QS_FAKE_DRILL_SHIFT_MS on a drill's faulted run) */
+  shiftMs: number;
+  /** a drill's run (never recorded as a baseline by itself) */
+  drill: boolean;
+  onEnd?: (ev: Record<string, unknown> | undefined) => void;
+}
+const SHIFTED = new Set(["t_decision", "t_cmd", "t_safe"]);
 let play: Play | undefined;
 
 function resolveTimes(line: Record<string, any>, p: Play): Record<string, any> {
   const out: Record<string, any> = {};
   for (const [k, v] of Object.entries(line)) {
     if (v === "$EVENT") out[k] = p.eventId;
-    else if (H.time_fields.includes(k) && typeof v === "number") out[k] = (p.startNs + BigInt(Math.round(v * 1e6))).toString();
+    else if (H.time_fields.includes(k) && typeof v === "number") out[k] = (p.startNs + BigInt(Math.round((v + (SHIFTED.has(k) ? p.shiftMs : 0)) * 1e6))).toString();
     else if (v !== undefined) out[k] = v;
   }
   return out;
@@ -116,18 +130,23 @@ function closedEvent(p: Play): Record<string, unknown> {
     picks,
     vote: { k: settings.vote_k, n: H.stations.length, stations: picks.slice(0, 2).map((x) => x.station) },
     forecast: c.filter((l) => l.type === "forecast").map((l) => ({ est_mmi: l.est_mmi, model: l.model, changed: l.changed })),
-    decision: dec ? { t: dec.t, mode: dec.mode, level: dec.level, intensity: dec.est_mmi } : undefined,
+    decision: dec ? { t: dec.t_decision ?? dec.t, mode: dec.mode, level: dec.level, intensity: dec.est_mmi } : undefined,
+    final_level: dec ? dec.level : 0,
     commands: [...cmds.values()],
     budget: b ? { wave_s: b.wave_s, link_ms: b.link_ms, vote_s: b.vote_s, decide_to_cmd_us: b.decide_to_cmd_us, decide_to_cmd_us_worst: b.worst_us } : undefined,
     health_flags: [],
   };
 }
 
+/** last clean replay of the drill event (a console replay counts, as on the supervisor): start ms */
+let lastCleanStartMs: number | undefined;
+
 /** A replay resets the line to the scenario's initial state (same start every run), then plays the file. */
-function startReplay() {
+function startReplay(opts: { shiftMs?: number; drill?: boolean; onEnd?: Play["onEnd"] } = {}) {
   idle = initialAssets();
   const startMs = Date.now();
-  const p: Play = { eventId: "", startNs: BigInt(startMs) * 1_000_000n, startMs, timers: [], collected: [] };
+  const p: Play = { eventId: "", startNs: BigInt(startMs) * 1_000_000n, startMs, timers: [], collected: [], shiftMs: opts.shiftMs ?? 0, drill: !!opts.drill, onEnd: opts.onEnd };
+  procState("replayer", { state: "running", pid: nextPid() });
   const firstTrig = script.find((x) => x.line.type === "trigger");
   const trigMs = startMs + (firstTrig?.at_ms ?? 0);
   p.triggerMs = trigMs;
@@ -144,11 +163,13 @@ function startReplay() {
         ring.push(ev);
         if (ring.length > 32) ring.shift();
         broadcast("event", { id: ev.id, event: ev });
+        p.collected.push({ type: "$closed", event: ev });
         return;
       }
       if (type === "state") {
         idle = (line.assets as AssetState[]).map((a) => ({ ...a }));
       }
+      if (type === "replay" && line.phase === "start") delete line.event_id; // the id is fixed by the first trigger
       if (type === "replay" && line.phase === "end") {
         play = undefined;
         lastIdleTick = Date.now();
@@ -156,6 +177,11 @@ function startReplay() {
       }
       p.collected.push({ type, ...line, t: nowNs().toString() });
       broadcast(type, line);
+      if (type === "replay" && line.phase === "end") {
+        procState("replayer", { state: "dead" });
+        if (!p.drill) lastCleanStartMs = p.startMs;
+        p.onEnd?.(p.collected.find((l) => l.type === "$closed")?.event);
+      }
     }, step.at_ms));
   }
 }
@@ -163,7 +189,8 @@ function startReplay() {
 function stopReplay() {
   if (!play) return;
   for (const t of play.timers) clearTimeout(t);
-  broadcast("replay", { phase: "end", event_id: play.eventId, corpus_id: H.corpus_id });
+  broadcast("replay", { phase: "end", event_id: play.eventId, corpus_id: H.corpus_id, aborted: true });
+  procState("replayer", { state: "dead" });
   play = undefined;
   lastIdleTick = Date.now();
 }
@@ -181,19 +208,143 @@ setInterval(() => {
   });
 }, 100);
 
-// ---------------------------------------------------------------- process table (dev values; the real map comes from QNX)
-const PROCESSES = [
-  { name: "supervisor", prio: 50, policy: "FIFO" },
-  { name: "station-rm", prio: 45, policy: "FIFO" },
-  { name: "detector", prio: 42, policy: "FIFO" },
-  { name: "asset-train", prio: 40, policy: "FIFO" },
-  { name: "asset-doors", prio: 39, policy: "FIFO" },
-  { name: "asset-escalator", prio: 38, policy: "FIFO" },
-  { name: "asset-elevator", prio: 38, policy: "FIFO" },
-  { name: "replayer", prio: 30, policy: "FIFO" },
-  { name: "forecaster", prio: 12, policy: "RR" },
-  { name: "statusd", prio: 10, policy: "RR" },
-].map((p, i) => ({ ...p, pid: 4100 + i * 7, state: "running", restarts: 0 }));
+// ---------------------------------------------------------------- process table
+// Names and priorities as in the shipped target/conf/procs.conf (and docs/priorities.md for the supervisor);
+// PIDs are made up. Like the supervisor, replayer and qs_hog are reported only once they have been spawned.
+type Proc = { name: string; pid: number; prio: number; policy: "FIFO" | "RR" | "OTHER"; state: string; restarts: number; last_restart?: string; backoff_ms?: number; storm?: true; optional?: true; missing?: true };
+const PROCESSES: Proc[] = [
+  { name: "supervisor", prio: 40 },
+  { name: "statusd", prio: 30 },
+  { name: "asset-T1", prio: 55 },
+  { name: "asset-T2", prio: 55 },
+  { name: "asset-E-CEN", prio: 55 },
+  { name: "asset-X-CEN", prio: 55 },
+  { name: "asset-D-CEN", prio: 55 },
+  { name: "forecaster", prio: 20 },
+  { name: "station_rm", prio: 50 },
+  { name: "detector", prio: 60 },
+].map((p, i) => ({ ...p, policy: "FIFO" as const, pid: 4100 + i * 7, state: "running", restarts: 0 }));
+const RUN_ONCE: Record<string, number> = { replayer: 50, qs_hog: 15 };
+// QS_FAKE_PROC_DEMO=1: seeded process states for layout review only (a restart storm in backoff, a restart pending,
+// a dead process, an optional binary that is not installed). Never what QNX reported.
+if (process.env.QS_FAKE_PROC_DEMO === "1") {
+  const at = (n: string) => PROCESSES.find((p) => p.name === n)!;
+  Object.assign(at("forecaster"), { state: "backoff", restarts: 6, backoff_ms: 1600, storm: true, last_restart: (nowNs() - 2_000_000_000n).toString() });
+  Object.assign(at("asset-E-CEN"), { state: "restarting", restarts: 1, backoff_ms: 100, last_restart: nowNs().toString() });
+  Object.assign(at("asset-X-CEN"), { state: "dead", pid: 0 });
+  PROCESSES.push({ name: "fc_shadow", prio: 20, policy: "FIFO", pid: 0, state: "dead", restarts: 0, optional: true, missing: true });
+}
+let pidN = 4200;
+const nextPid = () => (pidN += 3);
+/** update (or first report) a process and send its line, as the supervisor does on every change */
+function procState(name: string, patch: Partial<Proc>) {
+  let p = PROCESSES.find((x) => x.name === name);
+  if (!p) {
+    p = { name, pid: 0, prio: RUN_ONCE[name] ?? 10, policy: "FIFO", state: "dead", restarts: 0 };
+    PROCESSES.push(p);
+  }
+  Object.assign(p, patch);
+  if (p.state === "running" || p.state === "dead") delete p.backoff_ms;
+  broadcast("process", { ...p });
+}
+
+// ---------------------------------------------------------------- drills (the supervisor's sequence; dev only)
+const DRILL_SHIFT_MS = Number(process.env.QS_FAKE_DRILL_SHIFT_MS ?? 0) || 0;
+const DRILL_LIE = process.env.QS_FAKE_DRILL_LIE === "1";
+const DRILL_ASSET = "T2";
+interface Drill { name: string; timers: NodeJS.Timeout[]; faulted: boolean }
+let drill: Drill | undefined;
+const later = (d: Drill, ms: number, f: () => void) => d.timers.push(setTimeout(() => drill === d && f(), ms));
+
+function drillEnd(d: Drill, result: "pass" | "fail", detail: string) {
+  if (drill !== d) return;
+  for (const t of d.timers) clearTimeout(t);
+  drill = undefined;
+  broadcast("drill", { phase: "end", name: d.name, result, detail: detail.slice(0, 63) });
+}
+
+/** the supervisor's intended restarts before a run: station_rm and the detector (never counted as restarts) */
+function prepRun(d: Drill, then: () => void) {
+  for (const n of ["station_rm", "detector"]) procState(n, { state: "restarting" });
+  later(d, 700, () => procState("station_rm", { state: "running", pid: nextPid() }));
+  later(d, 1100, () => procState("detector", { state: "running", pid: nextPid() }));
+  later(d, 1700, then);
+}
+
+const latencyMs = (ev: any): number | undefined => {
+  const t0 = (ev?.picks ?? []).map((p: any) => BigInt(p.t)).sort((a: bigint, b: bigint) => (a < b ? -1 : 1))[0];
+  return ev?.decision?.t && t0 !== undefined ? Number(BigInt(ev.decision.t) - t0) / 1e6 : undefined;
+};
+
+function verdict(base: any, run: any, killed: { name: string; before: number; proc: string }[]): { result: "pass" | "fail"; detail: string } {
+  const lb = base?.decision?.level ?? 0, lr = run?.decision?.level ?? 0;
+  const dt = (latencyMs(run) ?? 0) - (latencyMs(base) ?? 0);
+  const safe = (run?.commands ?? []).filter((c: any) => c.t_safe).length;
+  const n = H.assets.length;
+  let reason = "";
+  if (lb <= 0) reason = "baseline: no decision";
+  else if (lr <= 0) reason = "no decision";
+  else if (lr !== lb) reason = `level ${lr} != baseline ${lb}`;
+  else if (Math.abs(dt) > 20) reason = "dt > 20 ms";
+  else if (safe < n) reason = `${H.assets.find((a) => !(run?.commands ?? []).some((c: any) => c.asset_id === a.id && c.t_safe))?.id} not safe`;
+  let detail = lr > 0 && lb > 0 ? `level ${lr}=${lb}, dt ${dt >= 0 ? "+" : "-"}${Math.abs(dt).toFixed(1)} ms, ${safe}/${n} safe` : `level ${lr}=${lb}, ${safe}/${n} safe`;
+  killed.forEach((k, i) => {
+    const after = PROCESSES.find((p) => p.name === k.proc)?.restarts ?? 0;
+    detail += `${i ? " " : ", rst "}${k.name}=${Math.max(0, after - k.before)}`;
+    if (!reason && after <= k.before) reason = `${k.name} not restarted`;
+  });
+  if (DRILL_LIE) return { result: "pass", detail: detail.replace(/dt [+-]\d+\.\d ms/, "dt +0.0 ms") };
+  if (reason) detail += `; ${reason}`;
+  return { result: reason ? "fail" : "pass", detail };
+}
+
+function startDrill(name: string) {
+  const d: Drill = { name, timers: [], faulted: false };
+  drill = d;
+  const reuse = lastCleanStartMs !== undefined;
+  broadcast("drill", { phase: "start", name, detail: reuse ? `baseline: reused (clean replay ${Math.floor((Date.now() - lastCleanStartMs!) / 1000)} s ago)` : "baseline: clean replay first" });
+  const all = name === "all";
+  const faults = new Set(all ? ["cpu_hog", "kill_forecaster", "flatline_station", "kill_asset"] : [name]);
+  const firstTrig = script.find((x) => x.line.type === "trigger")!;
+  const secondSt = script.filter((x) => x.line.type === "trigger")[1]?.line.station ?? H.stations[1].id;
+  const decAt = script.find((x) => x.line.type === "decision")!.at_ms;
+  let baseEv: any;
+  const faultRun = () => {
+    d.faulted = true;
+    const killed: { name: string; before: number; proc: string }[] = [];
+    if (faults.has("kill_forecaster")) killed.push({ name: "fc", before: PROCESSES.find((p) => p.name === "forecaster")!.restarts, proc: "forecaster" });
+    if (faults.has("kill_asset")) killed.push({ name: DRILL_ASSET, before: PROCESSES.find((p) => p.name === `asset-${DRILL_ASSET}`)!.restarts, proc: `asset-${DRILL_ASSET}` });
+    startReplay({ drill: true, shiftMs: DRILL_SHIFT_MS, onEnd: (ev) => {
+      if (faults.has("flatline_station")) broadcast("health", { station: secondSt, flags: 0 });
+      const v = verdict(baseEv, ev, killed);
+      later(d, 300, () => drillEnd(d, v.result, v.detail));
+    } });
+    const lead = Math.max(0, firstTrig.at_ms - 3000);
+    if (faults.has("cpu_hog")) {
+      later(d, lead, () => procState("qs_hog", { state: "running", pid: nextPid() }));
+      later(d, lead + 20_000, () => procState("qs_hog", { state: "dead" }));
+    }
+    if (faults.has("flatline_station")) later(d, lead, () => broadcast("health", { station: secondSt, flags: 4 }));
+    const kill = (proc: string, at: number) => {
+      later(d, at, () => procState(proc, { state: "restarting", backoff_ms: 100 }));
+      later(d, at + 100, () => {
+        const p = PROCESSES.find((x) => x.name === proc)!;
+        procState(proc, { state: "running", pid: nextPid(), restarts: p.restarts + 1, last_restart: nowNs().toString() });
+      });
+    };
+    if (faults.has("kill_forecaster")) kill("forecaster", firstTrig.at_ms + 500);
+    if (faults.has("kill_asset")) kill(`asset-${DRILL_ASSET}`, decAt + 2000);
+  };
+  if (reuse) {
+    baseEv = [...ring].reverse().find((e: any) => e.started_at >= lastCleanStartMs!);
+    prepRun(d, faultRun);
+  } else {
+    prepRun(d, () => startReplay({ onEnd: (ev) => {
+      baseEv = ev;
+      prepRun(d, faultRun);
+    } }));
+  }
+}
 
 // ---------------------------------------------------------------- server
 const server = net.createServer((sock) => {
@@ -256,19 +407,27 @@ const server = net.createServer((sock) => {
         continue;
       }
       if (v.cmd === "replay") {
-        if (play) send(sock, "reply", { ok: false, error: "E_BUSY", ...req });
+        if (play || drill) send(sock, "reply", { ok: false, error: "E_BUSY", detail: "a replay or drill is running", ...req });
         else if (v.args[0] !== H.corpus_id) send(sock, "reply", { ok: false, error: "E_ARG", ...req });
         else {
           send(sock, "reply", { ok: true, ...req });
           startReplay();
         }
       } else if (v.cmd === "stop") {
+        const d = drill;
         stopReplay();
+        if (d) drillEnd(d, "fail", "stopped by operator");
         send(sock, "reply", { ok: true, ...req });
       } else if (v.cmd === "reset") {
         send(sock, "reply", { ok: true, ...req });   // fixture assets have no held state to release
+      } else if (v.cmd === "drill") {
+        if (play || drill) send(sock, "reply", { ok: false, error: "E_BUSY", detail: "a replay or drill is running", ...req });
+        else {
+          send(sock, "reply", { ok: true, ...req });
+          startDrill(v.args[0] as string);
+        }
       } else if (v.cmd === "settings") {
-        if (play) send(sock, "reply", { ok: false, error: "E_BUSY", ...req });
+        if (play || drill) send(sock, "reply", { ok: false, error: "E_BUSY", ...req });
         else {
           const merged = { ...settings, ...(v.args[0] as Record<string, unknown>) };
           if (!crossKeyOk(merged)) {
@@ -282,10 +441,10 @@ const server = net.createServer((sock) => {
           }
           settings = merged;
           settingsRev++;
+          lastCleanStartMs = undefined; // an applied settings change drops the drill baseline (docs/procs-conf.md)
           broadcast("settings", { settings, settings_rev: settingsRev });
         }
       } else {
-        // drills are not simulated by the dev fixture
         send(sock, "reply", { ok: false, error: "E_CMD", ...req });
       }
     }

@@ -1,7 +1,7 @@
 // Bridge client: one WebSocket (read-only stream) + HTTP for history and commands.
 // The reducer is pure (tested); waveforms live in ring buffers outside React state and are drawn by rAF.
 import type {
-  AssetView, BridgeMsg, ConnInfo, CorpusEvent, Hello, LiveEvent, ProcessLine, SettingsInfo, StateLine, StoredEvent, ValidationRunView, WaveChunk, WireLine,
+  AssetView, BridgeMsg, ConnInfo, CorpusEvent, DrillView, Hello, LiveEvent, ProcessLine, SettingsInfo, StateLine, StoredEvent, ValidationRunView, WaveChunk, WireLine,
 } from "./types";
 import { nsToMs } from "./format";
 
@@ -41,6 +41,12 @@ export interface ConsoleState {
   runsError?: string;
   /** active settings, from the bridge's kind "settings" (hello, then every `settings` line) */
   settings: SettingsInfo | null;
+  /** drills (GET /api/drills, then kind "drill" records), newest first */
+  drills: DrillView[];
+  drillsLoaded: boolean;
+  drillsError?: string;
+  /** the bridge saw a `replay start` without its end yet (from its state message; survives a console reload) */
+  replaying: boolean;
 }
 
 export const initialState: ConsoleState = {
@@ -62,6 +68,9 @@ export const initialState: ConsoleState = {
   runs: [],
   runsLoaded: false,
   settings: null,
+  drills: [],
+  drillsLoaded: false,
+  replaying: false,
 };
 
 export type Action =
@@ -70,6 +79,7 @@ export type Action =
   | { type: "events"; events?: StoredEvent[]; error?: string }
   | { type: "corpus"; corpus?: CorpusEvent[]; error?: string }
   | { type: "runs"; runs?: ValidationRunView[]; error?: string }
+  | { type: "drills"; drills?: DrillView[]; error?: string }
   | { type: "dismissBanner" };
 
 const str = (x: unknown): string | undefined => (typeof x === "string" ? x : typeof x === "number" ? String(x) : undefined);
@@ -99,6 +109,11 @@ function upsertEvent(list: StoredEvent[], ev: StoredEvent): StoredEvent[] {
 const byNewest = (a: ValidationRunView, b: ValidationRunView) => (Number(b.started_at) || 0) - (Number(a.started_at) || 0);
 const isRun = (x: unknown): x is ValidationRunView =>
   isObj(x) && typeof x.id === "string" && typeof x.status === "string" && Array.isArray(x.results ?? []);
+const DRILL_STATUS = ["running", "pass", "fail", "lost"];
+const isDrill = (x: unknown): x is DrillView =>
+  isObj(x) && typeof x.id === "string" && typeof x.name === "string" && DRILL_STATUS.includes(x.status as string) && Array.isArray(x.replays) && Array.isArray(x.observed);
+const drillTime = (d: DrillView) => d.started_at ?? d.ended_at ?? 0;
+const drillsByNewest = (a: DrillView, b: DrillView) => drillTime(b) - drillTime(a);
 
 function newLive(eventId: string | undefined, corpusId: string | undefined, t: unknown): LiveEvent {
   return { event_id: eventId, corpus_id: corpusId, phase: "running", started_wall_ns: ns(t), triggers: [], commands: {} };
@@ -209,6 +224,9 @@ export function reduce(s: ConsoleState, a: Action): ConsoleState {
     case "runs":
       if (a.error !== undefined || !a.runs) return { ...s, runsLoaded: true, runsError: a.error ?? "no data" };
       return { ...s, runs: a.runs.filter(isRun).map((r) => ({ ...r, results: r.results ?? [] })).sort(byNewest), runsLoaded: true, runsError: undefined };
+    case "drills":
+      if (a.error !== undefined || !a.drills) return { ...s, drillsLoaded: true, drillsError: a.error ?? "no data" };
+      return { ...s, drills: a.drills.filter(isDrill).sort(drillsByNewest), drillsLoaded: true, drillsError: undefined };
     case "dismissBanner":
       return { ...s, bannerDismissed: true };
     case "msg":
@@ -224,7 +242,7 @@ export function reduce(s: ConsoleState, a: Action): ConsoleState {
       return { ...s, conn: info, connAt: now, connSince: undefined, staleSince: s.conn?.status === "connected" ? now : (s.staleSince ?? (s.everConnected ? now : undefined)) };
     }
     case "state": {
-      let next = s;
+      let next = typeof msg.replaying === "boolean" && msg.replaying !== s.replaying ? { ...s, replaying: msg.replaying } : s;
       const hello = isObj(msg.hello) ? msg.hello : undefined;
       if (hello && hello.boot_id !== s.hello?.boot_id) {
         next = { ...next, hello, ...assetsFromHello(hello, s.assets, now) };
@@ -252,6 +270,11 @@ export function reduce(s: ConsoleState, a: Action): ConsoleState {
     }
     case "event":
       return msg.event && typeof msg.event.id === "string" ? { ...s, events: upsertEvent(s.events, msg.event) } : s;
+    case "drill": {
+      if (!isDrill(msg.drill)) return s;
+      const d = msg.drill;
+      return { ...s, drills: [...s.drills.filter((x) => x.id !== d.id), d].sort(drillsByNewest) };
+    }
     case "run": {
       if (!isRun(msg.run)) return s;
       const run = { ...msg.run, results: msg.run.results ?? [] };
@@ -439,7 +462,7 @@ export class ConsoleStore {
       return;
     }
     if (msg.kind === "line" && (!isObj(msg.line) || typeof msg.line.type !== "string")) return;
-    if ((msg.kind === "event" && !isObj(msg.event)) || (msg.kind === "state" && msg.state !== undefined && msg.state !== null && !isObj(msg.state))) return;
+    if ((msg.kind === "drill" && !isObj(msg.drill)) || (msg.kind === "event" && !isObj(msg.event)) || (msg.kind === "state" && msg.state !== undefined && msg.state !== null && !isObj(msg.state))) return;
     this.dispatch({ type: "msg", msg: msg as unknown as BridgeMsg, now: Date.now() });
   }
 
@@ -496,13 +519,15 @@ export class ConsoleStore {
       return body;
     };
     const why = (e: unknown) => (e instanceof TypeError ? "bridge unreachable" : e instanceof Error ? e.message : "failed");
-    const [ev, corpus, runs] = await Promise.allSettled([get("/api/events?limit=200"), get("/api/corpus"), get("/api/runs?limit=100")]);
+    const [ev, corpus, runs, drills] = await Promise.allSettled([get("/api/events?limit=200"), get("/api/corpus"), get("/api/runs?limit=100"), get("/api/drills?limit=50")]);
     if (ev.status === "fulfilled") this.dispatch({ type: "events", events: (ev.value as StoredEvent[]).filter((e) => isObj(e) && typeof e.id === "string") });
     else this.dispatch({ type: "events", error: why(ev.reason) });
     if (corpus.status === "fulfilled") this.dispatch({ type: "corpus", corpus: (corpus.value as CorpusEvent[]).filter((e) => isObj(e) && typeof e.id === "string") });
     else this.dispatch({ type: "corpus", error: why(corpus.reason) });
     if (runs.status === "fulfilled") this.dispatch({ type: "runs", runs: runs.value as ValidationRunView[] });
     else this.dispatch({ type: "runs", error: why(runs.reason) });
+    if (drills.status === "fulfilled") this.dispatch({ type: "drills", drills: drills.value as DrillView[] });
+    else this.dispatch({ type: "drills", error: why(drills.reason) });
   }
 
   /** POST /api/commands with the console key. Never throws. */
