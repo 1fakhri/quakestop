@@ -1,7 +1,8 @@
 """Epicentre place names for the console's event titles, from the catalogue that issued each event.
 
-- NCEDC / SCEDC / USGS events: USGS ComCat (`fdsnws/event/1/query?eventid=<nc|ci|us...>&format=geojson`),
-  its `properties.place` (e.g. "16 km NE of Ridgecrest, CA").
+- NCEDC / SCEDC / USGS events: USGS ComCat (`fdsnws/event/1/query?eventid=<nc|ci|us...>&format=geojson`): the
+  location-style place (e.g. "18km W of Searles Valley, CA"), from an origin product's title, since ComCat's
+  `properties.place` turns into an event or sequence name for named events (see parse_comcat).
 - GEOFON events (the Cianjur hero has no catalogue id in the set): GEOFON fdsnws-event, text format, the event
   closest in time to the set's origin (within 60 s and 0.5 magnitude units); its `EventLocationName` is the
   Flinn-Engdahl region (e.g. "Java, Indonesia").
@@ -16,6 +17,7 @@ Usage: python -m quakestop_corpus.places [--sets-dir sets] [--out out/places.jso
 """
 import argparse
 import json
+import re
 import sys
 import time
 from datetime import date, datetime, timedelta, timezone
@@ -51,8 +53,19 @@ def comcat_url(eid):
     return f"{COMCAT}?{urlencode({'eventid': eid, 'format': 'geojson'})}"
 
 
+LOCATION_RE = re.compile(r"^\d+(\.\d+)? ?km [NSEW]{1,3} of \S")
+
+
 def parse_comcat(body):
-    """`properties.place` of a ComCat geojson Feature (or a one-feature FeatureCollection), else None."""
+    """The location-style place of a ComCat geojson Feature (or one-feature FeatureCollection), else None.
+
+    ComCat replaces `properties.place` with an event or sequence name when an `earthquake-name` product exists
+    ("Ridgecrest Earthquake Sequence"), and a network's own origin can carry a name too ("South Napa"). The location
+    string ("18km W of Searles Valley, CA") is an origin product's `title`. So: the event's own origin (code = net +
+    code) if its title is location-style ("<d> km <dir> of <place>"), else the most preferred origin whose title is;
+    with none, `properties.place` when it is itself location-style, else the place as ComCat gives it (a region name
+    for remote events, e.g. "Rat Islands, Aleutian Islands, Alaska").
+    """
     try:
         doc = json.loads(body)
     except (ValueError, TypeError):
@@ -62,7 +75,26 @@ def parse_comcat(body):
         doc = feats[0] if len(feats) == 1 else None
     if not isinstance(doc, dict):
         return None
-    return clean_place((doc.get("properties") or {}).get("place"))
+    props = doc.get("properties") or {}
+    products = props.get("products") if isinstance(props.get("products"), dict) else {}
+    origins = [o for o in (products.get("origin") or []) if isinstance(o, dict)]
+    own = f"{props.get('net') or ''}{props.get('code') or ''}"
+
+    def weight(o):
+        try:
+            return float(o.get("preferredWeight") or 0)
+        except (TypeError, ValueError):
+            return 0.0
+
+    ranked = sorted(origins, key=lambda o: (o.get("code") != own, -weight(o)))
+    place = clean_place(props.get("place"))
+    if place and LOCATION_RE.match(place):
+        ranked = [o for o in ranked if o.get("code") == own]   # the event's own place is already a location
+    for o in ranked:
+        t = clean_place((o.get("properties") or {}).get("title"))
+        if t and LOCATION_RE.match(t):
+            return t
+    return place
 
 
 def geofon_url(origin_time, window_s=60):

@@ -32,6 +32,29 @@ def test_comcat_ids_follow_the_issuing_network():
     assert comcat_id(GLITCH) is None and comcat_id(CIANJUR) is None
 
 
+def named(place, origins):
+    return json.dumps({"type": "Feature", "properties": {"place": place, "net": "ci", "code": "38457511", "products": {"origin": [
+        {"source": src, "code": code, "preferredWeight": w, "properties": {"title": title}} for src, code, w, title in origins]}}})
+
+
+def test_named_events_use_a_location_style_origin_title_not_the_name():
+    # Ridgecrest M7.1: the network's own origin has the location
+    body = named("Ridgecrest Earthquake Sequence", [("us", "us70004bn0", 8, "17 km NNE of Ridgecrest, California"),
+                                                     ("ci", "ci38457511", 157, "18km W of Searles Valley, CA")])
+    assert parse_comcat(body) == "18km W of Searles Valley, CA"
+    # Ridgecrest M6.4 / Napa: the own origin carries the name too, so the most preferred location-style origin
+    body = named("The 2014 South Napa, California Earthquake", [("ci", "ci38457511", 157, "South Napa"),
+                                                                 ("at", "at1", 6, "6 km WSW of American Canyon, California"),
+                                                                 ("us", "us1", 8, "6 km NW of American Canyon, California")])
+    assert parse_comcat(body) == "6 km NW of American Canyon, California"
+
+
+def test_plain_places_and_region_names_stay_as_comcat_gives_them():
+    assert parse_comcat(named("12 km SW of Somewhere, CA", [("us", "us1", 8, "9 km S of Elsewhere, CA")])) == "12 km SW of Somewhere, CA"
+    assert parse_comcat(named("Rat Islands, Aleutian Islands, Alaska", [("us", "us1", 8, "Rat Islands, Aleutian Islands, Alaska")])) \
+        == "Rat Islands, Aleutian Islands, Alaska"
+
+
 def test_parse_comcat_reads_place_and_rejects_junk():
     assert parse_comcat(feature("16 km NE of Ridgecrest, CA")) == "16 km NE of Ridgecrest, CA"
     coll = json.dumps({"type": "FeatureCollection", "features": [json.loads(feature("South Napa"))]})

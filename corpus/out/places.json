@@ -6,19 +6,19 @@
   "catalog_event_id": "gfz2022wulo"
  },
  "hero-napa-72282711": {
-  "place": "The 2014 South Napa, California Earthquake",
+  "place": "6 km NW of American Canyon, California",
   "source_url": "https://earthquake.usgs.gov/fdsnws/event/1/query?eventid=nc72282711&format=geojson",
   "retrieved": "2026-12-10",
   "catalog_event_id": "nc72282711"
  },
  "hero-ridgecrest-38443183": {
-  "place": "Ridgecrest Earthquake Sequence",
+  "place": "11 km SW of Searles Valley, California",
   "source_url": "https://earthquake.usgs.gov/fdsnws/event/1/query?eventid=ci38443183&format=geojson",
   "retrieved": "2026-12-10",
   "catalog_event_id": "ci38443183"
  },
  "hero-ridgecrest-38457511": {
-  "place": "Ridgecrest Earthquake Sequence",
+  "place": "18km W of Searles Valley, CA",
   "source_url": "https://earthquake.usgs.gov/fdsnws/event/1/query?eventid=ci38457511&format=geojson",
   "retrieved": "2026-12-10",
   "catalog_event_id": "ci38457511"
@@ -36,7 +36,7 @@
   "catalog_event_id": "nc71627835"
  },
  "ncedc-71736656": {
-  "place": "Northern California",
+  "place": "3 km NNW of Crockett, California",
   "source_url": "https://earthquake.usgs.gov/fdsnws/event/1/query?eventid=nc71736656&format=geojson",
   "retrieved": "2026-12-10",
   "catalog_event_id": "nc71736656"
@@ -356,41 +356,41 @@
  "tele-us10001rvu": {
   "place": "53 km SE of Kokopo, Papua New Guinea",
   "source_url": "https://earthquake.usgs.gov/fdsnws/event/1/query?eventid=us10001rvu&format=geojson",
-  "retrieved": "2026-12-10",
+  "retrieved": "2026-12-11",
   "catalog_event_id": "us10001rvu"
  },
  "tele-us100040ww": {
   "place": "155 km WNW of Iñapari, Peru",
   "source_url": "https://earthquake.usgs.gov/fdsnws/event/1/query?eventid=us100040ww&format=geojson",
-  "retrieved": "2026-12-10",
+  "retrieved": "2026-12-11",
   "catalog_event_id": "us100040ww"
  },
  "tele-us20002bnf": {
   "place": "131 km SSW of Kokopo, Papua New Guinea",
   "source_url": "https://earthquake.usgs.gov/fdsnws/event/1/query?eventid=us20002bnf&format=geojson",
-  "retrieved": "2026-12-10",
+  "retrieved": "2026-12-11",
   "catalog_event_id": "us20002bnf"
  },
  "tele-us20002ki3": {
   "place": "Bonin Islands, Japan region",
   "source_url": "https://earthquake.usgs.gov/fdsnws/event/1/query?eventid=us20002ki3&format=geojson",
-  "retrieved": "2026-12-10",
+  "retrieved": "2026-12-11",
   "catalog_event_id": "us20002ki3"
  },
  "tele-us20003k7a": {
-  "place": "2015 Illapel Earthquake, Chile",
+  "place": "48 km W of Illapel, Chile",
   "source_url": "https://earthquake.usgs.gov/fdsnws/event/1/query?eventid=us20003k7a&format=geojson",
-  "retrieved": "2026-12-10",
+  "retrieved": "2026-12-11",
   "catalog_event_id": "us20003k7a"
  },
  "tele-usb000pr89": {
   "place": "70 km SW of Panguna, Papua New Guinea",
   "source_url": "https://earthquake.usgs.gov/fdsnws/event/1/query?eventid=usb000pr89&format=geojson",
-  "retrieved": "2026-12-10",
+  "retrieved": "2026-12-11",
   "catalog_event_id": "usb000pr89"
  },
  "tele-usc000nzvd": {
-  "place": "2014 Iquique, Chile Earthquake",
+  "place": "93 km NW of Iquique, Chile",
   "source_url": "https://earthquake.usgs.gov/fdsnws/event/1/query?eventid=usc000nzvd&format=geojson",
   "retrieved": "2026-12-10",
   "catalog_event_id": "usc000nzvd"
@@ -404,13 +404,13 @@
  "tele-usc000phx5": {
   "place": "93 km SSE of Kirakira, Solomon Islands",
   "source_url": "https://earthquake.usgs.gov/fdsnws/event/1/query?eventid=usc000phx5&format=geojson",
-  "retrieved": "2026-12-10",
+  "retrieved": "2026-12-11",
   "catalog_event_id": "usc000phx5"
  },
  "tele-usc000rki5": {
   "place": "Rat Islands, Aleutian Islands, Alaska",
   "source_url": "https://earthquake.usgs.gov/fdsnws/event/1/query?eventid=usc000rki5&format=geojson",
-  "retrieved": "2026-12-10",
+  "retrieved": "2026-12-11",
   "catalog_event_id": "usc000rki5"
  }
 }
