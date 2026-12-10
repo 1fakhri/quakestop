@@ -44,7 +44,7 @@ DETECT_OBJ  := $(OUT)/port/detector_core.o
 ASSET_OBJ   := $(OUT)/port/asset_core.o $(OUT)/port/physics.o
 SHA_OBJ     := $(OUT)/port/qs_sha256.o
 STATUSD_OBJ := $(OUT)/port/json.o $(OUT)/port/cmd.o $(OUT)/port/state.o $(SHA_OBJ)
-SUP_OBJ     := $(OUT)/port/sup_core.o
+SUP_OBJ     := $(OUT)/port/sup_core.o $(OUT)/port/qs_trust.o
 FC_OBJ      := $(OUT)/port/forecaster_core.o $(OUT)/port/gbm.o $(OUT)/port/gbm_model.o
 SEND_OBJ    := $(OUT)/port/qs_senders.o
 LINK_OBJ    := $(OUT)/qnx-only/qs_link.o $(OUT)/qnx-only/qs_priv.o $(MSGQ_OBJ) $(SEND_OBJ)
@@ -113,6 +113,10 @@ $(OUT)/port/sup_core.o: $(HERE)supervisor/sup_core.c $(HDRS)
 	$(CC) $(FLAGS) -c $< -o $@
 
 $(OUT)/port/%.o: $(HERE)forecaster/%.c $(HDRS)
+	@mkdir -p $(dir $@)
+	$(CC) $(FLAGS) -c $< -o $@
+
+$(OUT)/port/qs_trust.o: $(HERE)common/qs_trust.c $(HDRS)
 	@mkdir -p $(dir $@)
 	$(CC) $(FLAGS) -c $< -o $@
 

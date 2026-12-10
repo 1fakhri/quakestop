@@ -123,11 +123,18 @@ static int conf_err(char *err, size_t ecap, int line, const char *fmt, ...)
 static const char *args_check(const char *args, int role)
 {
     const char *p = args;
-    int ntok = 0;
+    int ntok = 0, n_U = 0, n_d = 0;
     while (*p) {
         const char *e = strchr(p, ' ');
         size_t n = e ? (size_t)(e - p) : strlen(p);
         ntok++;
+        /* run 4: -U (the uid a process drops to) and -d (a sender uid) only as a separate token, once,
+         * so the supervisor, statusd (qs_sup_conf_assets), deploy-target.sh and the program's own option
+         * parsing can never read different values */
+        if (n > 2 && (!strncmp(p, "-U", 2) || !strncmp(p, "-d", 2)) && p[2] >= '0' && p[2] <= '9')
+            return "-U / -d with an attached value (write -U 1011)";
+        if (n == 2 && !strncmp(p, "-U", 2) && ++n_U > 1) return "-U given twice";
+        if (n == 2 && !strncmp(p, "-d", 2) && ++n_d > 1) return "-d given twice";
         if (n && p[0] == '{') {
             if (n == 10 && !strncmp(p, "{stations}", n)) { if (role != QS_ROLE_STATION_RM && role != QS_ROLE_DETECTOR && role != QS_ROLE_FORECASTER) return "{stations} is for station_rm, detector and forecaster"; }
             else if (n == 7 && !strncmp(p, "{event}", n)) { if (role != QS_ROLE_REPLAYER) return "{event} is for the replayer"; }
@@ -317,6 +324,7 @@ int qs_sup_conf_parse(const char *text, qs_sup_conf_t *c, char *err, size_t ecap
 
 int qs_sup_conf_assets(const qs_sup_conf_t *c, const char **ids, long *uids, int max)
 {
+    /* the parser (args_check) has refused attached or repeated -U already: the first -U is the only one */
     int n = 0;
     for (int i = 0; i < c->n && n < max; i++) {
         if (c->p[i].role != QS_ROLE_ASSET) continue;

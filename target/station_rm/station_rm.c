@@ -22,7 +22,8 @@
  *            a 64-packet ring, see station_core.h); O_NONBLOCK gives EAGAIN when empty.
  *            select()/poll() work through iofunc_notify (input ready = this descriptor has an
  *            unread packet). One outstanding read per descriptor (EBUSY otherwise).
- *   devctl() DCMD_QS_HEALTH -> qs_health_info_t (any opener); DCMD_QS_INJECT <- qs_inject_cmd_t
+ *   devctl() DCMD_QS_HEALTH -> qs_health_info_t (any admitted opener: root, the readers, the writer);
+ *            DCMD_QS_INJECT <- qs_inject_cmd_t
  *            (writer uid or root; EPERM otherwise). See qs_devctl.h.
  * A 100 ms timer pulse re-evaluates each station's live flags (STALE when no packet for > 1 s of
  * monotonic time) and, whenever a station's flags change, posts a QS_ST_HEALTH qs_status_t to a
@@ -320,8 +321,10 @@ static int st_notify(resmgr_context_t *ctp, io_notify_t *msg, station_ocb_t *ocb
 {
     station_t *st = ocb->st;
     int trig = 0;
-    /* run 3, L1: input notification (select / ionotify for reading) only on a descriptor opened for
-     * reading; a no-access open cannot arm wake-ups on every packet */
+    /* run 3 L1 / run 4 N4-1: no notification of any kind (input, output, _NOTIFY_COND_EXTEN ...) on a
+     * descriptor opened with no access mode; input only on one opened for reading. A no-access open
+     * cannot arm wake-ups on every packet. */
+    if (!(ocb->hdr.ioflag & (_IO_FLAG_RD | _IO_FLAG_WR))) return EBADF;
     if ((msg->i.flags & _NOTIFY_COND_INPUT) && !(ocb->hdr.ioflag & _IO_FLAG_RD)) return EBADF;
     pthread_mutex_lock(&st->mu);
     if ((ocb->hdr.ioflag & _IO_FLAG_RD) && qs_ring_ready(&st->core.ring, ocb->cursor))
@@ -357,7 +360,7 @@ static int st_devctl(resmgr_context_t *ctp, io_devctl_t *msg, station_ocb_t *ocb
         hi.reader_lost = st->lost_closed;
         for (station_ocb_t *o = st->ocbs; o; o = o->next) {
             hi.reader_lost += o->lost;
-            if (o->hdr.ioflag & _IO_FLAG_RD) hi.readers++;
+            if (!(o->hdr.ioflag & _IO_FLAG_WR)) hi.readers++;   /* readers and no-access descriptors (run 4) */
         }
         pthread_mutex_unlock(&st->mu);
         memcpy(data, &hi, sizeof hi);

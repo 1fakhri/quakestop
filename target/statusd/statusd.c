@@ -99,6 +99,7 @@
 #include "cmd.h"
 #include "qs_sha256.h"
 #include "sup_core.h"
+#include "qs_trust.h"
 #include "state.h"
 
 #define MAX_CLIENTS     4
@@ -138,7 +139,10 @@ static int load_asset_order(const char *path, const qs_line_t *line, char *text,
 {
     static qs_sup_conf_t c;
     char err[160];
-    if (read_file(path, text, cap) < 0) { snprintf(why, wcap, "%s: %s", path, strerror(errno)); return -1; }
+    const char *tw = NULL;
+    /* the supervisor's own checks and size limit (common/qs_trust.c): root-owned, not g/o-writable,
+     * no symlink, the same file after the open, at most QS_CONF_FILE_MAX bytes */
+    if (qs_trusted_read(path, text, cap, &tw) < 0) { snprintf(why, wcap, "%s: %s", path, tw ? tw : "unreadable"); return -1; }
     if (qs_sup_conf_parse(text, &c, err, sizeof err) != 0) { snprintf(why, wcap, "%s: %s", path, err); return -1; }
     const char *ids[AORDER_MAX];
     long uids[AORDER_MAX];
@@ -1093,7 +1097,7 @@ int main(int argc, char **argv)
     if (read_file(linep, text, sizeof text) < 0) { fprintf(stderr, "statusd: %s: %s\n", linep, strerror(errno)); return 1; }
     if (qs_line_parse(text, &line, err, sizeof err) != 0) { fprintf(stderr, "statusd: %s: %s\n", linep, err); return 1; }
     {   /* asset uid -> asset id from procs.conf (the supervisor's parser), consistent with line.conf, or no start */
-        static char ptext[16384];
+        static char ptext[QS_CONF_FILE_MAX + 1];
         char why[256];
         if (line.n_as > AORDER_MAX || load_asset_order(procsp, &line, ptext, sizeof ptext, why, sizeof why) != 0) {
             fprintf(stderr, "statusd: refusing to start: asset uids cannot be bound: %s\n",

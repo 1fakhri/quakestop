@@ -67,10 +67,10 @@
 #include "qs_devctl.h"
 #include "qs_link.h"
 #include "qs_senders.h"
+#include "qs_trust.h"
 #include "sup_core.h"
 
 #define CONF_DEFAULT   "/data/quakestop/procs.conf"
-#define CONF_MAX       16384
 #define PC_DEATH       (_PULSE_CODE_MINAVAIL + 1)
 #define LINK_PRIO      QS_TELEMETRY_PRIO
 #define LINK_TMO_MS    200
@@ -78,8 +78,10 @@
 #define RESEND_2_NS    4000000000ull
 
 static volatile sig_atomic_t g_stop;
-static int g_prio = QS_PRIO_SUPERVISOR, g_verbose;
-static pid_t g_self_pid;                 /* its own tick / death pulses come from this pid (L-e) */   /* 64: the privileged band, under the stop path */
+static int g_prio = QS_PRIO_SUPERVISOR, g_verbose;   /* 64: the privileged band, under the stop path */
+static pid_t g_self_pid;                 /* its own tick / death pulses come from this pid (L-e) */
+static uint32_t g_pulse_rejected;        /* tick / death pulses from another pid (N4-3) */
+static int g_tick_seen;                  /* an own tick was accepted (start-up check, N4-3) */
 static long g_svc_uid = 1002;
 static slog2_buffer_t g_slog;
 static qs_link_t *g_st_link;              /* -> qs/statusd */
@@ -119,16 +121,9 @@ static void log_init(void)
     if (slog2_register(&c, &g_slog, 0) == -1) { perror("supervisor: slog2_register (stdout only)"); g_slog = NULL; }
 }
 
-/* a root-owned regular file, not writable by group or others (what a root process may trust) */
-static int trusted_file(const char *path, const char **why)
-{
-    struct stat st;
-    if (lstat(path, &st) == -1) { *why = errno == ENOENT ? "missing" : strerror(errno); return errno == ENOENT ? -ENOENT : -EACCES; }
-    if (!S_ISREG(st.st_mode)) { *why = "not a regular file"; return -EACCES; }
-    if (st.st_uid != 0) { *why = "not owned by root"; return -EACCES; }
-    if (st.st_mode & (S_IWGRP | S_IWOTH)) { *why = "group/world writable"; return -EACCES; }
-    return 0;
-}
+/* a root-owned regular file, not writable by group or others (what a root process may trust):
+ * common/qs_trust.c, shared with statusd (security gate 1 run 4) */
+static int trusted_file(const char *path, const char **why) { return qs_trusted_file(path, why); }
 
 /* ================================================================== ops */
 static int op_spawn(void *ctx, const qs_sup_proc_cfg_t *c, char *const argv[])
@@ -420,14 +415,9 @@ int main(int argc, char **argv)
 
     /* ---- procs.conf: trusted (root-owned, not g/o-writable) and parsed before anything starts */
     const char *why = "";
-    if (trusted_file(confp, &why) != 0) { fprintf(stderr, "supervisor: %s: %s\n", confp, why); return 1; }
-    static char text[CONF_MAX + 1];
-    int fd = open(confp, O_RDONLY | O_NOFOLLOW);
-    if (fd < 0) { fprintf(stderr, "supervisor: %s: %s\n", confp, strerror(errno)); return 1; }
-    ssize_t n = read(fd, text, CONF_MAX + 1);
-    close(fd);
-    if (n < 0 || n > CONF_MAX) { fprintf(stderr, "supervisor: %s: %s\n", confp, n < 0 ? strerror(errno) : "too large"); return 1; }
-    text[n] = 0;
+    static char text[QS_CONF_FILE_MAX + 1];
+    long n = qs_trusted_read(confp, text, sizeof text, &why);   /* the checks statusd applies too */
+    if (n < 0) { fprintf(stderr, "supervisor: %s: %s\n", confp, why); return 1; }
     char err[200];
     if (qs_sup_conf_parse(text, &g_conf, err, sizeof err) != 0) { fprintf(stderr, "supervisor: %s: %s\n", confp, err); return 1; }
 
@@ -492,14 +482,38 @@ int main(int argc, char **argv)
           (int)getpid(), confp, g_conf.n, got.sched_priority, pol == SCHED_FIFO ? "FIFO" : "other", g_svc_uid,
           death_id == -1 ? "no" : "yes", prio_hi);
 
+    union { struct _pulse pulse; uint16_t type; qs_sup_cmd_t cmd; char buf[QS_ST_MSG_MAX]; } msg;
     qs_sup_init(&g_sup, &g_conf, &OPS, NULL, qs_now_ns(), qs_wall_ns());
     self_status();
-    qs_sup_boot(&g_sup, qs_now_ns(), qs_wall_ns());
 
+    /* ---- its own tick must arrive and be accepted (L-e's pid check) before anything is spawned (run 4,
+     * N4-3): a supervisor that cannot tick would never restart anything. Within 1 s, or exit 1, loudly. */
     struct itimerspec its = { { 0, (long)QS_SUP_TICK_NS }, { 0, (long)QS_SUP_TICK_NS } };
     if (timer_settime(timer, 0, &its, NULL) == -1) { perror("supervisor: timer_settime"); return 1; }
+    uint64_t tick_deadline = qs_now_ns() + QS_NS_PER_S;
+    while (!g_tick_seen) {
+        uint64_t now = qs_now_ns();
+        if (now >= tick_deadline) break;
+        uint64_t to = tick_deadline - now;
+        struct _msg_info info;
+        TimerTimeout(CLOCK_MONOTONIC, _NTO_TIMEOUT_RECEIVE, NULL, &to, NULL);
+        rcvid_t r = MsgReceive(chid, &msg, sizeof msg, &info);
+        if (r == -1) continue;                       /* ETIMEDOUT / EINTR: the deadline decides */
+        if (r > 0) { MsgError(r, EAGAIN); continue; }  /* nothing is up yet to talk to */
+        if (msg.pulse.code != QS_PC_TICK) continue;
+        struct _client_info ci;
+        if (ConnectClientInfo(msg.pulse.scoid, &ci, 0) == 0 && ci.pid == g_self_pid) g_tick_seen = 1;
+        else logf_("supervisor: start-up tick from pid %d rejected (own pid %d)", ConnectClientInfo(msg.pulse.scoid, &ci, 0) == 0 ? (int)ci.pid : -1,
+                   (int)g_self_pid);
+    }
+    if (!g_tick_seen) {
+        logf_("supervisor: FATAL: no own tick accepted within 1 s of start (ConnectClientInfo on its own timer "
+              "pulse did not give pid %d): it could not supervise; exiting before spawning anything", (int)g_self_pid);
+        fprintf(stderr, "supervisor: FATAL: no own tick accepted within 1 s: exit 1\n");
+        return 1;
+    }
+    qs_sup_boot(&g_sup, qs_now_ns(), qs_wall_ns());
 
-    union { struct _pulse pulse; uint16_t type; qs_sup_cmd_t cmd; char buf[QS_ST_MSG_MAX]; } msg;
     int stopping = 0;
     for (;;) {
         if (g_stop && !stopping) {
@@ -519,7 +533,14 @@ int main(int argc, char **argv)
                  * connection); a tick sent by a peer is ignored. A death missed this way is still found
                  * by the next own tick's reap(). */
                 struct _client_info ci;
-                if (ConnectClientInfo(msg.pulse.scoid, &ci, 0) != 0 || ci.pid != g_self_pid) continue;
+                int cerr = ConnectClientInfo(msg.pulse.scoid, &ci, 0) != 0;
+                if (cerr || ci.pid != g_self_pid) {          /* counted; logged first 5, then every 100th (N4-3) */
+                    if (++g_pulse_rejected <= 5 || g_pulse_rejected % 100 == 0)
+                        logf_("supervisor: %s pulse rejected: sender pid %d, own pid %d (count %u)",
+                              msg.pulse.code == QS_PC_TICK ? "tick" : "death", cerr ? -1 : (int)ci.pid, (int)g_self_pid,
+                              (unsigned)g_pulse_rejected);
+                    continue;
+                }
                 reap();
                 if (msg.pulse.code == QS_PC_TICK) {
                     uint64_t now = qs_now_ns();

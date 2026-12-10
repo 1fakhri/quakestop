@@ -112,6 +112,17 @@ for chk in "statusd -u $SUID" "statusd -g $SGID" "detector -G $SGID" "forecaster
   procs_arg "$1" "$2" "$3" || { echo "target/conf/procs.conf: the $1 line has no '$2 $3' (QS_SERVICE_UID=$SUID, QS_SERVICE_GID=$SGID): fix one or the other" >&2; exit 1; }
 done
 set --
+# run 4: -U / -d only as separate tokens, once per line (the supervisor's parser refuses the rest too),
+# so this script, the supervisor, statusd and each program's option parsing read the same values
+if grep -E "^proc[[:space:]]" "$PROCS" | grep -Eq -- "([[:space:]]|args=)-[Ud][0-9]"; then
+  echo "target/conf/procs.conf: -U / -d with an attached value (write -U 1011)" >&2; exit 1
+fi
+while IFS= read -r pl; do
+  for f in -U -d; do
+    c=$(printf '%s\n' "$pl" | sed 's/[[:space:]]args=/ /' | tr -s ' \t' '\n\n' | grep -cx -- "$f" || true)
+    [ "$c" -le 1 ] || { echo "target/conf/procs.conf: $f given $c times on: $pl" >&2; exit 1; }
+  done
+done < <(grep -E "^proc[[:space:]]" "$PROCS")
 # M4: asset k (procs.conf order, from 0) runs as -U 1010 + k: its own uid, and the uid statusd binds to
 # that asset's id (a status for another id from it is dropped)
 AUIDS=$(grep -E "^proc[[:space:]].*role=asset([[:space:]]|$)" "$PROCS" | sed -n 's/.*[[:space:]]-U[[:space:]]\{1,\}\([0-9]\{1,\}\).*/\1/p')

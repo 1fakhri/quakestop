@@ -59,7 +59,9 @@
  *    (qs_ok_asset_peer; EPERM otherwise), disconnect pulses detach, other messages ENOSYS.
  *  - Liveness: QS_PC_ALIVE (QS_ALIVE_* bits: latched level, event on, watchdog) every 500 ms straight to
  *    qs/supervisor at the supervisor's priority (64), for its stall watch (security gate 1, N3). The
- *    main thread opens qs/supervisor once, before its loop (run 3, L-c), and sends the pulses itself.
+ *    main thread opens qs/supervisor before its loop (run 3, L-c) and sends the pulses itself; EAGAIN
+ *    keeps the connection, any other failure closes it and the main thread reopens it at most every
+ *    2 s (run 4, N4-2), logged once per outage.
  *  - Status: QS_ST_ASSET (qs_status_t.u.asset) to qs/statusd on every state change and every
  *    100 ms, posted to a qs_link (SCHED_FIFO QS_TELEMETRY_PRIO 25, bounded MsgSend, drop-oldest): the control loop
  *    never blocks on statusd.
@@ -116,6 +118,7 @@ static int g_sup_coid = -1;               /* qs/supervisor: QS_PC_ALIVE every 50
                                            * the main thread before its loop (run 3, L-c: no link thread
                                            * at 25 that a 63 spinner could starve) */
 #define ALIVE_NS 500000000ull
+#define SUP_RETRY_NS 2000000000ull         /* name_open of qs/supervisor at most this often (N4-2) */
 static int g_prio = QS_PRIO_ASSET;     /* 65: the privileged band (docs/priorities.md) */
 static qs_uids_t g_uids;                  /* sender uids: -u service (RESET), -d detector (DECISION/HB) */
 static long g_run_uid = QS_UID_ASSET_FIRST, g_run_gid = -1;   /* -U / -G: the uid/gid it drops to */
@@ -585,8 +588,10 @@ int main(int argc, char **argv)
              resumed ? "" : resume_why, resumed ? "" : ")", qs_asset_state_str(&g_a));
     report(wall);
     uint64_t next_status = mono + STATUS_NS, next_stats = mono + STATS_NS, next_alive = mono;
-    g_sup_coid = name_open(QS_CH_SUPERVISOR, 0);   /* the main thread, at -p (65); no supervisor: no pulses */
-    if (g_sup_coid == -1) log_text("asset: no qs/supervisor (%s): no QS_PC_ALIVE", strerror(errno));
+    g_sup_coid = name_open(QS_CH_SUPERVISOR, 0);   /* the main thread, at -p (65) */
+    uint64_t sup_retry = mono + SUP_RETRY_NS;
+    int sup_logged = 0;
+    if (g_sup_coid == -1) { log_text("asset: no qs/supervisor (%s): QS_PC_ALIVE retried every 2 s", strerror(errno)); sup_logged = 1; }
     int recv_fail = 0;
 
     union { struct _pulse pulse; uint16_t type; char buf[256]; } msg;
@@ -630,10 +635,19 @@ int main(int argc, char **argv)
             next_alive = mono + ALIVE_NS;
             unsigned bits = (unsigned)(g_a.level & QS_ALIVE_LEVEL_MASK) | (g_a.hb_level >= 1 ? QS_ALIVE_EVENT : 0) |
                             (g_a.wd ? QS_ALIVE_WD : 0);
-            if (g_sup_coid >= 0 && MsgSendPulse(g_sup_coid, QS_PRIO_SUPERVISOR, QS_PC_ALIVE, (int)bits) == -1) {
-                log_text("asset: QS_PC_ALIVE: %s: no more pulses (the supervisor is gone)", strerror(errno));
+            /* run 4, N4-2: EAGAIN (no pulse memory) keeps the connection for the next period; a dead or
+             * replaced supervisor (EBADF / ESRCH ...) closes it, and name_open is retried every 2 s, from
+             * this thread. Logged once per outage. */
+            if (g_sup_coid < 0 && mono >= sup_retry) {
+                sup_retry = mono + SUP_RETRY_NS;
+                g_sup_coid = name_open(QS_CH_SUPERVISOR, 0);
+                if (g_sup_coid >= 0 && sup_logged) { log_text("asset: qs/supervisor reopened: QS_PC_ALIVE resumed"); sup_logged = 0; }
+            }
+            if (g_sup_coid >= 0 && MsgSendPulse(g_sup_coid, QS_PRIO_SUPERVISOR, QS_PC_ALIVE, (int)bits) == -1 && errno != EAGAIN) {
+                if (!sup_logged) { log_text("asset: QS_PC_ALIVE: %s: qs/supervisor closed, reopened every 2 s", strerror(errno)); sup_logged = 1; }
                 name_close(g_sup_coid);
                 g_sup_coid = -1;
+                sup_retry = mono + SUP_RETRY_NS;
             }
         }
         if (g_verbose && mono >= next_stats) {

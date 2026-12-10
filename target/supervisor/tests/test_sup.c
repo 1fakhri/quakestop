@@ -10,6 +10,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <sys/stat.h>
+#include <unistd.h>
+#include "qs_trust.h"
 #include "tharness.h"
 #include "qs_proto.h"
 #include "qs_devctl.h"
@@ -1424,6 +1427,57 @@ static void stalled_asset(void)
     CHECK(SUP.ps[idx_of("detector")].state == QS_PROC_RUNNING && SUP.ps[idx_of("statusd")].state == QS_PROC_RUNNING);
 }
 
+/* run 4: -U / -d attached or repeated are refused by the parser (so the supervisor, statusd, deploy and
+ * the programs' own option parsing cannot disagree); the trusted-file reader shared with statusd. */
+static void args_uid_forms_and_trusted_read(void)
+{
+    static qs_sup_conf_t c;
+    char err[160];
+    const char *bad[] = {
+        "proc name=a role=asset asset=A path=/q/a prio=65 args=--id {asset} -U1011\n",
+        "proc name=a role=asset asset=A path=/q/a prio=65 args=--id {asset} -U 1010 -U 1011\n",
+        "proc name=a role=asset asset=A path=/q/a prio=65 args=--id {asset} -d1003 -U 1010\n",
+        "proc name=a role=asset asset=A path=/q/a prio=65 args=-d 1003 -U 1010 -d 1003\n",
+        "proc name=d role=detector path=/q/d prio=70 args=-U1003 {stations}\n",
+    };
+    for (size_t k = 0; k < sizeof bad / sizeof bad[0]; k++) {
+        int rc = qs_sup_conf_parse(bad[k], &c, err, sizeof err);
+        if (rc == 0) printf("    accepted: %s", bad[k]);
+        CHECK(rc != 0 && (strstr(err, "-U") || strstr(err, "-d")));
+    }
+    CHECK(qs_sup_conf_parse("proc name=a role=asset asset=A path=/q/a prio=65 args=--id {asset} -u 1002 -d 1003 -U 1010\n",
+                            &c, err, sizeof err) == 0);
+    /* qs_trusted_read: root-owned regular file, not g/o-writable, no symlink, <= QS_CONF_FILE_MAX */
+    char dir[] = "/tmp/qs_trust_XXXXXX";
+    if (!mkdtemp(dir)) { CHECK(0); return; }
+    char f[96], l[96], big[96];
+    snprintf(f, sizeof f, "%s/procs.conf", dir);
+    snprintf(l, sizeof l, "%s/link.conf", dir);
+    snprintf(big, sizeof big, "%s/big.conf", dir);
+    FILE *o = fopen(f, "w"); fputs("corpus=/x\n", o); fclose(o);
+    chmod(f, 0644);
+    static char buf[QS_CONF_FILE_MAX + 1];
+    const char *why = NULL;
+    long n = qs_trusted_read(f, buf, sizeof buf, &why);
+    if (geteuid() == 0) {
+        CHECK(n == 10 && !strcmp(buf, "corpus=/x\n"));
+        chmod(f, 0664);
+        CHECK(qs_trusted_read(f, buf, sizeof buf, &why) == -EACCES && strstr(why, "writable"));
+        chmod(f, 0644);
+        CHECK(symlink(f, l) == 0 && qs_trusted_read(l, buf, sizeof buf, &why) == -EACCES && strstr(why, "regular"));
+        o = fopen(big, "w");
+        for (int k = 0; k <= QS_CONF_FILE_MAX; k++) fputc('#', o);
+        fclose(o);
+        chmod(big, 0644);
+        CHECK(qs_trusted_read(big, buf, sizeof buf, &why) == -EFBIG);
+        CHECK(chown(f, 1002, 0) == 0 && qs_trusted_read(f, buf, sizeof buf, &why) == -EACCES && strstr(why, "root"));
+    } else {
+        CHECK(n == -EACCES && strstr(why, "root"));         /* not root: a file we made is not root-owned */
+    }
+    CHECK(qs_trusted_read("/nonexistent/qs.conf", buf, sizeof buf, &why) == -ENOENT);
+    unlink(l); unlink(big); unlink(f); rmdir(dir);
+}
+
 int main(int argc, char **argv)
 {
     const char *conf = argc > 1 ? argv[1] : NULL;
@@ -1452,5 +1506,6 @@ int main(int argc, char **argv)
     TH_RUN(drill_fault_not_in_effect);
     TH_RUN(drill_duration_checked);
     TH_RUN(stalled_asset);
+    TH_RUN(args_uid_forms_and_trusted_read);
     TH_DONE();
 }

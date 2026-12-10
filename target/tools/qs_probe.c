@@ -53,8 +53,11 @@
  *       reading up to n times and hold the descriptors for <seconds>: prints "fill uid=U opened=K
  *       refused=<errno name>" (N1: who may take reader slots, and how many).
  *   qs_probe noaccess <dev> <uid> <gid>   as uid/gid: stat() (an open with no access mode, ioflag 0)
- *       and open(dev, O_ACCMODE) (no read, no write); prints "noaccess uid=U stat=<errno|ok>
- *       open=<errno|ok>" (run 3, L1: a stranger is refused either way).
+ *       and open(dev, O_ACCMODE) (QNX maps oflag to ioflag (oflag + 1) & 7: O_ACCMODE = 7 gives 0, no
+ *       read, no write), then poll(POLLIN) on that descriptor; prints "noaccess uid=U stat=<errno|ok>
+ *       open=<errno|ok> poll=<fail(...)|armed(...)|none>" (run 3 L1, run 4 N4-1: a stranger is
+ *       refused, an admitted uid opens but cannot arm a notification).
+ *   qs_probe sleep-ms <ms>                sleep that many milliseconds
  *   qs_probe tcp <ip> <port> <qs.env> <seconds> [--bad-mac | --raw-token]
  *       a statusd TCP client with the challenge-response authentication (docs/statusd-protocol.md):
  *       waits up to 10 s for the challenge (a held peer gets it late), answers with
@@ -631,10 +634,18 @@ static int cmd_noaccess(int argc, char **argv)
     if (setgroups(0, NULL) == -1 || setgid(gid) == -1 || setuid(uid) == -1) { printf("FAIL drop: %s\n", strerror(errno)); return 1; }
     struct stat sb;
     int e1 = stat(argv[2], &sb) == 0 ? 0 : errno;
-    int fd = open(argv[2], O_ACCMODE);
+    int fd = open(argv[2], O_ACCMODE);              /* QNX: ioflag = (oflag + 1) & 7 = 0: no access mode */
     int e2 = fd >= 0 ? 0 : errno;
-    if (fd >= 0) close(fd);
-    printf("noaccess uid=%u stat=%s open=%s\n", (unsigned)uid, ename(e1), ename(e2));
+    char pr[64] = "none";
+    if (fd >= 0) {                                   /* N4-1: notification on it must fail */
+        struct pollfd pf = { fd, POLLIN, 0 };
+        int r = poll(&pf, 1, 100);
+        if (r < 0) snprintf(pr, sizeof pr, "fail(%s)", ename(errno));
+        else if (r > 0 && (pf.revents & (POLLERR | POLLNVAL))) snprintf(pr, sizeof pr, "fail(revents=0x%x)", (unsigned)pf.revents);
+        else snprintf(pr, sizeof pr, "armed(r=%d revents=0x%x)", r, (unsigned)pf.revents);
+        close(fd);
+    }
+    printf("noaccess uid=%u stat=%s open=%s poll=%s\n", (unsigned)uid, ename(e1), ename(e2), pr);
     return 0;
 }
 
@@ -790,6 +801,12 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[1], "tcp")) rc = cmd_tcp(argc, argv);
         else if (!strcmp(argv[1], "fill")) rc = cmd_fill(argc, argv);
         else if (!strcmp(argv[1], "noaccess")) rc = cmd_noaccess(argc, argv);
+        else if (!strcmp(argv[1], "sleep-ms") && argc > 2) {   /* the target's sleep takes whole seconds */
+            long ms = atol(argv[2]);
+            struct timespec ts = { ms / 1000, (ms % 1000) * 1000000L };
+            while (nanosleep(&ts, &ts) == -1 && errno == EINTR) { }
+            rc = 0;
+        }
     }
     if (rc == 2 && argc < 3) fprintf(stderr, "usage: see the header of tools/qs_probe.c\n");
     return rc;

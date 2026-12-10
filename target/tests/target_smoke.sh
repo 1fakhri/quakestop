@@ -476,12 +476,15 @@ section2() {
             for u in 1007 1002 1001; do grep -q "fill uid=$u opened=2 refused=EBUSY" "$TMP/R.fill.$id.$u" && good=$((good + 1)); done
             grep -q "fill uid=4242 opened=0 refused=EACCES" "$TMP/R.fill.$id.4242" && good=$((good + 1))
         done
-        na=0
+        na=0; nb=0
         for id in $STS; do
-            grep -q "noaccess uid=4242 stat=EACCES open=" "$TMP/R.na.$id" && ! grep -q "open=ok" "$TMP/R.na.$id" && na=$((na + 1))
+            grep -q "noaccess uid=4242 stat=EACCES open=EACCES " "$TMP/R.na.$id" && na=$((na + 1))
+            grep -q "noaccess uid=1002 stat=ok open=ok poll=fail" "$TMP/R.nb.$id" && nb=$((nb + 1))
         done
-        [ "$na" = "$nst" ] && ok "R: uid 4242 with no access mode (stat, O_ACCMODE open): refused on all $nst stations" \
-            || { bad "R: no-access opens by 4242 not refused"; cat "$TMP"/R.na.* | sed 's/^/       /'; }
+        [ "$na" = "$nst" ] && ok "R: uid 4242 with no access mode (stat, O_ACCMODE open): EACCES on all $nst stations" \
+            || { bad "R: no-access opens by 4242 not refused with EACCES"; cat "$TMP"/R.na.* | sed 's/^/       /'; }
+        [ "$nb" = "$nst" ] && ok "R: an admitted uid (1002) stats and opens with no access mode, but poll(POLLIN) on that descriptor fails (N4-1)" \
+            || { bad "R: admitted uid 1002: stat/open/poll not as expected"; cat "$TMP"/R.nb.* | sed 's/^/       /'; }
         [ "$good" = $((nst * 4)) ] && ok "R: on $nst stations: 1007/1002/1001 got 2 readers each then EBUSY; 4242 got none (EACCES)" \
             || { bad "R: reader admission: $good of $((nst * 4)) as expected"; cat "$TMP"/R.fill.* | sed 's/^/       /' | head -12; }
         [ "$(f2 st_opened $TMP/R.stat)" -ge "$nst" ] 2>/dev/null && [ "$(f2 st_max_level $TMP/R.stat)" = 2 ] \
@@ -510,16 +513,17 @@ section2() {
 
 hook_R() {
     case $1 in
-        early) for id in $STS; do
+        early) for id in $STS; do     # no access mode (stat; open O_ACCMODE = ioflag 0), before the fills (run 3 L1, run 4)
+                   "$BIN/qs_probe" noaccess "/dev/qs/station/$id" 4242 4242 >"$TMP/R.na.$id" 2>&1
+                   "$BIN/qs_probe" noaccess "/dev/qs/station/$id" 1002 1002 >"$TMP/R.nb.$id" 2>&1
+               done
+               for id in $STS; do
                    for ug in "1007 1002" "1002 1002" "1001 1001" "4242 4242"; do
                        set -- $ug
                        "$BIN/qs_probe" fill "/dev/qs/station/$id" 8 100 $1 $2 >"$TMP/R.fill.$id.$1" 2>&1 & bg $!
                    done
                done
                sleep 1 ;;
-        pre)   for id in $STS; do     # an open with no access mode (stat, O_ACCMODE) by a stranger (run 3, L1)
-                   "$BIN/qs_probe" noaccess "/dev/qs/station/$id" 4242 4242 >"$TMP/R.na.$id" 2>&1
-               done ;;
     esac
 }
 
@@ -590,8 +594,8 @@ case_F() {
 #     the detector and statusd may connect to qs/asset/<id>, H1), and
 #     so is a DECISION 2 sent as the service uid on a connection opened while still root (qs_probe
 #     --connect-first): the receiver judges the uid at send time, not at connect time
-#   6 station_rm SIGKILLed while idle: the assets are still fed 1 s later, and protection_degraded
-#     3.5 s later (the detector withholds heartbeats after 2 s with no station open, run 3 L-b)
+#   6 station_rm SIGKILLed while idle: the assets are still fed 1.5 s later, and protection_degraded
+#     4.5 s later (the detector withholds heartbeats after 2 s with no station open, run 3 L-b)
 # --------------------------------------------------------------------------------------------
 avar() { echo "$1" | sed 's/[^A-Za-z0-9_]/_/g'; }                 # asset id -> shell variable suffix
 blk() { sed -n "/^mark n=$1\$/,/^end n=$1\$/p" "$S3STAT"; }      # blk <n>: that block of the listener
@@ -775,19 +779,19 @@ section3() {
     # ---- 6: station_rm dies while idle: after 2 s with no station open the detector withholds its
     # heartbeats (run 3, L-b), so every asset goes protection_degraded (watchdog), none stays normal
     kill -KILL $rm_pid 2>/dev/null; wait $rm_pid 2>/dev/null
-    s3_mark                                          # ~1 s after the kill: still fed
-    sleep 2
-    s3_mark                                          # ~3.5 s after the kill
+    "$BIN/qs_probe" sleep-ms 1500
+    s3_mark                                          # block 6 ends 1.5 s after the kill: still fed (2 s grace)
+    sleep 2                                          # block 7 ends ~4.5 s after the kill
     n6=0; n7=0
     for a in $ASSETS; do
         [ "$(af 6 "$a" wd)" = 0 ] && n6=$((n6 + 1))
         [ "$(af 7 "$a" wd)" = 1 ] && case $(af 7 "$a" state) in *degraded*) n7=$((n7 + 1)) ;; esac
     done
-    [ "$n6" = "$NAS3" ] && ok "6: 1 s after station_rm died every asset is still fed (the detector waits 2 s)" \
-        || bad "6: only $n6 of $NAS3 assets fed 1 s after station_rm died"
+    [ "$n6" = "$NAS3" ] && ok "6: 1.5 s after station_rm died every asset is still fed (the detector waits 2 s)" \
+        || bad "6: only $n6 of $NAS3 assets fed 1.5 s after station_rm died"
     if [ "$n7" = "$NAS3" ] && grep -q 'heartbeat withheld: no station open' "$TMP/s3.det"; then
-        ok "6: by 3.5 s every asset is protection_degraded (heartbeats withheld: no station open)"
-    else bad "6: $n7 of $NAS3 assets degraded 3.5 s after station_rm died"; grep 'heartbeat' "$TMP/s3.det" | sed 's/^/       /'; fi
+        ok "6: by 4.5 s every asset is protection_degraded (heartbeats withheld: no station open)"
+    else bad "6: $n7 of $NAS3 assets degraded 4.5 s after station_rm died"; grep 'heartbeat' "$TMP/s3.det" | sed 's/^/       /'; fi
 
     for a in $ASSETS; do eval "p=\$APID_$(avar "$a")"; kill -TERM "$p" 2>/dev/null; wait "$p" 2>/dev/null; done
     kill -TERM $DET 2>/dev/null; wait $DET
