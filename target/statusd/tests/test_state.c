@@ -224,6 +224,7 @@ static void run_ridgecrest(int with_end)
     SEND(s3, T_DEC + MS(320.4)); SEND(s2, T_DEC + MS(1500.5)); SEND(s1, T_DEC + MS(2000.6)); SEND(s0, T_DEC + MS(17094.2));
     /* detector closes its event 20 s after the last pick: during a replay the event stays open */
     qs_det_note_t en = note_msg(QS_DN_EVENT_END, 4, W0 + 31000000000ull, 2, 0);
+    en.event_ns = T_TRIG1;               /* as the detector sends it (note(): the open event's ev_ns) */
     if (with_end) {
         qs_replay_status_t re = replay_msg(QS_REPLAY_END, W0 + 29287350000ull);
         re.pkts_sent = 900;
@@ -549,6 +550,57 @@ static void new_event_closes_the_open_one(void)
     int n = cap_n;
     SEND(a, t + MS(30001));
     CHECK(cap_n == n && sd.n_late == 1);
+}
+
+/* The supervisor restarts the detector for every replay, so each replay's first detector event is
+ * seq 1 again. A replay whose event 1 follows a replay that closed an event 1 is a NEW event (its
+ * event_ns, the first trigger's sample time, differs) and must be recorded and decide; only the
+ * closed event's own late messages (same seq and event_ns) are dropped. This is how the bridge's
+ * validation runner and every operator replay drive the target: back to back. */
+static void back_to_back_replays_restart_the_detector_seq(void)
+{
+    setup();
+    /* replay A: event 1 decides stop */
+    uint64_t a0 = W0, ta = a0 + MS(7320);
+    qs_replay_status_t rs = replay_msg(QS_REPLAY_START, a0);
+    qs_sd_on_replay(&sd, &rs, NULL, a0);
+    qs_trigger_status_t at = trig_msg(1, ta, ta, 1, 6.2f, 1);
+    SEND(at, ta);
+    qs_decision_status_t ad = dec_msg(2, 0, ta + MS(2940), ta, 1, QS_DMODE_VOTE);
+    SEND(ad, ta + MS(2940));
+    qs_replay_status_t re = replay_msg(QS_REPLAY_END, a0 + MS(150000));
+    SEND(re, a0 + MS(150000));
+    CHECK(!sd.ev.open && sd.closed_seq == 1);
+    /* a late message of A's event 1 is still dropped */
+    int n = cap_n;
+    SEND(ad, a0 + MS(150001));
+    CHECK(cap_n == n && sd.n_late == 1);
+
+    /* replay B, 152 s later, on a restarted detector: its event is seq 1 again */
+    uint64_t b0 = a0 + MS(152000), tb = b0 + MS(7400);
+    rs = replay_msg(QS_REPLAY_START, b0);
+    qs_sd_on_replay(&sd, &rs, NULL, b0);
+    int from = cap_n;
+    qs_trigger_status_t bt = trig_msg(1, tb, tb, 1, 6.2f, 1);
+    SEND(bt, tb);
+    qs_decision_status_t bd = dec_msg(2, 0, tb + MS(3000), tb, 1, QS_DMODE_VOTE);
+    SEND(bd, tb + MS(3000));
+    char want[80];
+    qs_sd_event_id(BOOT, tb, want, sizeof want);
+    int t = cap_find("\"type\":\"trigger\"", from);
+    CHECK(t >= from && strstr(cap_line(t), want) != NULL);
+    int d = cap_find("\"type\":\"decision\"", from);
+    CHECK(d > t && strstr(cap_line(d), "\"level\":2") && strstr(cap_line(d), want));
+    CHECK(sd.ev.open && sd.ev.seq == 1 && sd.ev.event_ns == tb && sd.level == 2);
+    CHECK(sd.n_late == 1);                       /* nothing of B was dropped */
+    re = replay_msg(QS_REPLAY_END, b0 + MS(150000));
+    SEND(re, b0 + MS(150000));
+    int e = cap_find("\"phase\":\"end\"", from);
+    CHECK(e > d && strstr(cap_line(e), want) != NULL);
+    /* and B's own late message is dropped like A's */
+    n = cap_n;
+    SEND(bd, b0 + MS(150001));
+    CHECK(cap_n == n && sd.n_late == 2);
 }
 
 static void settings_flow(void)
@@ -914,6 +966,7 @@ int main(int argc, char **argv)
     TH_RUN(replay_aborted_before_start);
     TH_RUN(live_event_and_ring_wraps_at_32);
     TH_RUN(new_event_closes_the_open_one);
+    TH_RUN(back_to_back_replays_restart_the_detector_seq);
     TH_RUN(settings_flow);
     TH_RUN(asset_lines_and_offline);
     TH_RUN(health_lines);

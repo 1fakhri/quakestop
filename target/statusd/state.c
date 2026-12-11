@@ -606,15 +606,24 @@ static void ev_close(qs_sd_t *sd, uint64_t now)
         BROADCAST();
     }
     sd->closed_seq = e->seq;
+    sd->closed_ns = e->event_ns;
     e->open = 0;
     sd->level = 0;
+}
+
+/* A late message of the last closed detector event. The seq alone does not name an event: every
+ * replay restarts the detector, whose first event is seq 1 again; event_ns (its first trigger's
+ * sample time) tells the closed event 1 from the next replay's. */
+static int ev_closed(const qs_sd_t *sd, uint32_t seq, uint64_t event_ns)
+{
+    return seq != 0 && seq == sd->closed_seq && event_ns == sd->closed_ns;
 }
 
 /* The open event for detector event seq (opening it if needed). -1: that event already closed. */
 static int ev_for(qs_sd_t *sd, uint32_t seq, uint64_t event_ns, uint64_t now)
 {
     qs_sd_event_t *e = &sd->ev;
-    if (seq != 0 && seq == sd->closed_seq && !(e->open && e->seq == seq)) { sd->n_late++; return -1; }
+    if (ev_closed(sd, seq, event_ns) && !(e->open && e->seq == seq)) { sd->n_late++; return -1; }
     if (e->open && e->seq == seq) return 0;
     if (e->open) ev_close(sd, now);
     memset(e, 0, sizeof *e);
@@ -826,7 +835,7 @@ static void on_note(qs_sd_t *sd, const qs_det_note_t *n, uint64_t now)
             e->final_level = n->a;
             sd->level = 0;
             if (!e->replay) ev_close(sd, now);
-        } else if (n->event_seq && n->event_seq == sd->closed_seq) sd->n_late++;
+        } else if (ev_closed(sd, n->event_seq, n->event_ns)) sd->n_late++;
     }
 }
 

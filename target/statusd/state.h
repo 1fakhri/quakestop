@@ -166,7 +166,9 @@ typedef struct {
     uint32_t rev_pending;
     int      want_conf_write;    /* glue: rewrite settings.conf from sd->set (a reload was rejected) */
     int      level;              /* current detector level (open event), 0 otherwise */
-    uint32_t closed_seq;         /* last closed detector event (its late messages are dropped) */
+    uint32_t closed_seq;         /* last closed detector event (its late messages are dropped) ... */
+    uint64_t closed_ns;          /* ... identified by seq AND event_ns: the supervisor restarts the
+                                  * detector for every replay, so its seq starts at 1 again each time */
     qs_sd_event_t ev;
     /* replay / drill */
     int      replay_active;
