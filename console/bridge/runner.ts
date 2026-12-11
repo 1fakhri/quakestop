@@ -110,6 +110,15 @@ export function summarise(results: RunResult[]): RunSummary {
 
 type Outcome = RunResult["got"] | "disconnected" | "end" | "stopped";
 
+/** A budget's worst decide-to-command time: worst_us, else the largest per-asset value (event objects: decide_to_cmd_us_worst). */
+function worstOf(l: Line): number | null {
+  const b = l as any;
+  if (typeof b.worst_us === "number") return b.worst_us;
+  const per = b.decide_to_cmd_us && typeof b.decide_to_cmd_us === "object" ? Object.values(b.decide_to_cmd_us as object).filter((x): x is number => typeof x === "number") : [];
+  if (per.length) return Math.max(...per);
+  return typeof b.decide_to_cmd_us_worst === "number" ? b.decide_to_cmd_us_worst : null;
+}
+
 async function replayOne(client: StatusdClient, ev: SetEvent, timeoutMs: number, graceMs: number, stop?: StopSignal): Promise<{ result: RunResult; aborted: boolean; stopped?: boolean }> {
   return new Promise((resolve) => {
     let maxLevel = 0;
@@ -117,6 +126,11 @@ async function replayOne(client: StatusdClient, ev: SetEvent, timeoutMs: number,
     let detail: string | undefined;
     let worstUs: number | null = null;
     let budget: Line | undefined;
+    /** a replay can hold several statusd events (a late trigger after the stop opens a second one, and
+     * the replay end names the last): the result links the event that reached the highest level first,
+     * with that event's budget */
+    let decidedEventId: string | undefined;
+    const budgets = new Map<string, Line>();
     let startEventId: string | undefined;
     let finished = false;
     let ended = false;
@@ -132,9 +146,15 @@ async function replayOne(client: StatusdClient, ev: SetEvent, timeoutMs: number,
       if (stop) stop.onStop = undefined;
       const got: RunResult["got"] = outcome === "end" ? "no_stop" : outcome === "disconnected" || outcome === "stopped" ? "error" : outcome;
       const decided: RunResult["got"] = outcome === "end" ? (maxLevel === 2 ? "stop" : "no_stop") : got;
+      const own = decidedEventId !== undefined ? budgets.get(decidedEventId) : undefined;
+      if (own) {
+        const w = worstOf(own);
+        if (w !== null) worstUs = w;
+      }
       let warning: number | null = null;
-      if (decided === "stop" && budget) {
-        const b = budget as any;
+      const bud = own ?? budget;
+      if (decided === "stop" && bud) {
+        const b = bud as any;
         // protocol: budget.warning_s = strong shaking at the site - the level-2 decision (null: never strong).
         // Absent: unknown, recorded as null (never derived from the other budget terms).
         if (typeof b.warning_s === "number" && Number.isFinite(b.warning_s)) warning = b.warning_s;
@@ -143,7 +163,7 @@ async function replayOne(client: StatusdClient, ev: SetEvent, timeoutMs: number,
       else if (outcome === "disconnected") detail = "statusd disconnected";
       else if (outcome === "stopped") detail = STOPPED_BY_OPERATOR;
       const result: RunResult = { event_id: ev.id, expected: ev.expected, got: decided, warning_s: warning, decide_to_cmd_us: worstUs };
-      const rid = reviewId ?? startEventId;
+      const rid = decidedEventId ?? reviewId ?? startEventId;
       if (rid !== undefined) result.review_id = rid;
       if (detail !== undefined) result.detail = detail;
       const out = { result, aborted: outcome === "disconnected", stopped: outcome === "stopped" };
@@ -175,17 +195,19 @@ async function replayOne(client: StatusdClient, ev: SetEvent, timeoutMs: number,
           else graceTimer = setTimeout(() => finish("end"), graceMs);
         }
       } else if (l.type === "decision" && mine(l) && typeof l.level === "number") {
+        if (l.level > maxLevel && typeof l.event_id === "string") decidedEventId = l.event_id;
         maxLevel = Math.max(maxLevel, l.level);
       } else if (l.type === "budget" && mine(l)) {
         budget = l;
-        const per = l.decide_to_cmd_us && typeof l.decide_to_cmd_us === "object" ? Object.values(l.decide_to_cmd_us as object).filter((x): x is number => typeof x === "number") : [];
-        const w = typeof l.worst_us === "number" ? l.worst_us : per.length ? Math.max(...per) : null;
+        if (typeof l.event_id === "string") budgets.set(l.event_id, l);
+        const w = worstOf(l);
         if (w !== null) worstUs = w;
         maybeFinish();
       } else if (l.type === "event") {
         const e = (l as any).event;
         if (e?.corpus_id === ev.id && e.budget && typeof e.budget === "object") {
           if (typeof e.budget.decide_to_cmd_us_worst === "number" && worstUs === null) worstUs = e.budget.decide_to_cmd_us_worst;
+          if (typeof e.id === "string" && budgets.get(e.id)?.final !== true) budgets.set(e.id, { ...e.budget, final: true } as unknown as Line);
           if (!haveBudget()) budget = { ...e.budget, final: true } as unknown as Line;
           maybeFinish();
         }

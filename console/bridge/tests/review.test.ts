@@ -172,6 +172,19 @@ describe("runValidation: subsets and run metadata", () => {
     expect(run.dev_fixture).toBeUndefined();
   });
 
+  it("links the event that decided, not a later event of the same replay", async () => {
+    // statusd: a replay can hold several detector events (a late noise trigger after the stop); the
+    // replay end names the last one. The result's review link, warning and decide-to-command time are
+    // the deciding event's.
+    await setup({ "ls-1": { level: 2, worst_us: 53, warning_s: 1.63, lateEvent: true } });
+    let decided: string | undefined;
+    client!.on("line", (l: any) => { if (l.type === "decision" && l.level === 2) decided = l.event_id; });
+    const run = await runValidation({ client: client!, store: new Store(":memory:"), setId: "t", corpusDir: corpus([EVS[0]]), timeoutMs: 1000 });
+    expect(run.results[0]).toMatchObject({ event_id: "ls-1", got: "stop", warning_s: 1.63, decide_to_cmd_us: 53 });
+    expect(decided).toMatch(/^ev-/);
+    expect(run.results[0].review_id).toBe(decided);
+  });
+
   it("names the event in flight while running, and clears it when done", async () => {
     await setup({ ...ALL, "ls-1": { level: 2, worst_us: 300, delayMs: 150 } });
     const seen: (string | undefined)[] = [];

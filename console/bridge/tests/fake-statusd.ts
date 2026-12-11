@@ -20,6 +20,11 @@ export interface Script {
   link_ms?: number;
   /** budget.warning_s (protocol: only for a level-2 decision; null = never strong shaking) */
   warning_s?: number | null;
+  /** as the real statusd: the start line carries no event_id, and after the deciding event a second,
+   * later detector event opens (a late trigger, no decision). statusd closes the first when the second
+   * opens (final budget -> event), then at replay end: the second's final budget -> event -> replay end
+   * naming the second. */
+  lateEvent?: boolean;
 }
 
 /** A scripted drill (docs/procs-conf.md "Drills"): baseline replay (unless reused), the faulted replay, then the verdict. */
@@ -205,7 +210,7 @@ export async function startFake(opts: FakeOptions): Promise<FakeStatusd> {
           const eid = `ev-${++evCounter}`;
           setTimeout(() => {
             if (sc.abort) return broadcast("replay", { phase: "end", corpus_id: cid, aborted: true });
-            broadcast("replay", { phase: "start", event_id: eid, corpus_id: cid });
+            broadcast("replay", sc.lateEvent ? { phase: "start", corpus_id: cid } : { phase: "start", event_id: eid, corpus_id: cid });
             if (sc.level >= 1) broadcast("decision", { event_id: eid, level: 1, mode: "vote", est_mmi: 3.5 });
             if (sc.level === 2) broadcast("decision", { event_id: eid, level: 2, mode: "vote", est_mmi: 5 });
             if (sc.provisional) broadcast("budget", { event_id: eid, final: false, wave_s: sc.wave_s ?? 10, link_ms: sc.link_ms ?? 100, vote_s: sc.vote_s ?? 2, decide_to_cmd_us: {} });
@@ -220,6 +225,16 @@ export async function startFake(opts: FakeOptions): Promise<FakeStatusd> {
               worst_us: sc.worst_us ?? 0,
               ...(sc.warning_s !== undefined ? { warning_s: sc.warning_s } : {}),
             });
+            if (sc.lateEvent) {
+              sendBudget();
+              broadcast("event", { id: eid, event: { id: eid, source: "replay", corpus_id: cid, final_level: sc.level } });
+              const eid2 = `ev-${++evCounter}`;
+              broadcast("trigger", { event_id: eid2, station: "CI.SRT", ratio: 5.1 });
+              broadcast("budget", { event_id: eid2, final: true, wave_s: 106.75, link_ms: 0.3, vote_s: null, decide_to_cmd_us: {} });
+              broadcast("event", { id: eid2, event: { id: eid2, source: "replay", corpus_id: cid, final_level: 0, budget: { wave_s: 106.75, decide_to_cmd_us: {} } } });
+              broadcast("replay", { phase: "end", event_id: eid2, corpus_id: cid });
+              return;
+            }
             if (sc.order === "reversed") {
               broadcast("replay", { phase: "end", event_id: eid, corpus_id: cid });
               setTimeout(sendBudget, 100);
