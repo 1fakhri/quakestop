@@ -42,7 +42,7 @@ Run the commands below from `app/` in Git Bash, except where it says WSL. `<app>
 **One recording through the detector on the host:** `cd target && make HOST=1 host_replay`, then `build/host/host_replay <corpus record dir> [settings.conf]`. A settings file with `mode=onsite` gives the sparse on-site mode.
 
 ## QNX evidence
-- **On-target logs and results:** [[NEEDS REAL: on-target evidence folder in the repo (app/evidence/: smoke log ending SMOKE OK, the 75-event validation results, drill results) | user/QNX run]]
+- **On-target logs and results:** `evidence/smoke/` has the smoke log from our QNX 8.0 image (180 checks passed, 0 failed, 1 known limit) and `uname -a`. Validation and drill results: [[NEEDS REAL: the 75-event validation results and the drill results in evidence/ | user/QNX run]]
 - **In the video:** the QNX terminal at 0:50 (`uname -a`, `pidin` with the priorities, the `/dev/qs/station` devices, the named channels), the non-root FIFO 63 spinner case at 1:12, and the drill with a restarted process at 1:27.
 - **In the code:** the section below maps each QNX mechanism to its file and function.
 
@@ -77,7 +77,7 @@ Process priorities (SCHED_FIFO) and the reason for each are in `docs/priorities.
 - **Logging:** `slog2` buffer sets for the detector, the asset controllers and the supervisor. The detector and the assets hand log lines to a FIFO 10 log thread through a ring, so a slow console never stalls the decision path.
 
 ## Results
-**On QNX 8.0 (QSTI in QEMU):** [[NEEDS REAL: the 75-event validation run on QNX 8.0 (correct stops, misses, false stops, warning by distance) | user/QNX run]]
+**On QNX 8.0 (our image in QEMU):** [[NEEDS REAL: the 75-event validation run on QNX 8.0 (correct stops, misses, false stops, warning by distance) | user/QNX run]]
 
 **On the host** (`make HOST=1 test`, the same detector and forecaster C cores, gcc in WSL; not measured on QNX). The validation set is 75 real events: 20 local stops, 39 local no-stops, 10 teleseisms and 6 injected glitches, labelled by the peak ground acceleration measured at the site's station.
 
