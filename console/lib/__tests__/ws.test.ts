@@ -190,3 +190,34 @@ describe("Events count (final captures, defect 5: \"200 closed\" was the list's 
     expect(eventsCount(201, 200, true)).toEqual({ kind: "all", n: 201 });
   });
 });
+
+describe("Events: Show older (UI review 3, M8)", () => {
+  const evs = (from: number, n: number) => Array.from({ length: n }, (_, i) => ({ id: `e${from - i}`, source: "replay", started_at: from - i }) as any);
+  it("merges an older page by id, newest first, and moves the offset on", () => {
+    let s = reduce(initialState, { type: "events", events: evs(400, 200) });
+    expect(s.eventsOffset).toBe(200);
+    s = reduce(s, { type: "olderEvents", phase: "start" });
+    expect(s.olderLoading).toBe(true);
+    // a new event arrived meanwhile, so the page repeats the oldest row it had: kept once
+    s = reduce(s, { type: "olderEvents", phase: "done", events: evs(201, 200) });
+    expect(s.events).toHaveLength(399);
+    expect(s.events[398].id).toBe("e2");
+    expect(new Set(s.events.map((e) => e.id)).size).toBe(399);
+    expect(s.eventsOffset).toBe(400);
+    expect(s.eventsTruncated).toBe(true);
+    expect(s.olderLoading).toBe(false);
+    s = reduce(s, { type: "olderEvents", phase: "done", events: evs(1, 1) });
+    expect(s.eventsTruncated).toBe(false);
+    s = reduce(s, { type: "olderEvents", phase: "done", error: "HTTP 500" });
+    expect(s.olderError).toBe("HTTP 500");
+  });
+
+  it("asks the bridge for the next page after what it already has", async () => {
+    const store = new ConsoleStore({ bridgePort: 4311 });
+    store.state = reduce(initialState, { type: "events", events: evs(400, 200) });
+    const gj = vi.spyOn(store, "getJson").mockResolvedValue({ ok: true, data: evs(200, 3) } as never);
+    await store.loadOlderEvents();
+    expect(gj).toHaveBeenCalledWith("/api/events?limit=200&offset=200");
+    expect(store.state.events).toHaveLength(203);
+  });
+});

@@ -439,7 +439,11 @@ export async function startBridge(opts: BridgeOptions): Promise<Bridge> {
       if (method !== "GET") return send(res, 405, { error: "method not allowed" }, origin);
 
       const limit = Math.min(500, Math.max(1, Number(url.searchParams.get("limit")) || 200));
-      if (path === "/api/events") return send(res, 200, store.listEvents(limit), origin);
+      if (path === "/api/events") {
+        // offset: an older page of the newest-first list (the console's Show older); anything else is 0
+        const offset = Math.min(1_000_000, Math.max(0, Math.floor(Number(url.searchParams.get("offset"))) || 0));
+        return send(res, 200, store.listEvents(limit, offset), origin);
+      }
       if (path === "/api/event-counts") return send(res, 200, store.countEvents(), origin);
       if (path === "/api/runs") return send(res, 200, store.listRuns(limit), origin);
       if (path === "/api/drills") return send(res, 200, store.listDrills(limit), origin);

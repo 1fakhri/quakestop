@@ -36,8 +36,13 @@ export interface ConsoleState {
   processes: Record<string, ProcessLine>;
   events: StoredEvent[];
   eventsLoaded: boolean;
-  /** the history fetch came back full (EVENTS_LIMIT): the store may hold more than the list */
+  /** the last page fetched came back full (EVENTS_LIMIT): the store may hold more than the list */
   eventsTruncated?: boolean;
+  /** how many events the pages fetched so far covered: the next older page starts here (Show older) */
+  eventsOffset?: number;
+  /** an older page is loading / failed to load */
+  olderLoading?: boolean;
+  olderError?: string;
   /** the bridge store's count of events (GET /api/event-counts, then each `event` message); undefined if unknown */
   eventCounts?: EventCounts;
   corpus: CorpusEvent[];
@@ -102,6 +107,8 @@ export type Action =
   | { type: "bridge"; status: ConsoleState["bridge"]; retryAt?: number; now: number }
   | { type: "events"; events?: StoredEvent[]; error?: string }
   | { type: "eventCounts"; counts: EventCounts }
+  | { type: "olderEvents"; phase: "start" }
+  | { type: "olderEvents"; phase: "done"; events?: StoredEvent[]; error?: string }
   | { type: "corpus"; corpus?: CorpusEvent[]; error?: string }
   | { type: "runs"; runs?: ValidationRunView[]; error?: string }
   | { type: "drills"; drills?: DrillView[]; error?: string }
@@ -272,7 +279,16 @@ export function reduce(s: ConsoleState, a: Action): ConsoleState {
     }
     case "events":
       if (a.error !== undefined || !a.events) return { ...s, eventsLoaded: true, eventsError: a.error ?? "no data" };
-      return { ...s, events: [...a.events].sort((x, y) => Number(y.started_at ?? 0) - Number(x.started_at ?? 0)), eventsLoaded: true, eventsError: undefined, eventsTruncated: a.events.length >= EVENTS_LIMIT };
+      return { ...s, events: [...a.events].sort((x, y) => Number(y.started_at ?? 0) - Number(x.started_at ?? 0)), eventsLoaded: true, eventsError: undefined, eventsTruncated: a.events.length >= EVENTS_LIMIT, eventsOffset: a.events.length };
+    case "olderEvents": {
+      if (a.phase === "start") return { ...s, olderLoading: true, olderError: undefined };
+      if (a.error !== undefined || !a.events) return { ...s, olderLoading: false, olderError: a.error ?? "no data" };
+      // merged by id: a new event shifts the pages by one, so a page may repeat a row it already has, never skip one
+      const byId = new Map(s.events.map((e) => [e.id, e]));
+      for (const e of a.events) if (isObj(e) && typeof e.id === "string" && !byId.has(e.id)) byId.set(e.id, e);
+      const events = [...byId.values()].sort((x, y) => Number(y.started_at ?? 0) - Number(x.started_at ?? 0));
+      return { ...s, events, olderLoading: false, olderError: undefined, eventsTruncated: a.events.length >= EVENTS_LIMIT, eventsOffset: (s.eventsOffset ?? 0) + a.events.length };
+    }
     case "eventCounts":
       return isCounts(a.counts) ? { ...s, eventCounts: { total: a.counts.total, dev_fixture: a.counts.dev_fixture } } : s;
     case "corpus":
@@ -666,6 +682,15 @@ export class ConsoleStore {
     else this.dispatch({ type: "runs", error: why(runs.reason) });
     if (drills.status === "fulfilled") this.dispatch({ type: "drills", drills: drills.value as DrillView[] });
     else this.dispatch({ type: "drills", error: why(drills.reason) });
+  }
+
+  /** Events: Show older (UI review 3, M8). The next page of the store's newest-first list, after those fetched so far. */
+  async loadOlderEvents() {
+    if (this.state.olderLoading) return;
+    this.dispatch({ type: "olderEvents", phase: "start" });
+    const r = await this.getJson<StoredEvent[]>(`/api/events?limit=${EVENTS_LIMIT}&offset=${this.state.eventsOffset ?? this.state.events.length}`);
+    if (r.ok && Array.isArray(r.data)) this.dispatch({ type: "olderEvents", phase: "done", events: r.data });
+    else this.dispatch({ type: "olderEvents", phase: "done", error: r.ok ? "unexpected response" : r.error });
   }
 
   /** The bridge refused the session (it restarted, so its cookies are gone): back to the launch-link screen. */

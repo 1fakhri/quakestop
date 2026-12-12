@@ -38,6 +38,13 @@ describe("Store", () => {
     expect(s.countEvents()).toEqual({ total: 392, dev_fixture: 2 });
     expect(new Store(":memory:").countEvents()).toEqual({ total: 0, dev_fixture: 0 });
   });
+  it("pages events newest first with an offset (Events: Show older)", () => {
+    for (let i = 0; i < 5; i++) s.upsertEvent(ev(`e${i}`, { started_at: i }));
+    expect(s.listEvents(2).map((e: any) => e.id)).toEqual(["e4", "e3"]);
+    expect(s.listEvents(2, 2).map((e: any) => e.id)).toEqual(["e2", "e1"]);
+    expect(s.listEvents(2, 4).map((e: any) => e.id)).toEqual(["e0"]);
+    expect(s.listEvents(2, 9)).toEqual([]);
+  });
   it("stores and updates runs, keeping settings_hash", () => {
     const run = { id: "r1", settings_hash: "h", started_at: 5, results: [], summary: {} };
     s.saveRun(run as any);

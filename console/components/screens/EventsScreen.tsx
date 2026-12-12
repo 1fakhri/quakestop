@@ -41,13 +41,32 @@ export function EventName({ ev, corpus }: { ev: StoredEvent; corpus: CorpusEvent
   );
 }
 
+/** 1,024 (UI review 3, m3) */
+const n = (v: number) => v.toLocaleString("en-US");
+
 function EventsCountLabel({ c }: { c: EventsCount }) {
-  if (c.kind === "all") return <span data-testid="events-count"><span className="font-mono">{c.n}</span> closed</span>;
+  if (c.kind === "all") return <span data-testid="events-count"><span className="font-mono">{n(c.n)}</span> closed</span>;
   return (
     <span data-testid="events-count">
-      {c.of !== undefined ? "showing " : ""}latest <span className="font-mono">{c.shown}</span>
-      {c.of !== undefined && <> of <span className="font-mono">{c.of}</span></>}
+      {/* "showing" only where there is room for it (m3: at 390 the meta wrapped to two lines) */}
+      {c.of !== undefined && <span className="hidden sm:inline">showing </span>}latest <span className="font-mono">{n(c.shown)}</span>
+      {c.of !== undefined && <> of <span className="font-mono">{n(c.of)}</span></>}
     </span>
+  );
+}
+
+/** Events: the store keeps more than one fetch holds (UI review 3, M8). The next older page, newest first. */
+function ShowOlder() {
+  const { store } = useConsoleStore();
+  const s = useConsole();
+  if (!s.eventsTruncated) return null;
+  return (
+    <div className="flex items-center gap-3 border-t border-divider px-4 py-3">
+      <Button size="sm" onClick={() => void store.loadOlderEvents()} disabled={s.olderLoading} aria-label="Show older events">
+        {s.olderLoading ? "Loading…" : "Show older"}
+      </Button>
+      {s.olderError && <span role="status" className="text-body text-ink-2">Couldn’t load older events ({s.olderError}). Try again.</span>}
+    </div>
   );
 }
 
@@ -87,7 +106,7 @@ export function EventsScreen() {
       <div className="min-w-0">
         <h1 className="text-title font-medium text-ink">Events</h1>
         <p className="text-body text-ink-2">
-          {dev ? "Dev fixture · events from the fake target, not QNX." : "Every event the QNX target closed, newest first. Open one for its timeline."}
+          {dev ? "Dev fixture · fake target, not QNX. Newest first; open one for its timeline." : "Every event the QNX target closed, newest first. Open one for its timeline."}
         </p>
       </div>
       {phase === "first-run" && events.length === 0 ? (
@@ -186,6 +205,7 @@ export function EventsScreen() {
               })}
             </tbody>
           </table>
+          <ShowOlder />
         </Panel>
       )}
     </div>

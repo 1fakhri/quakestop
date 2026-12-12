@@ -63,6 +63,18 @@ describe("Events count", () => {
     withStore(live({ events: many.slice(0, 12), eventsTruncated: false, eventCounts: { total: 12, dev_fixture: 0 } }), <EventsScreen />);
     expect(screen.getByTestId("events-count")).toHaveTextContent(/^12 closed$/);
   });
+  it("offers Show older while events are hidden, and loads the next page (UI review 3, M8)", () => {
+    const { store } = withStore(live({ events: many, eventsTruncated: true, eventsOffset: 200, eventCounts: { total: 1024, dev_fixture: 0 } }), <EventsScreen />);
+    const more = vi.spyOn(store, "loadOlderEvents").mockResolvedValue();
+    // thousands separator; "showing" only from sm up (m3)
+    expect(screen.getByTestId("events-count")).toHaveTextContent("latest 200 of 1,024");
+    fireEvent.click(screen.getByRole("button", { name: /show older events/i }));
+    expect(more).toHaveBeenCalled();
+  });
+  it("has no Show older when the list holds every event", () => {
+    withStore(live({ events: many.slice(0, 12), eventsTruncated: false, eventCounts: { total: 12, dev_fixture: 0 } }), <EventsScreen />);
+    expect(screen.queryByRole("button", { name: /show older/i })).toBeNull();
+  });
   it("says \"latest 200\" without a count, never \"200 closed\"", () => {
     withStore(live({ events: many, eventsTruncated: true }), <EventsScreen />);
     expect(screen.getByTestId("events-count")).toHaveTextContent(/^latest 200$/);

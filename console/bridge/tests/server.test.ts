@@ -81,6 +81,9 @@ describe("startBridge", () => {
     bridge.store.upsertEvent({ id: "dev1", source: "replay", started_at: 9, dev_fixture: true } as any);
     expect((await (await get(`/api/events?limit=2`)).json())).toHaveLength(2);
     expect(await (await get(`/api/event-counts`)).json()).toEqual({ total: 5, dev_fixture: 1 });
+    // older pages: an offset into the newest-first list (Events: Show older); a bad offset is 0
+    expect((await (await get(`/api/events?limit=2&offset=2`)).json()).map((e: any) => e.id)).toEqual(["x1", "x0"]);
+    expect((await (await get(`/api/events?limit=2&offset=-5`)).json()).map((e: any) => e.id)).toEqual(["dev1", "x2"]);
     expect((await get(`/api/event-counts`, null)).status).toBe(401);
   });
 

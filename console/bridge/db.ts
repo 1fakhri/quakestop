@@ -39,8 +39,9 @@ export class Store {
       .get() as { total: number; dev: number };
     return { total: r.total, dev_fixture: r.dev };
   }
-  listEvents(limit = 200): StoredEvent[] {
-    const rows = this.db.prepare("SELECT json FROM events ORDER BY started_at DESC, rowid DESC LIMIT ?").all(limit) as { json: string }[];
+  /** Newest first; `offset` skips that many (Events: Show older pages through the store). */
+  listEvents(limit = 200, offset = 0): StoredEvent[] {
+    const rows = this.db.prepare("SELECT json FROM events ORDER BY started_at DESC, rowid DESC LIMIT ? OFFSET ?").all(limit, offset) as { json: string }[];
     return rows.map((r) => JSON.parse(r.json));
   }
 
