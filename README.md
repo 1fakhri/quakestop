@@ -29,7 +29,7 @@ Run the commands below from `app/` in Git Bash, except where it says WSL. `<app>
 1. **WSL tools and the SSH key:** `wsl.exe -d qnx-ubuntu -u root -- bash <app>/scripts/wsl-setup.sh`. It installs QEMU, socat and the build tools, creates the key `/root/.ssh/qs_qnx` and the SSH alias `qnx` (127.0.0.1:2222). It is safe to re-run.
 2. **Build the QNX image with that key** (Git Bash, in `app/`): `MSYS_NO_PATHCONV=1 wsl.exe -d qnx-ubuntu -u root -- cat /root/.ssh/qs_qnx.pub > qnx/qs_qnx.pub && scripts/make-image.sh qnx/qs_qnx.pub`. The SDP's `mkqnximage` builds a QNX 8.0 x86_64 QEMU image in `qnx/image/` (gitignored) whose only login is root over SSH with that key: no password is set, and there is no manual step on the target.
 3. **Boot it:** `wsl.exe -d qnx-ubuntu -u root -- bash <app>/scripts/qemu-run.sh`. It boots the image in the background with a copy-on-write overlay (the built image is never written). Check from WSL: `ssh qnx uname -a` prints the target's QNX version. After rebuilding the image, stop QEMU and run `qemu-run.sh` again: it makes a new overlay, and the next run deploys again.
-4. **Fetch the recordings:** in `corpus/`, `uv run qs-corpus build --set sets/hero.json --out out/hero` (the demo events) and `uv run qs-corpus build --set sets/validation.json --out out/` (the 75-event validation set). They download from the public FDSN services and are cached.
+4. **Fetch the recordings:** in `corpus/`, `uv run qs-corpus build --set sets/hero.json --out out/hero` (the demo events) and `uv run qs-corpus build --set sets/validation.json --out out/` (the 73-event validation set). They download from the public FDSN services and are cached.
 5. **Build:** `scripts/build-target.sh qnx` (`qcc` from SDP 8.0, `-Werror`, output in `target/build/qnx/`), then `cd console && pnpm install && pnpm build`.
 
 **Every time**
@@ -37,12 +37,12 @@ Run the commands below from `app/` in Git Bash, except where it says WSL. `<app>
 - **Quick smoke:** `scripts/smoke.sh --no-target-tests`. It builds, deploys and starts QuakeStop, then checks through the console's API that the Ridgecrest replay stops the line (decision level 2, a train at 0 km/h, the timing budget stored), the Napa replay doesn't, and `drill all` reaches the same decision as the clean run. It skips the 30-minute on-target unit tests. The last line is `SMOKE OK <commit>`.
 - **Full smoke:** `scripts/smoke.sh` adds the on-target tests (`target/tests/target_smoke.sh`: station_rm, detector, assets, statusd, supervisor and drills, forecaster; about 30 min). `--sections "2"` runs one section, for example section 2, whose case H runs four non-root threads at FIFO 63 on every CPU through a stop and compares the decision time with the clean run.
 
-**Validation:** on QNX, from the console's Validation screen, or `scripts/deploy-target.sh --set validation` then `node scripts/smoke-api.mjs --validate validation` while QuakeStop runs. On the host, `scripts/build-target.sh host` replays the same 75 events through the same detector and forecaster C cores (gcc in WSL).
+**Validation:** on QNX, from the console's Validation screen, or `scripts/deploy-target.sh --set validation` then `node scripts/smoke-api.mjs --validate validation` while QuakeStop runs. On the host, `scripts/build-target.sh host` replays the same 73 events through the same detector and forecaster C cores (gcc in WSL).
 
 **One recording through the detector on the host:** `cd target && make HOST=1 host_replay`, then `build/host/host_replay <corpus record dir> [settings.conf]`. A settings file with `mode=onsite` gives the sparse on-site mode.
 
 ## QNX evidence
-- **On-target logs and results:** `evidence/smoke/` has the smoke log from our QNX 8.0 image (180 checks passed, 0 failed, 1 known limit) and `uname -a`. Validation and drill results: [[NEEDS REAL: the 75-event validation results and the drill results in evidence/ | user/QNX run]]
+- **On-target logs and results:** `evidence/smoke/` has the smoke log from our QNX 8.0 image (180 checks passed, 0 failed, 1 known limit) and `uname -a`. The 73-event validation run is `evidence/validation/run-mxk9dw4f-b7323c.json`. Drill results: [[NEEDS REAL: the drill results in evidence/ | user/QNX run]]
 - **In the video:** the QNX terminal at 0:50 (`uname -a`, `pidin` with the priorities, the `/dev/qs/station` devices, the named channels), the non-root FIFO 63 spinner case at 1:12, and the drill with a restarted process at 1:27.
 - **In the code:** the section below maps each QNX mechanism to its file and function.
 
@@ -77,18 +77,18 @@ Process priorities (SCHED_FIFO) and the reason for each are in `docs/priorities.
 - **Logging:** `slog2` buffer sets for the detector, the asset controllers and the supervisor. The detector and the assets hand log lines to a FIFO 10 log thread through a ring, so a slow console never stalls the decision path.
 
 ## Results
-**On QNX 8.0 (our image in QEMU):** [[NEEDS REAL: the 75-event validation run on QNX 8.0 (correct stops, misses, false stops, warning by distance) | user/QNX run]]
+**On QNX 8.0 (our image in QEMU):** the full pipeline, forecaster included, replayed the 73-event validation set: 17 correct stops, 1 miss (strong-ncedc-73559265, a slow-only decision), 4 false stops and 51 correct no-stops, with 0 timeouts and 0 errors. No teleseism or injected glitch stopped the line. Decide-to-command took a median 72 µs, worst 259 µs. Warning time (strong shaking at the site minus the decision) over the 17 stops: median −0.93 s, from −4.43 s to +13.68 s. Beyond 17.4 km from the epicentre to the site's station, 5 of 5 stops warned (median +2.2 s); at 17.4 km and closer, 2 of 12 did. The run is `evidence/validation/run-mxk9dw4f-b7323c.json`.
 
-**On the host** (`make HOST=1 test`, the same detector and forecaster C cores, gcc in WSL; not measured on QNX). The validation set is 75 real events: 20 local stops, 39 local no-stops, 10 teleseisms and 6 injected glitches, labelled by the peak ground acceleration measured at the site's station.
+**On the host** (`make HOST=1 test`, the same detector and forecaster C cores, gcc in WSL) the same 73 events give identical counts, event by event. The validation set is 73 real events: 18 local stops, 39 local no-stops, 10 teleseisms and 6 injected glitches, labelled by the peak ground acceleration measured at the site's station.
 
 | Validation, dense mode (2 of 3 stations vote) | stop correct (TP) | missed (FN) | false stop (FP) | no-stop correct (TN) |
 |---|---|---|---|---|
-| Detector alone | 18 | 2 | 3 | 52 |
-| Detector + forecaster escalation | 19 | 1 | 4 | 51 |
+| Detector alone | 16 | 2 | 3 | 52 |
+| Detector + forecaster escalation | 17 | 1 | 4 | 51 |
 
-- The forecaster turned one miss into a stop (strong-ncedc-71508850) and added one false stop (scedc-38583335). On 2 events it stopped 0.30 s earlier than the detector's own level-2 decision.
-- Decision latency, from the first station trigger to the level-2 decision, over the 18 detected stops: min 2.91 s, median 2.97 s, max 7.40 s. This counts from the packet that crossed the trigger, so it understates the real latency by up to one packet (about 100 ms).
-- Warning time (strong shaking at the site minus decision time): beyond 17.7 km from the epicentre to the site's station, 5 of 5 stops warned (median +2.3 s). Over all 18 stops the median is −0.9 s: at short distances the decision usually comes after strong shaking has started at the site, and the stop limits how long trains keep running through it. No system can warn at the epicentre.
+- The forecaster turned one miss into a stop (strong-ncedc-71508850) and added one false stop (scedc-38583335).
+- Decision latency, from the first station trigger to the level-2 decision, over the 16 stops the detector decided on its own: min 2.91 s, median 2.97 s, max 7.40 s. This counts from the packet that crossed the trigger, so it understates the real latency by up to one packet (about 100 ms).
+- Warning time (strong shaking at the site minus decision time): beyond 17.4 km from the epicentre to the site's station, 5 of 5 stops warned (median +2.2 s). Over all 17 stops the median is −0.9 s: at short distances the decision usually comes after strong shaking has started at the site, and the stop limits how long trains keep running through it. No system can warn at the epicentre.
 - No teleseism or injected glitch caused a stop (teleseisms: 9 no action, 1 slow; glitches: 6 no action). The glitch veto threshold was chosen with the validation set in view, so this is not an independent test of it.
 - Hero events: the 2019 Ridgecrest M7.1 mainshock (hero-ridgecrest-38457511, site MMI 7.60) is stopped by vote 2.96 s after its decided event's first trigger, estimate MMI 6.26. The 2014 Napa M6.0 at the Oakland site (hero-napa-72282711, site MMI 2.84, label no stop) reaches slow only (estimate 3.88 against the stop threshold 4.0).
 - Forecasts are sent a mean 2.959 s after the trigger sample (3 s window).
