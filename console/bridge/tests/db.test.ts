@@ -30,6 +30,14 @@ describe("Store", () => {
     expect(s.listEvents().map((e: any) => e.id)).toEqual(["new", "old"]);
     expect(s.listEvents(1)).toHaveLength(1);
   });
+  it("counts every stored event, and the dev-fixture ones apart (Events: the true count, not the list's limit)", () => {
+    for (let i = 0; i < 390; i++) s.upsertEvent(ev(`e${i}`, { started_at: i }));
+    s.upsertEvent(ev("d1", { dev_fixture: true }));
+    s.upsertEvent(ev("d2", { dev_fixture: true }));
+    expect(s.listEvents()).toHaveLength(200);
+    expect(s.countEvents()).toEqual({ total: 392, dev_fixture: 2 });
+    expect(new Store(":memory:").countEvents()).toEqual({ total: 0, dev_fixture: 0 });
+  });
   it("stores and updates runs, keeping settings_hash", () => {
     const run = { id: "r1", settings_hash: "h", started_at: 5, results: [], summary: {} };
     s.saveRun(run as any);

@@ -63,6 +63,12 @@ export interface StateLine extends WireLine {
   settings_rev?: number;
 }
 
+/** GET /api/event-counts: every event the bridge has stored, and how many of them are dev-fixture events */
+export interface EventCounts {
+  total: number;
+  dev_fixture: number;
+}
+
 export interface ConnInfo {
   status: "connected" | "disconnected" | "auth_failed" | "identity_failed";
   retry_in_ms?: number;
@@ -171,7 +177,8 @@ export type BridgeMsg =
   /** lag_ms: the state line's lag over the link's fastest delivery; clock_offset_ms: host − target clock (bridge/clock-offset.ts) */
   | { kind: "state"; state: StateLine | null; hello: Hello | null; replaying?: boolean; lag_ms?: number; clock_offset_ms?: number }
   | { kind: "drill"; drill: unknown }
-  | { kind: "event"; event: StoredEvent }
+  /** counts: the bridge store's count of events, all and dev-fixture (GET /api/event-counts) */
+  | { kind: "event"; event: StoredEvent; counts?: EventCounts }
   | { kind: "run"; run: unknown }
   | { kind: "settings"; settings: Record<string, unknown> | null; settings_hash: string; settings_rev?: number; rejected_rev?: number; deferred_rev?: number; detail?: string; from_hello?: true }
   | { kind: "line"; line: WireLine }

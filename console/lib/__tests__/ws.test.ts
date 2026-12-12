@@ -165,3 +165,28 @@ describe("status strip lag (final captures, defect 1: target clock 172 s behind 
     expect(targetInfo(s, "127.0.0.1:5544").clockOffsetMs).toBeUndefined();
   });
 });
+
+describe("Events count (final captures, defect 5: \"200 closed\" was the list's fetch limit; the store held ~390)", () => {
+  it("keeps the bridge's count of stored events, by class, and follows it on each new event", () => {
+    let s = reduce(initialState, { type: "events", events: Array.from({ length: 200 }, (_, i) => ({ id: `e${i}`, source: "replay", started_at: i }) as any) });
+    expect(s.eventsTruncated).toBe(true);
+    s = reduce(s, { type: "eventCounts", counts: { total: 390, dev_fixture: 0 } });
+    expect(s.eventCounts).toEqual({ total: 390, dev_fixture: 0 });
+    s = reduce(s, { type: "msg", now: 1, msg: { kind: "event", event: { id: "new", source: "replay", started_at: 999 }, counts: { total: 391, dev_fixture: 0 } } as BridgeMsg });
+    expect(s.eventCounts?.total).toBe(391);
+    // a malformed count is ignored
+    s = reduce(s, { type: "eventCounts", counts: { total: "x" } as any });
+    expect(s.eventCounts?.total).toBe(391);
+    expect(reduce(initialState, { type: "events", events: [{ id: "a", source: "replay" } as any] }).eventsTruncated).toBe(false);
+  });
+
+  it("words the count truthfully: all of them, the latest N of M, or the latest N when the total is unknown", async () => {
+    const { eventsCount } = await import("../derive");
+    expect(eventsCount(200, 390, true)).toEqual({ kind: "latest", shown: 200, of: 390 });
+    expect(eventsCount(390, 390, false)).toEqual({ kind: "all", n: 390 });
+    expect(eventsCount(12, undefined, false)).toEqual({ kind: "all", n: 12 });
+    expect(eventsCount(200, undefined, true)).toEqual({ kind: "latest", shown: 200 });
+    // a live event pushed the list past a count that has not caught up: never fewer than are shown
+    expect(eventsCount(201, 200, true)).toEqual({ kind: "all", n: 201 });
+  });
+});

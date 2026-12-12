@@ -195,7 +195,8 @@ export async function startBridge(opts: BridgeOptions): Promise<Bridge> {
   });
   client.on("event", (l) => {
     try {
-      if (store.upsertEvent(l.event) !== "unchanged") broadcast({ kind: "event", event: l.event });
+      // counts: the store's true count, so the console's Events count is never the list's fetch limit (defect 5)
+      if (store.upsertEvent(l.event) !== "unchanged") broadcast({ kind: "event", event: l.event, counts: store.countEvents() });
     } catch (e) {
       log(`dropped invalid event line: ${(e as Error).message}`);
     }
@@ -439,6 +440,7 @@ export async function startBridge(opts: BridgeOptions): Promise<Bridge> {
 
       const limit = Math.min(500, Math.max(1, Number(url.searchParams.get("limit")) || 200));
       if (path === "/api/events") return send(res, 200, store.listEvents(limit), origin);
+      if (path === "/api/event-counts") return send(res, 200, store.countEvents(), origin);
       if (path === "/api/runs") return send(res, 200, store.listRuns(limit), origin);
       if (path === "/api/drills") return send(res, 200, store.listDrills(limit), origin);
       if (path === "/api/state") return send(res, 200, { conn: lastConn, ...stateMsg(), validating }, origin);

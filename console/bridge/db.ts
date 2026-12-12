@@ -32,6 +32,13 @@ export class Store {
     const r = this.db.prepare("SELECT json FROM events WHERE id = ?").get(id) as { json: string } | undefined;
     return r && JSON.parse(r.json);
   }
+  /** How many events the store holds, and how many of them came from the dev fake target (`dev_fixture: true`). */
+  countEvents(): { total: number; dev_fixture: number } {
+    const r = this.db
+      .prepare("SELECT COUNT(*) AS total, COALESCE(SUM(CASE WHEN json_extract(json, '$.dev_fixture') = 1 THEN 1 ELSE 0 END), 0) AS dev FROM events")
+      .get() as { total: number; dev: number };
+    return { total: r.total, dev_fixture: r.dev };
+  }
   listEvents(limit = 200): StoredEvent[] {
     const rows = this.db.prepare("SELECT json FROM events ORDER BY started_at DESC, rowid DESC LIMIT ?").all(limit) as { json: string }[];
     return rows.map((r) => JSON.parse(r.json));

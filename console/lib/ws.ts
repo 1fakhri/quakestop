@@ -1,7 +1,7 @@
 // Bridge client: one WebSocket (read-only stream) + HTTP for history and commands.
 // The reducer is pure (tested); waveforms live in ring buffers outside React state and are drawn by rAF.
 import type {
-  AssetView, BridgeMsg, ConnInfo, CorpusEvent, DrillView, Hello, LiveEvent, ProcessLine, SettingsInfo, StateLine, StoredEvent, ValidationRunView, WaveChunk, WireLine,
+  AssetView, BridgeMsg, ConnInfo, CorpusEvent, DrillView, EventCounts, Hello, LiveEvent, ProcessLine, SettingsInfo, StateLine, StoredEvent, ValidationRunView, WaveChunk, WireLine,
 } from "./types";
 import { nsDiffS, nsToMs } from "./format";
 
@@ -36,6 +36,10 @@ export interface ConsoleState {
   processes: Record<string, ProcessLine>;
   events: StoredEvent[];
   eventsLoaded: boolean;
+  /** the history fetch came back full (EVENTS_LIMIT): the store may hold more than the list */
+  eventsTruncated?: boolean;
+  /** the bridge store's count of events (GET /api/event-counts, then each `event` message); undefined if unknown */
+  eventCounts?: EventCounts;
   corpus: CorpusEvent[];
   corpusLoaded: boolean;
   /** last history load failed (events/corpus); "loaded" is still true so nothing waits forever */
@@ -97,6 +101,7 @@ export type Action =
   | { type: "msg"; msg: BridgeMsg; now: number }
   | { type: "bridge"; status: ConsoleState["bridge"]; retryAt?: number; now: number }
   | { type: "events"; events?: StoredEvent[]; error?: string }
+  | { type: "eventCounts"; counts: EventCounts }
   | { type: "corpus"; corpus?: CorpusEvent[]; error?: string }
   | { type: "runs"; runs?: ValidationRunView[]; error?: string }
   | { type: "drills"; drills?: DrillView[]; error?: string }
@@ -119,6 +124,16 @@ function assetsFromHello(h: Hello, prev: Record<string, AssetView>, now: number)
     assets[a.id] = { ...(p ?? { state: "unknown", at: now }), id: a.id, kind: a.kind, station: a.station, name: a.name };
   }
   return { assets, assetOrder: list.map((a) => a.id) };
+}
+
+/** GET /api/events?limit= of the history load: the Events list shows at most this many of the stored events */
+export const EVENTS_LIMIT = 200;
+
+function isCounts(c: unknown): c is EventCounts {
+  if (!c || typeof c !== "object") return false;
+  const { total, dev_fixture } = c as Record<string, unknown>;
+  const n = (x: unknown) => typeof x === "number" && Number.isInteger(x) && x >= 0;
+  return n(total) && n(dev_fixture) && (dev_fixture as number) <= (total as number);
 }
 
 function upsertEvent(list: StoredEvent[], ev: StoredEvent): StoredEvent[] {
@@ -257,7 +272,9 @@ export function reduce(s: ConsoleState, a: Action): ConsoleState {
     }
     case "events":
       if (a.error !== undefined || !a.events) return { ...s, eventsLoaded: true, eventsError: a.error ?? "no data" };
-      return { ...s, events: [...a.events].sort((x, y) => Number(y.started_at ?? 0) - Number(x.started_at ?? 0)), eventsLoaded: true, eventsError: undefined };
+      return { ...s, events: [...a.events].sort((x, y) => Number(y.started_at ?? 0) - Number(x.started_at ?? 0)), eventsLoaded: true, eventsError: undefined, eventsTruncated: a.events.length >= EVENTS_LIMIT };
+    case "eventCounts":
+      return isCounts(a.counts) ? { ...s, eventCounts: { total: a.counts.total, dev_fixture: a.counts.dev_fixture } } : s;
     case "corpus":
       if (a.error !== undefined || !a.corpus) return { ...s, corpusLoaded: true, corpusError: a.error ?? "no data" };
       return { ...s, corpus: a.corpus, corpusLoaded: true, corpusError: undefined };
@@ -314,7 +331,8 @@ export function reduce(s: ConsoleState, a: Action): ConsoleState {
       return next;
     }
     case "event":
-      return msg.event && typeof msg.event.id === "string" ? { ...s, events: upsertEvent(s.events, msg.event) } : s;
+      if (!msg.event || typeof msg.event.id !== "string") return s;
+      return { ...s, events: upsertEvent(s.events, msg.event), ...(isCounts(msg.counts) ? { eventCounts: { total: msg.counts.total, dev_fixture: msg.counts.dev_fixture } } : {}) };
     case "drill": {
       if (!isDrill(msg.drill)) return s;
       const d = msg.drill;
@@ -635,7 +653,11 @@ export class ConsoleStore {
       return body;
     };
     const why = (e: unknown) => (e instanceof TypeError ? "bridge unreachable" : e instanceof Error ? e.message : "failed");
-    const [ev, corpus, runs, drills] = await Promise.allSettled([get("/api/events?limit=200"), get("/api/corpus"), get("/api/runs?limit=100"), get("/api/drills?limit=50")]);
+    const [ev, corpus, runs, drills] = await Promise.allSettled([get(`/api/events?limit=${EVENTS_LIMIT}`), get("/api/corpus"), get("/api/runs?limit=100"), get("/api/drills?limit=50")]);
+    // the true count beside the limited list (defect 5); without it the list says "latest N", never "N closed"
+    void this.getJson<EventCounts>("/api/event-counts").then((r) => {
+      if (r.ok) this.dispatch({ type: "eventCounts", counts: r.data });
+    });
     if (ev.status === "fulfilled") this.dispatch({ type: "events", events: (ev.value as StoredEvent[]).filter((e) => isObj(e) && typeof e.id === "string") });
     else this.dispatch({ type: "events", error: why(ev.reason) });
     if (corpus.status === "fulfilled") this.dispatch({ type: "corpus", corpus: (corpus.value as CorpusEvent[]).filter((e) => isObj(e) && typeof e.id === "string") });

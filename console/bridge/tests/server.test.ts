@@ -75,6 +75,15 @@ describe("startBridge", () => {
     expect((await get(`/api/nope`)).status).toBe(404);
   });
 
+  it("serves the stored events' count apart from the list's limit (GET /api/event-counts)", async () => {
+    await until(() => bridge.store.listEvents().length === 1);
+    for (let i = 0; i < 3; i++) bridge.store.upsertEvent({ id: `x${i}`, source: "replay", started_at: 2 + i } as any);
+    bridge.store.upsertEvent({ id: "dev1", source: "replay", started_at: 9, dev_fixture: true } as any);
+    expect((await (await get(`/api/events?limit=2`)).json())).toHaveLength(2);
+    expect(await (await get(`/api/event-counts`)).json()).toEqual({ total: 5, dev_fixture: 1 });
+    expect((await get(`/api/event-counts`, null)).status).toBe(401);
+  });
+
   it("forwards a valid command from the console origin and returns statusd's reply", async () => {
     const r = await post({ cmd: "stop", args: [] });
     expect(r.status).toBe(200);
@@ -246,6 +255,8 @@ describe("WebSocket", () => {
     await until(() => msgs.some((m) => m.kind === "state" && m.state?.level === 1));
     fake.send({ type: "event", id: "ev-9", event: { id: "ev-9", source: "live", started_at: 9 } });
     await until(() => msgs.some((m) => m.kind === "event" && m.event.id === "ev-9"));
+    // each new event carries the store's count, so the Events count stays true without a refetch
+    expect(msgs.find((m) => m.kind === "event" && m.event.id === "ev-9").counts).toEqual({ total: 2, dev_fixture: 0 });
     // a resent identical event is not re-broadcast
     const n = msgs.filter((m) => m.kind === "event").length;
     fake.send({ type: "event", id: "ev-9", event: { id: "ev-9", source: "live", started_at: 9 } });

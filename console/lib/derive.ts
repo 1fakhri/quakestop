@@ -174,3 +174,14 @@ export function eventClock(s: ConsoleState): { text: string; base: "trigger" | "
 }
 
 export const isDevFixture = (s: ConsoleState) => s.hello?.source === "dev-fixture";
+
+/**
+ * The Events list's count, worded truthfully (final captures, defect 5: "200 closed" was the fetch limit, the store
+ * held ~390): all of them ("N closed"), the latest N of the stored total, or the latest N when the total is unknown
+ * and the fetch came back full. `shown` is the list's length; `total` the store's count of that class of events.
+ */
+export type EventsCount = { kind: "all"; n: number } | { kind: "latest"; shown: number; of?: number };
+export function eventsCount(shown: number, total: number | undefined, truncated: boolean): EventsCount {
+  if (total !== undefined) return total > shown ? { kind: "latest", shown, of: total } : { kind: "all", n: shown };
+  return truncated ? { kind: "latest", shown } : { kind: "all", n: shown };
+}

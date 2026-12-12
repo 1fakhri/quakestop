@@ -7,6 +7,7 @@ import { ValidationTable } from "../ValidationTable";
 import { ValidationScreen } from "../screens/ValidationScreen";
 import { EventTimeline } from "../EventTimeline";
 import { EventReviewScreen } from "../screens/EventReviewScreen";
+import { EventsScreen } from "../screens/EventsScreen";
 import { ConsoleStore, initialState, type ConsoleState } from "@/lib/ws";
 import { rowsOf } from "@/lib/validation";
 import { warningHeadline, warningPoints } from "@/lib/warning";
@@ -50,6 +51,23 @@ function withStore(state: ConsoleState, ui: React.ReactNode, getJson?: (path: st
   );
   return { store, gj, cmd };
 }
+
+// ---------------------------------------------------------------- Events count (final captures, defect 5)
+describe("Events count", () => {
+  const many = Array.from({ length: 200 }, (_, i) => ({ id: `ev-${i}`, source: "replay", started_at: 1000 + i }) as StoredEvent);
+  it("says \"showing latest 200 of 390\" when the store holds more than the list fetched", () => {
+    withStore(live({ events: many, eventsTruncated: true, eventCounts: { total: 390, dev_fixture: 0 } }), <EventsScreen />);
+    expect(screen.getByTestId("events-count")).toHaveTextContent("showing latest 200 of 390");
+  });
+  it("says \"N closed\" when the list holds them all", () => {
+    withStore(live({ events: many.slice(0, 12), eventsTruncated: false, eventCounts: { total: 12, dev_fixture: 0 } }), <EventsScreen />);
+    expect(screen.getByTestId("events-count")).toHaveTextContent(/^12 closed$/);
+  });
+  it("says \"latest 200\" without a count, never \"200 closed\"", () => {
+    withStore(live({ events: many, eventsTruncated: true }), <EventsScreen />);
+    expect(screen.getByTestId("events-count")).toHaveTextContent(/^latest 200$/);
+  });
+});
 
 // ---------------------------------------------------------------- Settings
 const ACTIVE = { sta_s: 0.200000003, lta_s: 10, trigger_ratio: 5, detrig_ratio: 2, vote_k: 2, vote_window_s: 3, mmi_slow: 3, mmi_stop: 4, event_close_s: 20, spike_veto: false, glitch_veto: true };

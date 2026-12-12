@@ -6,7 +6,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { CaretRightIcon, WarningOctagonIcon } from "@phosphor-icons/react";
 import { useConsole, useConsoleStore } from "../ConsoleProvider";
-import { corpusTitle, isDevFixture, phaseOf } from "@/lib/derive";
+import { corpusTitle, eventsCount, isDevFixture, phaseOf, type EventsCount } from "@/lib/derive";
 import { allSafeBy, finalLevel } from "@/lib/review";
 import { budgetValues } from "@/lib/budget";
 import { fmtRel, fmtUs } from "@/lib/format";
@@ -40,6 +40,16 @@ export function EventName({ ev, corpus }: { ev: StoredEvent; corpus: CorpusEvent
   );
 }
 
+function EventsCountLabel({ c }: { c: EventsCount }) {
+  if (c.kind === "all") return <span data-testid="events-count"><span className="font-mono">{c.n}</span> closed</span>;
+  return (
+    <span data-testid="events-count">
+      {c.of !== undefined ? "showing " : ""}latest <span className="font-mono">{c.shown}</span>
+      {c.of !== undefined && <> of <span className="font-mono">{c.of}</span></>}
+    </span>
+  );
+}
+
 const HEAD = ["Event", "Magnitude", "Decision", "Decision → command", "All safe by", "Replayed", ""];
 
 export function EventsScreen() {
@@ -51,6 +61,9 @@ export function EventsScreen() {
   const events = useMemo(() => s.events.filter((e) => !!e.dev_fixture === (s.hello ? dev : false)), [s.events, s.hello, dev]);
   const loading = phase === "loading" || (s.bridge === "open" && !s.eventsLoaded);
   const href = (e: StoredEvent) => `/events/${encodeURIComponent(e.id)}`;
+  // the store's count of this class of events (dev fixture or not), beside the list's fetch limit (defect 5)
+  const classTotal = s.eventCounts && (dev ? s.eventCounts.dev_fixture : s.eventCounts.total - s.eventCounts.dev_fixture);
+  const count = eventsCount(events.length, classTotal, !!s.eventsTruncated);
 
   if (loading) {
     return (
@@ -97,7 +110,7 @@ export function EventsScreen() {
           </p>
         </Panel>
       ) : (
-        <Panel title="Closed events" meta={<span><span className="font-mono">{events.length}</span> closed</span>} bodyClassName="p-0">
+        <Panel title="Closed events" meta={<EventsCountLabel c={count} />} bodyClassName="p-0">
           {/* phones: cards */}
           <ul className="flex flex-col divide-y divide-divider md:hidden">
             {events.map((e) => {
