@@ -1,0 +1,47 @@
+{
+  "id": "dr-1797092244079-all",
+  "name": "all",
+  "status": "pass",
+  "started_at": 1797092244079,
+  "t_start": "1797092244079951775",
+  "baseline": "reused",
+  "replays": [
+    {
+      "corpus_id": "hero-ridgecrest-38457511",
+      "started_t": "1797092247115660039",
+      "ended_t": "1797092317215991409",
+      "event_id": "ev-1797092280555-eafdbe"
+    }
+  ],
+  "observed": [
+    {
+      "fault": "cpu_hog",
+      "t": "1797092277563125251",
+      "what": "qs_hog running (pid 41713687, priority 15)"
+    },
+    {
+      "fault": "flatline_station",
+      "t": "1797092278604034783",
+      "what": "CI.LRL reported flat-line"
+    },
+    {
+      "fault": "kill_forecaster",
+      "t": "1797092281212529594",
+      "what": "forecaster restarted (restarts 0 → 1)"
+    },
+    {
+      "fault": "kill_asset",
+      "t": "1797092297712880745",
+      "what": "asset-T2 restarted (restarts 0 → 1)"
+    }
+  ],
+  "start_detail": "baseline: reused (clean replay 306 s ago)",
+  "baseline_age_s": 306,
+  "ended_at": 1797092320312,
+  "t_end": "1797092320312252480",
+  "detail": "level 2=2, dt +0.2 ms, 5/5 safe, rst fc=1 T2=1",
+  "link": {
+    "baseline_id": "ev-1797091963164-eafdbe",
+    "drilled_id": "ev-1797092280555-eafdbe"
+  }
+}
