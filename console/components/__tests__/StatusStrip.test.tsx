@@ -32,6 +32,12 @@ describe("StatusStrip", () => {
     expect(screen.getByTestId("target")).toHaveTextContent("QNX");
   });
 
+  it("reads a lag under a millisecond as \"<1 ms\", not \"0 ms\" (UI review 3, B1 note)", () => {
+    render(<StatusStrip system="normal" now={NOW} target={{ addr: "127.0.0.1:5544", status: "connected", lagMs: 0.4, connectedAt: NOW - 65_000 }} />);
+    expect(screen.getByTestId("lag")).toHaveTextContent("<1 ms");
+    expect(screen.getByTestId("target").getAttribute("aria-label")).toMatch(/lag under 1 ms/);
+  });
+
   it("explains lag as delay over the link's fastest, and names the target clock's offset from the host (defect 1)", () => {
     render(
       <StatusStrip system="normal" mode="dense" now={NOW}

@@ -174,6 +174,9 @@ function SystemPill({ kind, label, href }: { kind: StatusKind; label?: string; h
   );
 }
 
+/** "<1 ms" under half a millisecond (it would round to a misleading "0 ms"), else whole ms */
+const lagText = (ms: number) => (ms < 0.5 ? "<1 ms" : `${Math.round(ms)} ms`);
+
 /** The strip's lag, explained (hover): what it measures, and how far the target's clock is from this host's. */
 export function lagTitle(offsetMs: number | undefined): string {
   const what = "Delay of the latest state line over the link's fastest in the last 60 s";
@@ -187,7 +190,7 @@ function TargetBadge({ target, now, lost }: { target: TargetInfo; now: number; l
   const Icon = target.status === "connected" ? PlugsConnectedIcon : PlugsIcon;
   const word = lost ? "Lost" : target.status === "connected" ? "QNX" : "Connecting…";
   return (
-    <div role="status" data-testid="target" className="flex items-center gap-3 whitespace-nowrap text-body" aria-label={`QNX target ${target.addr}: ${lost ? "lost" : target.status === "connected" ? `connected${target.lagMs !== undefined ? `, lag ${Math.max(0, Math.round(target.lagMs))} ms` : ""}` : "connecting"}`}>
+    <div role="status" data-testid="target" className="flex items-center gap-3 whitespace-nowrap text-body" aria-label={`QNX target ${target.addr}: ${lost ? "lost" : target.status === "connected" ? `connected${target.lagMs !== undefined ? `, lag ${target.lagMs < 0.5 ? "under 1 ms" : `${Math.round(target.lagMs)} ms`}` : ""}` : "connecting"}`}>
       {/* phones (M3): a dot plus "QNX" or "Lost" */}
       <span className="flex items-center gap-1.5 sm:hidden" aria-hidden>
         <span className={`h-1.5 w-1.5 rounded-full ${lost ? "bg-serious" : target.status === "connected" ? "bg-ink-2" : "border border-ink-2"}`} />
@@ -203,7 +206,7 @@ function TargetBadge({ target, now, lost }: { target: TargetInfo; now: number; l
           {target.lagMs !== undefined && (
             <span data-testid="lag" title={lagTitle(target.clockOffsetMs)} className="hidden items-baseline gap-1.5 md:flex" aria-hidden>
               <span className="text-ink-3">lag</span>
-              <span className="font-mono text-ink">{`${Math.max(0, Math.round(target.lagMs))} ms`}</span>
+              <span className="font-mono text-ink">{lagText(target.lagMs)}</span>
             </span>
           )}
           {target.connectedAt !== undefined && (
