@@ -18,8 +18,8 @@
  * trusted: logged snapshot_untrusted, unlinked, recreated (O_EXCL, 0600), no resume.
  * Privileges: started as root, it reads line.conf and the policy, starts the log thread, attaches
  * qs/asset/<id> and creates the tick timer, then drops root for good (qs_drop_root,
- * common/qs_priv.h: non-root keeps PROCMGR_AID_CONNECTION and PROCMGR_AID_PRIORITY for exactly -p
- * (65, the privileged band), both locked; setgroups(0), setgid(-G, default the uid), setuid(-U: its
+ * common/qs_priv.h: non-root keeps PROCMGR_AID_CONNECTION and PROCMGR_AID_PRIORITY for 64..-p
+ * (64..65, the privileged band: its control loop at 65, its log, link and helper threads at 64), both locked; setgroups(0), setgid(-G, default the uid), setuid(-U: its
  * own uid, one per asset, 1010-1014 in procs.conf order, default QS_UID_ASSET_FIRST 1010; security
  * gate 1 M4: no asset can signal another or touch its snapshot); root abilities denied and locked
  * after setuid). The
@@ -66,14 +66,14 @@
  *    connection, any other failure closes it and the loop asks the helper to reopen it at most every
  *    2 s (run 4, N4-2), logged once per outage.
  *  - Status: QS_ST_ASSET (qs_status_t.u.asset) to qs/statusd on every state change and every
- *    100 ms, posted to a qs_link (SCHED_FIFO QS_TELEMETRY_PRIO 25, bounded MsgSend, drop-oldest): the control loop
+ *    100 ms, posted to a qs_link (SCHED_FIFO QS_PRIO_STOP_AUX 64, bounded MsgSend, drop-oldest): the control loop
  *    never blocks on statusd.
  *  - Log: key=value lines (asset: start|state|watchdog|pulse_dropped|stats|exit ...) into a
- *    single-producer ring drained by a SCHED_FIFO 10 thread to stdout and slog2 (buffer set
+ *    single-producer ring drained by a SCHED_FIFO 64 thread to stdout and slog2 (buffer set
  *    "quakestop_asset"); the control loop does no stdio after start-up.
  *  - A MsgReceive that keeps failing (10 in a row, not EINTR) declares a controller fault
  *    (QS_FAULT_RECV): the core takes the fail-safe action (safe state) and reports `fault` until
- *    QS_PC_RESET. From then on each failure backs off 10 ms, so the FIFO 25 link thread gets the CPU
+ *    QS_PC_RESET. From then on each failure backs off 10 ms, so the FIFO 64 link thread gets the CPU
  *    to carry the fault status to statusd.
  * Exit: 0 on SIGINT/SIGTERM, 1 on a setup error. */
 #include <errno.h>
@@ -106,9 +106,12 @@
 #define LINE_DEFAULT    "/data/quakestop/line.conf"
 #define POLICY_DEFAULT  "/data/quakestop/policy.conf"
 #define CONF_MAX        16384
-#define LINK_PRIO       QS_TELEMETRY_PRIO   /* 25 (docs/priorities.md) */
+/* Every thread runs above the non-root ceiling 63 (docs/priorities.md): the loop at -p (65), the log, link and
+ * supervisor-open threads at AUX_PRIO (QS_PRIO_STOP_AUX 64). QNX reaps a SIGKILLed process only once each of its
+ * threads has run: a log thread at 10 kept a controller killed by the all drill (under the FIFO 15 hog) from
+ * being reaped and restarted until the hog ended, 12.2 s later, so it could not resume from its snapshot. */
+#define AUX_PRIO        QS_PRIO_AUX_FOR(g_prio)
 #define LINK_TMO_MS     200
-#define LOG_PRIO        10
 #define STATUS_NS       100000000ull      /* periodic status to statusd */
 #define STATS_NS        10000000000ull    /* -v stats line */
 #define RECV_FAIL_MAX   10
@@ -122,13 +125,12 @@ static qs_asset_t g_a;
 static qs_link_t *g_statusd;
 static int g_sup_coid = -1;               /* qs/supervisor: QS_PC_ALIVE every 500 ms (N3); opened by the
                                            * sup_open_thread helper at 64, never by the 65 loop (S2 L6; run 3,
-                                           * L-c: no link thread at 25 that a 63 spinner could starve) */
+                                           * L-c: its own helper, not a qs_link queue) */
 #define ALIVE_NS 500000000ull
 #define SUP_RETRY_NS 2000000000ull         /* name_open of qs/supervisor at most this often (N4-2) */
 /* S2 L6: name_open can block for as long as the supervisor (or the name resolver) hangs, so the 65 loop never
- * calls it: the helper does, at SUP_OPEN_PRIO (64, above a non-root 63 spinner, below the loop, and it only runs
+ * calls it: the helper does, at AUX_PRIO (64, above a non-root 63 spinner, below the loop, and it only runs
  * name_open); the loop only changes a state word and posts a semaphore (far under 50 ms). */
-#define SUP_OPEN_PRIO 64
 /* One state word, one writer per transition (review I1): the loop alone writes IDLE and REQ, the helper alone
  * writes the answer, so a request cannot be re-made or lost between the helper's two steps. */
 #define SUP_IDLE (-3)
@@ -560,9 +562,9 @@ int main(int argc, char **argv)
     sigemptyset(&blk); sigaddset(&blk, SIGINT); sigaddset(&blk, SIGTERM);
     pthread_sigmask(SIG_BLOCK, &blk, NULL);
     log_init(id);
-    if (start_thread(log_thread, NULL, LOG_PRIO) != 0) { perror("asset_ctl: log thread"); return 1; }
+    if (start_thread(log_thread, NULL, AUX_PRIO) != 0) { perror("asset_ctl: log thread"); return 1; }
     if (sem_init(&g_sup_sem, 0, 0) == -1) { perror("asset_ctl: sem_init"); return 1; }
-    if (start_thread(sup_open_thread, NULL, SUP_OPEN_PRIO) != 0) { perror("asset_ctl: supervisor-open thread"); return 1; }
+    if (start_thread(sup_open_thread, NULL, AUX_PRIO) != 0) { perror("asset_ctl: supervisor-open thread"); return 1; }
     pthread_sigmask(SIG_UNBLOCK, &blk, NULL);
 
     char name[64];
@@ -586,8 +588,8 @@ int main(int argc, char **argv)
 
     /* ---- drop root: channel, name, timer and log thread are set up. The statusd link (its name_open)
      * and the snapshot come after, as the asset uid. */
-    if (qs_drop_root("asset_ctl", (uid_t)g_run_uid, (gid_t)g_run_gid, g_prio, g_prio) != 0) return 1;
-    g_statusd = qs_link_start(QS_CH_STATUSD, LINK_PRIO, LINK_TMO_MS);
+    if (qs_drop_root("asset_ctl", (uid_t)g_run_uid, (gid_t)g_run_gid, AUX_PRIO, g_prio) != 0) return 1;
+    g_statusd = qs_link_start(QS_CH_STATUSD, AUX_PRIO, LINK_TMO_MS);
     if (!g_statusd) { perror("asset_ctl: statusd link"); return 1; }
 
     qs_asset_snap_t prev;
@@ -649,7 +651,7 @@ int main(int argc, char **argv)
                 report(wall);
                 snap_write();
             }
-            if (recv_fail >= RECV_FAIL_MAX) {     /* let the FIFO 25 link thread carry the fault status */
+            if (recv_fail >= RECV_FAIL_MAX) {     /* let the FIFO 64 link thread carry the fault status */
                 struct timespec bo = { 0, RECV_BACKOFF_NS };
                 nanosleep(&bo, NULL);
             }

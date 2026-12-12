@@ -113,8 +113,8 @@ qs_link_t *qs_link_start(const char *name, int prio, unsigned send_timeout_ms)
     l->timeout_ns = (uint64_t)send_timeout_ms * 1000000ull;
     atomic_init(&l->coid, -1);
     qs_msgq_init(&l->q);
-    /* Posters run at FIFO 50-60 (resmgr pool, replay loop, detector) and the link thread at 25: priority
-     * inheritance keeps a poster from waiting behind a preempted low-priority holder. */
+    /* Posters run at FIFO 64-70 (resmgr pool, replay loop, detector) and the link thread at 64 (25 or 20 off
+     * the stop path): priority inheritance keeps a poster from waiting behind a preempted lower holder. */
     pthread_mutexattr_t ma;
     int rc = pthread_mutexattr_init(&ma);
     if (rc != EOK) { free(l); errno = rc; return NULL; }

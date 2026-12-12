@@ -1199,7 +1199,8 @@ int main(int argc, char **argv)
      * (qs.env, line.conf) were all acquired above as root. */
     if (qs_drop_root("statusd", (uid_t)g_svc_uid, (gid_t)g_svc_gid, 0, 0) != 0) return 1;
     /* the supervisor's copy of the run statuses (drill evaluation, Task 7): drop-oldest, never blocks
-     * this loop. QS_TELEMETRY_PRIO (25): below statusd itself, above the cpu_hog drill's load (15).
+     * this loop. QS_TELEMETRY_PRIO (25): below statusd itself, above the cpu_hog drill's load (15);
+     * statusd is not on the stop path, so it stays in the unprivileged band (docs/priorities.md).
      * Started after the drop, so qs/supervisor sees the service uid from the first connect. */
     g_suplink = qs_link_start(QS_CH_SUPERVISOR, SUPLINK_PRIO, SUPLINK_TIMEOUT_MS);
     if (!g_suplink) logf_("statusd: qs_link qs/supervisor: %s (drills cannot be judged)", strerror(errno));

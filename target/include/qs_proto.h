@@ -445,18 +445,28 @@ _Static_assert(sizeof(qs_det_note_t) <= QS_ST_MSG_MAX, "qs_det_note_t exceeds QS
 #define QS_CH_SUPERVISOR       "qs/supervisor"
 
 /* ---- priority layout (SCHED_FIFO; the table and the reasons: docs/priorities.md) ----
- * decision path 50-60 > supervisor 40 > statusd 30 > telemetry 25 > forecaster 20 > statusd wave
- * reader 18 > qs_hog 15 (the cpu_hog drill's load). Every qs_link / status sender thread runs at
- * QS_TELEMETRY_PRIO, so status lines and the detector's re-open of a restarted asset never starve
- * under the hog. */
+ * stop path 64-70 (below) > statusd 30 > statusd's qs/supervisor link 25 > forecaster 20 > statusd
+ * wave reader 18 > qs_hog 15 (the cpu_hog drill's load). QS_TELEMETRY_PRIO is the qs_link priority
+ * OFF the stop path (statusd's link to the supervisor): above the hog, below statusd. */
 #define QS_TELEMETRY_PRIO      25
 /* The stop path runs in the privileged band above 63 (security gate 1, H1): procnto's default -P 64
  * leaves 1..63 to any non-root process, so a non-root FIFO 63 spinner preempts nothing below.
- * Each of these processes keeps PROCMGR_AID_PRIORITY only for its own priority (qs_drop_root's
- * subrange, locked); station_rm's covers 67..70 so that priority inheritance can serve the replayer
- * (67) and the detector (70) at their own priorities. A pulse to another process is sent at the
- * receiver's priority (a pulse above 63 must lie in the receiving process's range). */
+ * EVERY thread of a stop-path process is in that band: its control threads at its QS_PRIO_* below,
+ * and its log, qs_link and helper threads at QS_PRIO_STOP_AUX (64, just above the ceiling, never
+ * above a control thread). QNX reaps a SIGKILLed process only once each of its threads has run, so
+ * one thread at or below a non-root load would hold a killed stop-path process, and its restart,
+ * until that load ends (the all drill, 2026-12-12: the killed T2 restarted 12.2 s late behind its
+ * FIFO 10 log thread under the FIFO 15 hog).
+ * Each of these processes keeps PROCMGR_AID_PRIORITY only for QS_PRIO_STOP_AUX up to its own
+ * priority (qs_drop_root's subrange, locked): station_rm's reaches 70 so that priority inheritance
+ * can serve the replayer (67) and the detector (70) at their own priorities. A pulse to another
+ * process is sent at the receiver's priority (a pulse above 63 must lie in the receiving process's
+ * range). */
 #define QS_PRIO_UNPRIV_MAX     63
+#define QS_PRIO_STOP_AUX       (QS_PRIO_UNPRIV_MAX + 1)   /* 64: stop-path log, qs_link, helper threads */
+/* the log / qs_link / helper priority of a process whose control priority is p: QS_PRIO_STOP_AUX in the
+ * privileged band, else p itself (a hand-started test run below 64 never has a thread above its -p) */
+#define QS_PRIO_AUX_FOR(p)     ((p) > QS_PRIO_UNPRIV_MAX ? QS_PRIO_STOP_AUX : (p))
 #define QS_PRIO_DETECTOR       70
 #define QS_PRIO_STATION_RM     68
 #define QS_PRIO_REPLAYER       67

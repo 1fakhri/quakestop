@@ -25,16 +25,18 @@
  *     detector is not an error); the replay loop only calls MsgSendPulse. It lets the detector
  *     run its time-based checks in step with the replay even while no packet arrives.
  *   qs_replay_status_t QS_REPLAY_START before the first packet and QS_REPLAY_END (or _ABORT on
- *     SIGINT/SIGTERM/write error) at the end -> qs/statusd, queued to a SCHED_FIFO 25 link
+ *     SIGINT/SIGTERM/write error) at the end -> qs/statusd, queued to a SCHED_FIFO 64 link
  *     thread that bounds each MsgSend with TimerTimeout; at exit the replayer waits at most
  *     500 ms for the queue to drain. Non-fatal if statusd is absent or hung.
  * Privileges: started as root (the supervisor spawns it so), it reads the event, then always drops
  *   root with qs_drop_root (common/qs_priv.h): non-root domain keeps PROCMGR_AID_CONNECTION and
- *   PROCMGR_AID_PRIORITY for exactly --prio (67, the privileged band, security gate 1 H1), both
+ *   PROCMGR_AID_PRIORITY for 64..--prio (64..67, the privileged band, security gate 1 H1), both
  *   locked; setgroups(0), setgid(--gid, default = --uid), setuid(--uid, default QS_UID_WRITER 1001,
  *   the station_rm writer uid; 0 is refused), then every root ability is denied and locked. It
  *   starts its link threads and opens the station devices for writing only after the drop. TICK
- *   pulses go at the detector's priority (70), inside the detector's own range.
+ *   pulses go at the detector's priority (70), inside the detector's own range. Every thread runs
+ *   above the non-root ceiling 63 (docs/priorities.md): the replay loop at --prio, its two link
+ *   threads at QS_PRIO_STOP_AUX 64, so no non-root load delays it or its reaping after a SIGKILL.
  * Exit status: 0 complete, 1 setup error, 3 aborted. */
 #include <ctype.h>
 #include <dirent.h>
@@ -62,7 +64,7 @@
 
 #define MAX_ST      32
 #define SLACK_NS    2000000ull     /* a pulse up to 2 ms early still delivers (tick rounding) */
-#define LINK_PRIO   QS_TELEMETRY_PRIO   /* status/detector link threads: 25, below the replay loop */
+#define LINK_PRIO   QS_PRIO_AUX_FOR(prio)   /* status/detector link threads: 64, below the replay loop */
 #define LINK_TMO_MS 200
 
 typedef struct {
@@ -210,9 +212,9 @@ int main(int argc, char **argv)
     struct sched_param sp = { .sched_priority = prio };
     if ((errno = pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp)) != EOK)
         perror("replayer: SCHED_FIFO");
-    if (qs_drop_root("replayer", (uid_t)uid, (gid_t)gid, prio, prio) != 0) return 1;
+    if (qs_drop_root("replayer", (uid_t)uid, (gid_t)gid, LINK_PRIO, prio) != 0) return 1;
     /* Link threads after the drop: their name_open is made as the writer uid (PROCMGR_AID_CONNECTION
-     * kept for the non-root domain), and FIFO 25 is inside procnto's unprivileged 1..63 (-P 64). */
+     * kept for the non-root domain), at FIFO 64 (the PRIORITY subrange kept starts there). */
     g_statusd = qs_link_start(QS_CH_STATUSD, LINK_PRIO, LINK_TMO_MS);
     g_detector = qs_link_start(QS_CH_DETECTOR, LINK_PRIO, LINK_TMO_MS);
     if (!g_statusd || !g_detector) { perror("replayer: link threads"); return 1; }

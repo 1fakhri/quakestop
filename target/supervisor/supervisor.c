@@ -34,7 +34,7 @@
  *  - Deaths: procmgr_event_notify_add(PROCMGR_EVENT_PROCESS_DEATH) delivers a pulse on any process
  *    death; waitpid(WNOHANG) reaps ours. The 50 ms timer pulse reaps too (a missed event costs at
  *    most one tick) and drives backoff, the replay phases and the drills.
- *  - Statuses out: a qs_link to qs/statusd (FIFO 25, above the hog, drop-oldest, never blocks this
+ *  - Statuses out: a qs_link to qs/statusd (FIFO 64, above any non-root load, drop-oldest, never blocks this
  *    loop): one process line per change, the drill start/end lines, and a line for the supervisor
  *    itself. When statusd (re)starts the whole table is resent (its table is empty).
  *  - SIGTERM / SIGINT: stop the children in reverse table order (SIGTERM, SIGKILL after 2 s), then
@@ -72,7 +72,9 @@
 
 #define CONF_DEFAULT   "/data/quakestop/procs.conf"
 #define PC_DEATH       (_PULSE_CODE_MINAVAIL + 1)
-#define LINK_PRIO      QS_TELEMETRY_PRIO
+/* its qs_link threads (qs/statusd, each qs/asset/<id>): QS_PRIO_STOP_AUX 64, like every thread of a stop-path
+ * process (docs/priorities.md): a killed or stopping supervisor is reaped at once under any non-root load */
+#define LINK_PRIO      QS_PRIO_AUX_FOR(g_prio)
 #define LINK_TMO_MS    200
 #define RESEND_1_NS    1500000000ull     /* table resends after statusd (re)starts */
 #define RESEND_2_NS    4000000000ull
@@ -457,7 +459,7 @@ int main(int argc, char **argv)
     int death_id = procmgr_event_notify_add(PROCMGR_EVENT_PROCESS_DEATH, &dev);
     if (death_id == -1) logf_("supervisor: procmgr_event_notify_add(PROCESS_DEATH): %s: deaths seen by the 50 ms tick only", strerror(errno));
 
-    /* ---- links (their threads start now, at FIFO 25) */
+    /* ---- links (their threads start now, at FIFO 64) */
     g_st_link = qs_link_start(QS_CH_STATUSD, LINK_PRIO, LINK_TMO_MS);
     if (!g_st_link) logf_("supervisor: qs_link qs/statusd: %s (no process lines)", strerror(errno));
     for (int i = 0; i < g_conf.n && g_n_as < QS_SUP_MAX_AS; i++) {

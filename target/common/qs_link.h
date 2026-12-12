@@ -16,7 +16,8 @@
 
 typedef struct qs_link qs_link_t;
 
-/* Starts the link thread at SCHED_FIFO prio (statusd links run low, e.g. 10). send_timeout_ms
+/* Starts the link thread at SCHED_FIFO prio (stop-path processes: QS_PRIO_STOP_AUX 64; statusd's link to the
+ * supervisor: QS_TELEMETRY_PRIO 25; the forecaster: its own 20; docs/priorities.md). send_timeout_ms
  * bounds each MsgSend. Returns NULL on failure (errno set). */
 qs_link_t *qs_link_start(const char *name, int prio, unsigned send_timeout_ms);
 void       qs_link_post(qs_link_t *l, const void *msg, size_t len);   /* never blocks */

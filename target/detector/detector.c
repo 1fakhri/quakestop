@@ -7,8 +7,8 @@
  *
  * Privileges: what needs root happens first (settings read, mlockall, the fixed-priority channel and
  * qs/detector, the heartbeat channel and timer); then it drops root for good (qs_drop_root, common/qs_priv.h:
- * non-root keeps PROCMGR_AID_CONNECTION and PROCMGR_AID_PRIORITY for exactly -p (70, the privileged
- * band: a non-root spinner at 63 never preempts it), both locked; setgroups(0), setgid(-G, default QS_GID_SERVICE 1002,
+ * non-root keeps PROCMGR_AID_CONNECTION and PROCMGR_AID_PRIORITY for 64..-p (64..70, the privileged
+ * band: a non-root spinner at 63 never preempts any of its threads), both locked; setgroups(0), setgid(-G, default QS_GID_SERVICE 1002,
  * the group that may read run/settings.conf), setuid(-U, default QS_UID_DETECTOR 1003); root
  * abilities denied and locked after setuid). After the drop it starts its qs_link threads (so every
  * name_open is made as the detector uid), its log / control / heartbeat threads, and opens the
@@ -25,7 +25,10 @@
  * The station and asset lists are read at start only; a reload that changes them is logged as
  * needing a restart (the supervisor restarts the detector with station_rm for another event).
  *
- * Threads (all SCHED_FIFO at -p, default 70; one PTHREAD_PRIO_INHERIT mutex guards the core):
+ * Threads (every one above the non-root ceiling 63, docs/priorities.md: the station, control and
+ * heartbeat threads SCHED_FIFO at -p, default 70; the log and qs_link threads at QS_PRIO_STOP_AUX 64;
+ * one PTHREAD_PRIO_INHERIT mutex guards the core). QNX reaps a SIGKILLed process only once each of its
+ * threads has run, so no thread here may sit at or below a non-root load:
  *  - station thread (main): select() over every /dev/qs/station/<id> (O_NONBLOCK; station_rm's
  *    iofunc_notify), reads every packet that is ready and feeds the core; a 100 ms select timeout
  *    drives qs_det_tick() (staleness, fallback, event close) and reopens lost devices once per s.
@@ -45,7 +48,7 @@
  *    nothing readable it cannot decide, so the assets must not look protected) and the station
  *    loop's progress stamp is <= 150 ms old (qs_det_heartbeat_ok): a wedged station/decision
  *    loop stops the heartbeat, so the assets' 200 ms watchdogs trip (fail safe).
- *  - log thread (SCHED_FIFO 10): drains a lock-free bounded ring (drop-newest when full, counted)
+ *  - log thread (SCHED_FIFO 64): drains a lock-free bounded ring (drop-newest when full, counted)
  *    and writes each line to stdout and to slog2 (buffer set "quakestop_detector"). No other
  *    thread does stdio after start-up, so a slow console never stalls the decision path.
  * Outputs of the core, dispatched under the core lock so levels reach the assets in order:
@@ -56,7 +59,7 @@
  *  - QS_ST_DETNOTE (escalation accepted/rejected, fallback, event end, settings, station lost/
  *    opened): qs/statusd, and the log.
  * Nothing on the decision path can block on a peer: pulses never block, and status messages are
- * queued to qs_link threads (SCHED_FIFO QS_TELEMETRY_PRIO 25, bounded MsgSend, drop-oldest). The asset and
+ * queued to qs_link threads (SCHED_FIFO QS_PRIO_STOP_AUX 64, bounded MsgSend, drop-oldest). The asset and
  * forecaster connections are also owned by qs_link threads (name_open retried once per second,
  * so a restarted asset is re-opened within ~1 s; a failed pulse reports the link broken).
  * Log lines (key=value) are queued after the lock is released.
@@ -92,10 +95,9 @@
 
 #define CONF_DEFAULT  QS_SETTINGS_CONF_DEFAULT
 #define STATION_DIR   "/dev/qs/station"
-#define LINK_PRIO     QS_TELEMETRY_PRIO   /* every qs_link thread (docs/priorities.md) */
+#define AUX_PRIO      QS_PRIO_AUX_FOR(g_prio)   /* log and qs_link threads: 64 (docs/priorities.md) */
 #define LINK_TMO_MS   200
 #define HB_NS         50000000ull     /* heartbeat period (asset watchdog trips at 200 ms) */
-#define LOG_PRIO      10
 #define LOGQ          256             /* log ring slots (power of two) */
 #define TICK_NS       100000000ull
 #define REOPEN_NS     1000000000ull
@@ -786,20 +788,20 @@ int main(int argc, char **argv)
 
     /* ---- drop root for good: the channel, the name and both timers exist. Everything below runs as
      * the detector uid: the links connect as it (their name_open), the log and link threads are FIFO
-     * 10 / 25, the control and heartbeat threads FIFO -p (70: the PRIORITY subrange kept for exactly
-     * that), and the stations are 0640, group 1002. */
-    if (qs_drop_root("detector", (uid_t)g_run_uid, (gid_t)g_run_gid, g_prio, g_prio) != 0) return 1;
+     * 64, the control and heartbeat threads FIFO -p (70: the PRIORITY subrange kept is 64..-p, exactly
+     * those), and the stations are 0640, group 1002. */
+    if (qs_drop_root("detector", (uid_t)g_run_uid, (gid_t)g_run_gid, AUX_PRIO, g_prio) != 0) return 1;
 
-    g_statusd = qs_link_start(QS_CH_STATUSD, LINK_PRIO, LINK_TMO_MS);
-    g_fcst = qs_link_start(QS_CH_FORECASTER, LINK_PRIO, LINK_TMO_MS);
+    g_statusd = qs_link_start(QS_CH_STATUSD, AUX_PRIO, LINK_TMO_MS);
+    g_fcst = qs_link_start(QS_CH_FORECASTER, AUX_PRIO, LINK_TMO_MS);
     if (!g_statusd || !g_fcst) { perror("detector: link threads"); return 1; }
     for (int i = 0; i < g_nas; i++) {
         char name[64];
         snprintf(name, sizeof name, "%s%.31s", QS_CH_ASSET_PREFIX, g_as[i].id);
-        g_as[i].link = qs_link_start(name, LINK_PRIO, LINK_TMO_MS);
+        g_as[i].link = qs_link_start(name, AUX_PRIO, LINK_TMO_MS);
         if (!g_as[i].link) { perror("detector: asset link"); return 1; }
     }
-    if (start_thread(log_thread, NULL, LOG_PRIO) != 0 || start_thread(control_thread, att, g_prio) != 0 ||
+    if (start_thread(log_thread, NULL, AUX_PRIO) != 0 || start_thread(control_thread, att, g_prio) != 0 ||
         start_thread(heartbeat_thread, NULL, g_prio) != 0) {
         perror("detector: threads"); return 1;
     }

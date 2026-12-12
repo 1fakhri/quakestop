@@ -1,6 +1,6 @@
 /* station_rm: QNX 8.0 resource manager serving one device per seismic station,
  * /dev/qs/station/<NET>.<STA>, from a single process (one resmgr_attach per station path,
- * one dispatch thread pool at SCHED_FIFO priority 50).
+ * one dispatch thread pool at SCHED_FIFO priority 68).
  *
  * Device semantics (each station):
  *   write()  one or more whole qs_pkt_t (nbytes a multiple of sizeof(qs_pkt_t), at most
@@ -28,7 +28,7 @@
  *            (writer uid or root; EPERM otherwise). See qs_devctl.h.
  * A 100 ms timer pulse re-evaluates each station's live flags (STALE when no packet for > 1 s of
  * monotonic time) and, whenever a station's flags change, posts a QS_ST_HEALTH qs_status_t to a
- * qs_link (common/qs_link.h): a bounded drop-oldest queue drained by a separate SCHED_FIFO 25
+ * qs_link (common/qs_link.h): a bounded drop-oldest queue drained by a separate SCHED_FIFO 64
  * thread that owns the qs/statusd connection and bounds every MsgSend with TimerTimeout. No
  * resource-manager thread ever blocks on statusd: a hung or dead statusd costs queue slots only.
  * Handlers never print (stdout can block); -v logs flag changes from the tick only.
@@ -36,14 +36,19 @@
  * Privileges: started as root, it attaches every path and the health timer and creates the thread
  * pool, then drops root for good, then starts the statusd link (it connects as the station uid) and
  * the pool (qs_drop_root, common/qs_priv.h: non-root keeps PROCMGR_AID_CONNECTION, and
- * PROCMGR_AID_PRIORITY for 67..70 only, both locked; setgroups(0), setgid(-G, default the uid),
+ * PROCMGR_AID_PRIORITY for 64..70 only, both locked; setgroups(0), setgid(-G, default the uid),
  * setuid(-U, default QS_UID_STATION 1004); root abilities denied and locked after setuid). Pool
  * threads run at FIFO -p (68, the privileged band, security gate 1 H1). The resource-manager channel
  * keeps client-priority inheritance, and a server without PROCMGR_AID_PRIORITY for a privileged
  * client's priority is boosted only to 63 (SDP, "Priority inheritance and messages"); so the
  * subrange also covers the replayer's 67 and the detector's 70, and their writes and reads are
  * served at their own priorities, above any non-root spinner. A non-root client is served at its
- * own (<= 63) priority. The devices stay owned by the writer uid.
+ * own (<= 63) priority, but a pool thread never WAITS at it: before every receive it goes back to -p
+ * (pool_block). QNX leaves a server thread at its last client's priority until the next message, and
+ * reaps a SIGKILLed process only once each of its threads has run, so a pool thread parked at a reader's
+ * 18 or 20 (statusd's wave reader, the forecaster) would hold a killed station_rm under any load above
+ * that. Every thread is above the non-root ceiling 63 (docs/priorities.md): the pool at -p (68) when
+ * idle, the statusd link at QS_PRIO_STOP_AUX 64. The devices stay owned by the writer uid.
  *
  * Usage: station_rm [-u 1001] [-g 1002] [-d 1003] [-f 1007] [-s 1002] [-U 1004] [-G uid] [-p 68] [-v]
  *                   NET.STA [NET.STA ...]
@@ -81,7 +86,7 @@ struct station_ocb;
 #define QS_MAX_STATIONS 32
 #define QS_WRITE_MAX    8
 #define QS_RM_PRIO      QS_PRIO_STATION_RM   /* 68 (docs/priorities.md) */
-#define QS_STATUS_PRIO  QS_TELEMETRY_PRIO   /* statusd sender thread (25): below every decision-path thread */
+#define QS_STATUS_PRIO  QS_PRIO_AUX_FOR(prio)   /* statusd sender thread (64): below every decision-path thread */
 #define QS_STATUS_TMO_MS 200   /* bound on each MsgSend to statusd */
 
 typedef struct station_ocb {
@@ -437,6 +442,19 @@ static int valid_id(const char *s)
     return part && n > 0;
 }
 
+/* The pool's block function: a pool thread takes each client's priority when it receives (the resource-manager
+ * channel keeps priority inheritance) and QNX leaves it there until its next message. Before every receive
+ * it goes back to the pool's own priority, so an idle pool thread always waits at -p (68), above any non-root
+ * load: a SIGKILLed station_rm is reaped at once (docs/priorities.md). One SchedSet per request; a failure
+ * (none expected: 68 is inside the PRIORITY subrange kept) leaves the thread where it was. */
+static int g_pool_prio = QS_RM_PRIO;
+static dispatch_context_t *pool_block(dispatch_context_t *ctp)
+{
+    struct sched_param sp = { .sched_priority = g_pool_prio };
+    (void)pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp);
+    return dispatch_block(ctp);
+}
+
 static void usage(void)
 {
     fprintf(stderr, "usage: station_rm [-u writer_uid] [-g dev_gid] [-d detector_uid] [-f forecaster_uid] [-s service_uid]\n"
@@ -472,7 +490,7 @@ int main(int argc, char **argv)
     g_readers.writer = (long)g_writer_uid;
     setvbuf(stdout, NULL, _IOLBF, 0);
 
-    /* Main thread and every pool thread run SCHED_FIFO at prio (station_rm = 50). */
+    /* Main thread and every pool thread run SCHED_FIFO at prio (station_rm = 68). */
     struct sched_param sp = { .sched_priority = prio };
     if ((errno = pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp)) != EOK)
         perror("station_rm: SCHED_FIFO");
@@ -547,7 +565,8 @@ int main(int argc, char **argv)
     memset(&pool, 0, sizeof pool);
     pool.handle = dpp;
     pool.context_alloc = dispatch_context_alloc;
-    pool.block_func = dispatch_block;
+    g_pool_prio = prio;
+    pool.block_func = pool_block;   /* back to prio before every receive: never parked at a client's */
     pool.unblock_func = dispatch_unblock;
     pool.handler_func = dispatch_handler;
     pool.context_free = dispatch_context_free;
@@ -559,7 +578,8 @@ int main(int argc, char **argv)
     pool.tid_name = "station_rm";
     thread_pool_t *tp = thread_pool_create(&pool, POOL_FLAG_EXIT_SELF);
     if (!tp) { perror("station_rm: thread_pool_create"); return 1; }
-    int plo = prio < QS_PRIO_REPLAYER ? prio : QS_PRIO_REPLAYER, phi = prio > QS_PRIO_DETECTOR ? prio : QS_PRIO_DETECTOR;
+    /* PRIORITY kept for 64 (the statusd link) up to the detector's 70 (inheritance), never above */
+    int plo = QS_PRIO_AUX_FOR(prio), phi = prio > QS_PRIO_DETECTOR ? prio : QS_PRIO_DETECTOR;
     if (qs_drop_root("station_rm", (uid_t)run_uid, (gid_t)run_gid, plo, phi) != 0) return 1;
     /* the statusd link connects as the station uid; health posts come from pool threads, after start */
     g_statusd = qs_link_start(QS_CH_STATUSD, QS_STATUS_PRIO, QS_STATUS_TMO_MS);
