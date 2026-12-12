@@ -9,7 +9,8 @@
  *       Prints count, seq gaps, arrival-origin latency p50/p99, with --delay-ms the p99 of
  *       |latency - D|, and the delivery latency dlv_p99_ms (this reader's read() return minus
  *       station_rm's t_arrival_ns, both CLOCK_REALTIME): how late select() woke this reader.
- *       --dlv-max-ms M fails a dlv p99 over M. Exit 0 if every given expectation holds, else 1.
+ *       (also dlv_p50_ms and dlv_max_ms). --dlv-max-ms M fails a dlv p99 over M. Exit 0 if every given
+ *       expectation holds, else 1.
  *   qs_probe read-intr <dev> <ms>       a read() parked on an idle device must return EINTR
  *       when SIGALRM arrives after ms (exit 0), else exit 1.
  *   qs_probe read-close <dev> [--dup]   a thread parks in read() (on a dup()ed fd with --dup);
@@ -254,7 +255,8 @@ static int cmd_count(int argc, char **argv)
     printf("count=%zu seq_gaps=%u gap_flags=%u lat_p50_ms=%.3f lat_p99_ms=%.3f lat_max_ms=%.3f",
            n, seq_gaps, gap_flags, pct_ms(lat, n, 0.50), pct_ms(lat, n, 0.99), n ? (double)lat[n - 1] / 1e6 : 0.0);
     if (delay_ms >= 0) printf(" err_p99_ms=%.3f", p99err);
-    printf(" dlv_p99_ms=%.3f mode=%s intr=%u\n", p99dlv, blocking ? "blocking" : "select", intr);
+    printf(" dlv_p99_ms=%.3f mode=%s intr=%u dlv_p50_ms=%.3f dlv_max_ms=%.3f\n", p99dlv, blocking ? "blocking" : "select", intr,
+           pct_ms(dlv, n, 0.50), n ? (double)dlv[n - 1] / 1e6 : 0.0);
     int ok = 1;
     if (expect >= 0 && labs((long)n - expect) > tol) { printf("FAIL count %zu not %ld +/- %ld\n", n, expect, tol); ok = 0; }
     if (delay_ms >= 0 && p99err > delay_tol) { printf("FAIL p99 |latency - %.1f ms| = %.3f ms > %.1f ms\n", delay_ms, p99err, delay_tol); ok = 0; }
