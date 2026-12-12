@@ -38,17 +38,22 @@
  * the pool (qs_drop_root, common/qs_priv.h: non-root keeps PROCMGR_AID_CONNECTION, and
  * PROCMGR_AID_PRIORITY for 64..70 only, both locked; setgroups(0), setgid(-G, default the uid),
  * setuid(-U, default QS_UID_STATION 1004); root abilities denied and locked after setuid). Pool
- * threads run at FIFO -p (68, the privileged band, security gate 1 H1). The resource-manager channel
- * keeps client-priority inheritance, and a server without PROCMGR_AID_PRIORITY for a privileged
- * client's priority is boosted only to 63 (SDP, "Priority inheritance and messages"); so the
- * subrange also covers the replayer's 67 and the detector's 70, and their writes and reads are
- * served at their own priorities, above any non-root spinner. A non-root client is served at its
- * own (<= 63) priority, but a pool thread never WAITS at it: before every receive it goes back to -p
- * (pool_block). QNX leaves a server thread at its last client's priority until the next message, and
- * reaps a SIGKILLed process only once each of its threads has run, so a pool thread parked at a reader's
- * 18 or 20 (statusd's wave reader, the forecaster) would hold a killed station_rm under any load above
- * that. Every thread is above the non-root ceiling 63 (docs/priorities.md): the pool at -p (68) when
- * idle, the statusd link at QS_PRIO_STOP_AUX 64. The devices stay owned by the writer uid.
+ * threads run at FIFO -p (68, the privileged band, security gate 1 H1), always: the resource-manager
+ * channel is our own _NTO_CHF_FIXED_PRIORITY channel (dispatch_create_channel), so a pool thread never
+ * takes a client's priority, not while serving and not while waiting. Every client, the detector (70),
+ * the replayer (67), the trusted readers (statusd 30 and its wave reader 18, the forecaster 20) and a
+ * stranger whose open is refused, is served at 68. Ruling (fix round 1, I1): with inheritance, a pool
+ * thread serving a request from a client at <= 63 ran at that priority; a load at or above it (any
+ * local uid can send an open from FIFO 63, then spin at 63) left the thread READY there for as long as
+ * the load lasted, so a SIGKILLed station_rm could not be reaped, and up to pool.maximum such threads
+ * could hold the whole pool while the detector's reads waited. At 68 every request runs to completion
+ * above any non-root load. The cost: a client below 68 gets its (bounded) request served at 68, ahead of
+ * the replayer (67), the assets (65) and the supervisor (64), never ahead of the detector (70). Every
+ * handler is short and never blocks (a read with no packet parks without holding a thread; a stranger's open
+ * is refused by uid at once, before any lock), and a client thread has one request in flight at a time and
+ * sends the next only when it runs at its own priority: at most one short request per CPU. Every thread is above the non-root
+ * ceiling 63 (docs/priorities.md): the pool at -p (68), the statusd link at QS_PRIO_STOP_AUX 64. The
+ * devices stay owned by the writer uid.
  *
  * Usage: station_rm [-u 1001] [-g 1002] [-d 1003] [-f 1007] [-s 1002] [-U 1004] [-G uid] [-p 68] [-v]
  *                   NET.STA [NET.STA ...]
@@ -179,6 +184,9 @@ static int st_open(resmgr_context_t *ctp, io_open_t *msg, station_t *st, void *e
         uid_t euid;
         int rc = client_euid(ctp, &euid);
         if (rc != EOK) return rc;
+        /* a uid that is never admitted (a stranger) is refused at once, before open_mu: with no open
+         * descriptors counted, read_admit is the uid check alone (fix round 1, I1: the cheap early reject) */
+        if (qs_station_read_admit((long)euid, NULL, 0, &g_readers) == EACCES) return EACCES;
         /* every non-write open, with or without read access (stat, devctl, notify: run 3, L1), passes the
          * uid allow-list and the caps (L5, N1): the count and the open together under open_mu, so no
          * two opens slip past a cap; ocb_calloc records the opener's uid */
@@ -442,19 +450,6 @@ static int valid_id(const char *s)
     return part && n > 0;
 }
 
-/* The pool's block function: a pool thread takes each client's priority when it receives (the resource-manager
- * channel keeps priority inheritance) and QNX leaves it there until its next message. Before every receive
- * it goes back to the pool's own priority, so an idle pool thread always waits at -p (68), above any non-root
- * load: a SIGKILLed station_rm is reaped at once (docs/priorities.md). One SchedSet per request; a failure
- * (none expected: 68 is inside the PRIORITY subrange kept) leaves the thread where it was. */
-static int g_pool_prio = QS_RM_PRIO;
-static dispatch_context_t *pool_block(dispatch_context_t *ctp)
-{
-    struct sched_param sp = { .sched_priority = g_pool_prio };
-    (void)pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp);
-    return dispatch_block(ctp);
-}
-
 static void usage(void)
 {
     fprintf(stderr, "usage: station_rm [-u writer_uid] [-g dev_gid] [-d detector_uid] [-f forecaster_uid] [-s service_uid]\n"
@@ -495,8 +490,13 @@ int main(int argc, char **argv)
     if ((errno = pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp)) != EOK)
         perror("station_rm: SCHED_FIFO");
 
-    dispatch_t *dpp = dispatch_create();
-    if (!dpp) { perror("station_rm: dispatch_create"); return 1; }
+    /* Our own channel instead of dispatch_create()'s: _NTO_CHF_FIXED_PRIORITY, so every request is served at
+     * prio (68), never at the client's (fix round 1, I1; see the header). DISCONNECT and UNBLOCK are what
+     * dispatch_create() asks for (st_unblock needs the unblock pulses). */
+    int rm_chid = ChannelCreate(_NTO_CHF_FIXED_PRIORITY | _NTO_CHF_DISCONNECT | _NTO_CHF_UNBLOCK);
+    if (rm_chid == -1) { perror("station_rm: ChannelCreate"); return 1; }
+    dispatch_t *dpp = dispatch_create_channel(rm_chid, 0);
+    if (!dpp) { perror("station_rm: dispatch_create_channel"); return 1; }
 
     iofunc_func_init(_RESMGR_CONNECT_NFUNCS, &g_connect, _RESMGR_IO_NFUNCS, &g_io);
     g_connect.open = st_open;
@@ -565,8 +565,7 @@ int main(int argc, char **argv)
     memset(&pool, 0, sizeof pool);
     pool.handle = dpp;
     pool.context_alloc = dispatch_context_alloc;
-    g_pool_prio = prio;
-    pool.block_func = pool_block;   /* back to prio before every receive: never parked at a client's */
+    pool.block_func = dispatch_block;   /* the channel is fixed-priority: a pool thread is always at prio */
     pool.unblock_func = dispatch_unblock;
     pool.handler_func = dispatch_handler;
     pool.context_free = dispatch_context_free;
@@ -578,7 +577,7 @@ int main(int argc, char **argv)
     pool.tid_name = "station_rm";
     thread_pool_t *tp = thread_pool_create(&pool, POOL_FLAG_EXIT_SELF);
     if (!tp) { perror("station_rm: thread_pool_create"); return 1; }
-    /* PRIORITY kept for 64 (the statusd link) up to the detector's 70 (inheritance), never above */
+    /* PRIORITY kept for 64 (the statusd link) up to 70, unchanged: the threads use 64 and 68 only now */
     int plo = QS_PRIO_AUX_FOR(prio), phi = prio > QS_PRIO_DETECTOR ? prio : QS_PRIO_DETECTOR;
     if (qs_drop_root("station_rm", (uid_t)run_uid, (gid_t)run_gid, plo, phi) != 0) return 1;
     /* the statusd link connects as the station uid; health posts come from pool threads, after start */
