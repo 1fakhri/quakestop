@@ -129,7 +129,7 @@ prio_check() { # prio_check <label> <pidin listing> <process ...>: every thread 
                      if (v < min) low = low " " $1 "/" $2 "@" $4 }
                  END { printf "%d %d%s", t, lo, low }' "$pf" 2>/dev/null)
         pt=${pr%% *}; prest=${pr#* }; plo=${prest%% *}; plow=${prest#"$plo"}
-        if [ "${pt:-0}" -eq 0 ]; then bad "$pl: no $pn threads in the pidin listing"; sed 's/^/       /' "$pf" | head -3
+        if [ "${pt:-0}" -eq 0 ]; then bad "$pl: no $pn threads in the pidin listing"; grep -E 'quakestop|qs_' "$pf" | sed 's/^/       /' | head -24
         elif [ -z "$plow" ]; then ok "$pl: every $pn thread at FIFO >= $STOP_PRIO_MIN ($pt threads, lowest $plo)"
         else bad "$pl: $pn thread(s) below $STOP_PRIO_MIN (pid/tid@prio):$plow"; fi
     done
@@ -571,10 +571,10 @@ hook_R() {
 
 hook_H() {
     case $1 in
-        during) # the stop path's thread listing 20 s into the spinner, from a shell at FIFO 64 (above it)
-                on -p 64 sh -c 'sleep 20; pidin >"$1" 2>&1' sh "$TMP/H.pidin" & hp=$!
-                "$BIN/qs_hog" -t 4 -p 63 -s 50 -U 4242 >"$TMP/H.hog" 2>&1     # from the replay's start
-                wait $hp ;;
+        during) # from the replay's start; a shell at FIFO 64 (above the spinner) starts it and takes the stop
+                # path's thread listing 20 s in (a sampler forked from this FIFO 10 shell would be starved)
+                on -p 64 sh -c '"$1" -t 4 -p 63 -s 50 -U 4242 >"$2" 2>&1 & h=$!; sleep 20; pidin >"$3" 2>&1; wait $h' \
+                    sh "$BIN/qs_hog" "$TMP/H.hog" "$TMP/H.pidin" ;;
     esac
 }
 
