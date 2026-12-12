@@ -281,6 +281,20 @@ describe("ValidationTable", () => {
     expect(table.closest("[role=region]")!.className).toMatch(/(^| )hidden( .*)? @min-\[720px\]:block/);
   });
 
+  it("marks the rows that open an event review (UI review 3, M7): a chevron, the pointer and hover, a focus style", () => {
+    const run = { ...doneRun, results: [...doneRun.results.filter((r) => r.event_id !== "ls-2"), { ...R("ls-2", "stop", "no_stop"), review_id: undefined }] };
+    render(<ValidationTable rows={rowsOf(run as never, undefined, CORPUS)} />);
+    expect(screen.getByRole("columnheader", { name: "Opens event review" })).toBeInTheDocument();
+    const open = screen.getByTestId("vrow-ls-1");
+    expect(within(open).getByTestId("row-chevron")).toBeInTheDocument();
+    expect(open.className).toMatch(/cursor-pointer/);
+    expect(open.className).toMatch(/hover:bg-/);
+    expect(open.className).toMatch(/focus-within:bg-/);
+    const closed = screen.getByTestId("vrow-ls-2");
+    expect(within(closed).queryByTestId("row-chevron")).toBeNull();
+    expect(closed.className).not.toMatch(/cursor-pointer|hover:bg-/);
+  });
+
   it("keeps an event title's date in one piece", () => {
     render(<ValidationTable rows={rowsOf(doneRun, undefined, [{ id: "ls-1", class: "local_stop", mag: 5.4, place: "10 km W of Little Lake, CA", origin_time: "2019-07-06T00:00:00Z", networks: "CI", stations: [], duration_s: 60 }] as never)} />);
     const date = within(screen.getByTestId("vrow-ls-1")).getByText("· 2019-07-06");

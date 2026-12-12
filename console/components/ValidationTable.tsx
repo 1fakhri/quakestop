@@ -63,7 +63,9 @@ const COLUMNS: { name: string; lines?: [string, string]; cls: string }[] = [
   { name: "Expected", cls: "" },
   { name: "Got", cls: "" },
   { name: "Warning", cls: "text-right" },
-  { name: "Decision → command", lines: ["Decision →", "command"], cls: "pr-0 text-right" },
+  { name: "Decision → command", lines: ["Decision →", "command"], cls: "text-right" },
+  // UI review 3, M7: the rows that open their event review carry a chevron, as on Events and the 390 cards
+  { name: "Opens event review", cls: "w-6 pr-0" },
 ];
 
 export function ValidationTable({ rows, stale = false }: { rows: Row[]; stale?: boolean }) {
@@ -107,7 +109,7 @@ export function ValidationTable({ rows, stale = false }: { rows: Row[]; stale?: 
           <thead>
             <tr className="text-left">
               {COLUMNS.map((c) => (
-                <th key={c.name} scope="col" aria-label={c.lines ? c.name : undefined} className={`label-micro h-10 whitespace-nowrap border-b border-hairline px-2 pb-1.5 align-bottom font-medium @min-[1120px]:h-7 ${c.cls}`}>
+                <th key={c.name} scope="col" aria-label={c.lines || c.name === "Opens event review" ? c.name : undefined} className={`label-micro h-10 whitespace-nowrap border-b border-hairline px-2 pb-1.5 align-bottom font-medium @min-[1120px]:h-7 ${c.cls}`}>
                   {c.lines ? (
                     <>
                       <span data-compact className="block @min-[1120px]:hidden">
@@ -116,6 +118,8 @@ export function ValidationTable({ rows, stale = false }: { rows: Row[]; stale?: 
                       </span>
                       <span className="hidden @min-[1120px]:inline">{c.name}</span>
                     </>
+                  ) : c.name === "Opens event review" ? (
+                    <span className="sr-only">{c.name}</span>
                   ) : (
                     c.name
                   )}
@@ -131,7 +135,7 @@ export function ValidationTable({ rows, stale = false }: { rows: Row[]; stale?: 
                   key={r.id}
                   data-testid={`vrow-${r.id}`}
                   onClick={href ? () => router.push(href) : undefined}
-                  className={`h-8 border-b border-divider ${href ? "cursor-pointer hover:bg-white/[0.03]" : ""} ${r.outcome === "queued" ? "text-ink-2" : ""}`}
+                  className={`h-8 border-b border-divider ${href ? "cursor-pointer hover:bg-white/[0.03] focus-within:bg-white/[0.03]" : ""} ${r.outcome === "queued" ? "text-ink-2" : ""}`}
                 >
                   {/* N10: the event's title, its id as an 11 px mono second line (as in Events) */}
                   <td className="max-w-[300px] py-1 pl-0 pr-2">
@@ -160,7 +164,8 @@ export function ValidationTable({ rows, stale = false }: { rows: Row[]; stale?: 
                     <OutcomePill row={r} />
                   </td>
                   <td className="whitespace-nowrap px-2 text-right font-mono text-ink-2">{fmtWarn(r)}</td>
-                  <td className={`whitespace-nowrap pl-2 text-right font-mono ${r.result?.decide_to_cmd_us != null ? "text-ink" : "text-ink-2"}`}>{fmtUs(r.result?.decide_to_cmd_us)}</td>
+                  <td className={`whitespace-nowrap px-2 text-right font-mono ${r.result?.decide_to_cmd_us != null ? "text-ink" : "text-ink-2"}`}>{fmtUs(r.result?.decide_to_cmd_us)}</td>
+                  <td className="pr-0 text-right">{href && <CaretRightIcon data-testid="row-chevron" size={14} weight={iconWeight(14)} className="inline text-ink-3" aria-hidden />}</td>
                 </tr>
               );
             })}

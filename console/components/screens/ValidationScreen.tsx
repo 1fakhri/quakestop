@@ -141,7 +141,7 @@ export function ValidationScreen() {
           <Panel title="Warning time by distance" titleId="warn-title" meta={<span data-seeded-slot className="flex flex-wrap items-center gap-2">stop-labelled events this run stopped</span>}>
             <WarningByDistance run={run} corpus={s.corpus} titleId="warn-title" />
           </Panel>
-          <Panel title="Per event" meta={<span>Open a row for its event review</span>}>
+          <Panel title="Per event" meta={<span>Rows with › open their event review</span>}>
             <ValidationTable rows={rows} stale={phase === "stale"} />
           </Panel>
         </>
