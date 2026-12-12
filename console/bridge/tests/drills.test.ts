@@ -112,6 +112,22 @@ describe("DrillTracker", () => {
     expect(store.listDrills()[0]).toMatchObject({ baseline: "reused", baseline_age_s: 40, link: { baseline_id: "ev-base", drilled_id: "ev-drill" } });
   });
 
+  it("takes the reused baseline's decided event, not an earlier undecided event of the same replay", () => {
+    // seen on QNX (drill dr-1797092244079-all): a Ridgecrest replay opens a one-pick event that closes undecided
+    // (level 0) about 9.5 s before the event that decides the stop. The supervisor compares the run's first decision
+    // at its highest level (sup_core.c max_level), so that event is the baseline, not the earliest one.
+    const { store, t } = tracker();
+    const T = 1_765_400_000_000;
+    store.upsertEvent({ id: "ev-early", corpus_id: "hero-x", source: "replay", started_at: T - 37_000, final_level: 0 });
+    store.upsertEvent({ id: "ev-base", corpus_id: "hero-x", source: "replay", started_at: T - 27_500, final_level: 2, decision: { level: 2 } });
+    t.onDrill(drillLine("start", "all", T, { detail: "baseline: reused (clean replay 40 s ago)" }));
+    t.onReplay(L("replay", { phase: "start", corpus_id: "hero-x" }, ns(T + 2000)));
+    store.upsertEvent({ id: "ev-drill", corpus_id: "hero-x", source: "replay", started_at: T + 15_500, final_level: 2 });
+    t.onReplay(L("replay", { phase: "end", corpus_id: "hero-x", event_id: "ev-drill" }, ns(T + 72_000)));
+    t.onDrill(drillLine("end", "all", T + 72_100, { result: "pass", detail: "level 2=2, dt +0.2 ms, 5/5 safe, rst fc=1 T2=1" }));
+    expect(store.getDrill(`dr-${T}-all`)!.link).toEqual({ baseline_id: "ev-base", drilled_id: "ev-drill" });
+  });
+
   it("says why when the runs can't be matched (supervisor's numbers only)", () => {
     const { store, t } = tracker();
     const T = 1_765_400_000_000;

@@ -80,6 +80,13 @@ export function faultedEvents(drills: DrillRecord[]): Set<string> {
   return out;
 }
 
+/** an event's decided level: final_level (escalations included), else its decision's level; 0 = none */
+function eventLevel(e: StoredEvent): number {
+  const d = e.decision as { level?: unknown } | undefined;
+  const l = typeof e.final_level === "number" ? e.final_level : d?.level;
+  return l === 1 || l === 2 ? l : 0;
+}
+
 export const faultsOf = (name: DrillName): FaultName[] =>
   name === "all" ? ["cpu_hog", "kill_forecaster", "flatline_station", "kill_asset"] : [name];
 
@@ -312,7 +319,10 @@ export class DrillTracker {
           const t = Number(e.started_at);
           return e.id !== drilled.id && e.corpus_id === drilled.corpus_id && e.source !== "live" && Number.isFinite(t) && t >= from && t < to && !drilledIds.has(e.id) && !!e.dev_fixture === !!d.dev_fixture;
         })
-        .sort((a, b) => Number(a.started_at) - Number(b.started_at));
+        // the supervisor compares the run's first decision at its highest level (sup_core.c max_level), and one replay
+        // can open more than one event (Ridgecrest: a one-pick event that closes undecided, then the stop): highest
+        // level first, then the earliest
+        .sort((a, b) => eventLevel(b) - eventLevel(a) || Number(a.started_at) - Number(b.started_at));
       if (cands.length === 0) return { error: `the baseline replay (${age} s before the drill) is not in the bridge's store` };
       return { baseline_id: cands[0].id, drilled_id: drilled.id };
     }
