@@ -42,7 +42,7 @@ Run the commands below from `app/` in Git Bash, except where it says WSL. `<app>
 **One recording through the detector on the host:** `cd target && make HOST=1 host_replay`, then `build/host/host_replay <corpus record dir> [settings.conf]`. A settings file with `mode=onsite` gives the sparse on-site mode.
 
 ## QNX evidence
-- **On-target logs and results:** `evidence/smoke/` has the smoke log from our QNX 8.0 image (180 checks passed, 0 failed, 1 known limit) and `uname -a`. The 73-event validation run is `evidence/validation/run-mxk9dw4f-b7323c.json`. Drill results: [[NEEDS REAL: the drill results in evidence/ | user/QNX run]]
+- **On-target logs and results:** `evidence/smoke/` has the smoke log from our QNX 8.0 image (196 checks passed, 0 failed, 0 known) and `uname -a`. The 73-event validation run is `evidence/validation/run-mxk9dw4f-b7323c.json`. Drill results: `evidence/drills/dr-1797097850411-all.json` (the "all four" drill: same stop decision as the clean run, 0.05 ms apart, decide-to-command median 111 µs and worst 168 µs, 5/5 assets safe, the killed T2 resumed its stop 166 ms after the kill).
 - **In the video:** the QNX terminal at 0:50 (`uname -a`, `pidin` with the priorities, the `/dev/qs/station` devices, the named channels), the non-root FIFO 63 spinner case at 1:12, and the drill with a restarted process at 1:27.
 - **In the code:** the section below maps each QNX mechanism to its file and function.
 
