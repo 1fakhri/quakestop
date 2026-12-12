@@ -33,8 +33,18 @@ function Tags({ row }: { row: ProcRow }) {
 
 /** the last restart as its age, with the local time and zone on hover (a bare "00:12:32" names no zone) */
 const lastRestart = (p: ProcessLine, now: number) => (p.last_restart ? fmtAgo(nsToMs(p.last_restart), now) : "–");
+/** the table's last restart: at most "43 min ago" long, so it never wraps; past an hour "2 h ago" (the hover has the time) */
+function lastRestartShort(p: ProcessLine, now: number): string {
+  if (!p.last_restart) return "–";
+  const ms = now - (nsToMs(p.last_restart) ?? NaN);
+  return Number.isFinite(ms) && ms >= 3_600_000 ? `${Math.floor(ms / 3_600_000)} h ago` : lastRestart(p, now);
+}
 const lastRestartTitle = (p: ProcessLine) => (p.last_restart ? fmtLocalFull(nsToMs(p.last_restart)) : undefined);
-const HEAD = ["Process", "PID", "Priority", "Policy", "State", "Restarts", "Last restart"];
+// Priority and policy share a column ("64 FIFO", as on the phone cards and in QNX's pidin): with a column each, the
+// 9-digit QNX PIDs and three headers ran into the next cells at 1440 and the state column had no room left.
+const HEAD: { label: string; aria?: string }[] = [
+  { label: "Process" }, { label: "PID" }, { label: "Priority", aria: "Priority and policy" }, { label: "State" }, { label: "Restarts" }, { label: "Last restart" },
+];
 
 export function ProcessTable({ processes, procs, loading = false, stale = false, assetStates = {} }: {
   processes: ProcessLine[]; procs?: ProcsInfo; loading?: boolean; stale?: boolean;
@@ -88,31 +98,35 @@ export function ProcessTable({ processes, procs, loading = false, stale = false,
                 <StatePill row={row} stale={stale} />
                 <Tags row={row} />
               </div>
+              {/* breaks only between its " · " parts (a wrapped line starts with "·"), never inside "last restart 43 min ago" */}
               <p className="text-ink-2">
-                {roleLabel(p.name, row.conf) ?? "process"} · pid <span className="font-mono text-ink-2">{p.pid || "–"}</span> · restarts <span className="font-mono text-ink-2">{p.restarts}</span>
-                {p.last_restart ? <> · last restart <span className="font-mono text-ink-2" title={lastRestartTitle(p)}>{lastRestart(p, now)}</span></> : null}
+                {roleLabel(p.name, row.conf) ?? "process"}{" "}
+                <span className="whitespace-nowrap">· pid <span className="font-mono text-ink-2">{p.pid || "–"}</span></span>{" "}
+                <span className="whitespace-nowrap">· restarts <span className="font-mono text-ink-2">{p.restarts}</span></span>
+                {p.last_restart ? <>{" "}<span className="whitespace-nowrap">· last restart <span className="font-mono text-ink-2" title={lastRestartTitle(p)}>{lastRestart(p, now)}</span></span></> : null}
               </p>
             </li>
           );
         })}
       </ul>
       <table className="hidden w-full table-fixed border-collapse text-body sm:table">
+        {/* widths from the content, measured at 1440 (live re-capture): "asset controller D-CEN" 126.5 px, a 9-digit PID
+            70.3, "64 FIFO" 54.7, the RESTARTS and LAST RESTART headers 59.1 and 84.1, plus padding. The state column takes
+            the rest: 224 px of the 696 px table at 1440 (N20: at least 220). */}
         <colgroup>
-          <col className="w-[19%]" />
-          <col className="w-[8%]" />
-          <col className="w-[9%]" />
-          <col className="w-[8%]" />
-          {/* the state column: at least 220 px at 1440 (N20) */}
-          <col className="min-w-[220px]" />
-          <col className="w-[9%]" />
-          <col className="w-[12%]" />
+          <col className="w-[136px]" />
+          <col className="w-[88px]" />
+          <col className="w-[74px]" />
+          <col />
+          <col className="w-[76px]" />
+          <col className="w-[98px]" />
         </colgroup>
         <caption className="sr-only">QNX processes from the supervisor, by scheduling priority</caption>
         <thead>
           <tr className="text-left">
             {HEAD.map((h, i) => (
-              <th key={h} scope="col" className={`label-micro h-7 whitespace-nowrap border-b border-hairline font-medium ${i === 0 ? "pr-2" : i === 6 ? "pl-3" : "px-2"} ${[1, 2, 5, 6].includes(i) ? "text-right" : ""}`}>
-                {h}
+              <th key={h.label} scope="col" aria-label={h.aria} className={`label-micro h-7 whitespace-nowrap border-b border-hairline font-medium ${i === 0 ? "pr-2" : i === 5 ? "pl-3" : "px-2"} ${[1, 4, 5].includes(i) ? "text-right" : ""}`}>
+                {h.label}
               </th>
             ))}
           </tr>
@@ -125,11 +139,13 @@ export function ProcessTable({ processes, procs, loading = false, stale = false,
               <tr key={p.name} className="border-b border-divider">
                 <td className="py-1.5 pr-2">
                   <span className="block truncate font-mono text-ink">{p.name}</span>
-                  {role && <span className="block truncate text-[12px] leading-4 text-ink-2">{role}</span>}
+                  {/* wraps rather than cutting, should a role ever outgrow the column */}
+                  {role && <span className="block text-[12px] leading-4 text-ink-2">{role}</span>}
                 </td>
-                <td className="px-2 text-right font-mono text-ink-2">{p.pid || "–"}</td>
-                <td className="px-2 text-right font-mono text-ink">{p.prio}</td>
-                <td className="px-2 font-mono text-ink-2">{p.policy}</td>
+                <td className="whitespace-nowrap px-2 text-right font-mono text-ink-2">{p.pid || "–"}</td>
+                <td className="whitespace-nowrap px-2 font-mono">
+                  <span className="text-ink">{p.prio}</span> <span className="text-[12px] text-ink-2">{p.policy}</span>
+                </td>
                 <td className="px-2 py-1.5">
                   <div className="flex flex-wrap items-center gap-y-1">
                     <StatePill row={row} stale={stale} />
@@ -137,7 +153,7 @@ export function ProcessTable({ processes, procs, loading = false, stale = false,
                   </div>
                 </td>
                 <td className={`px-2 text-right font-mono ${p.restarts > 0 ? "text-ink" : "text-ink-2"}`}>{p.restarts}</td>
-                <td className="pl-3 text-right font-mono text-ink-2" title={lastRestartTitle(p)}>{lastRestart(p, now)}</td>
+                <td className="whitespace-nowrap pl-3 text-right font-mono text-ink-2" title={lastRestartTitle(p)}>{lastRestartShort(p, now)}</td>
               </tr>
             );
           })}

@@ -181,6 +181,57 @@ describe("ProcessTable", () => {
     expect(row("forecaster")).toHaveTextContent(/restart storm/);
   });
 
+  // live re-capture (processes-1440.png): 9-digit QNX PIDs and the headers ran into the next cells, "asset controller
+  // D-CE…" was cut, and "43 min ago" took two lines
+  const QNX = [
+    PROC({ name: "asset-D-CEN", prio: 65, pid: 135086109 }),
+    PROC({ name: "asset-T2", prio: 65, pid: 135278618, restarts: 1, last_restart: String(BigInt(Date.now() - 43 * 60_000) * 1_000_000n) }),
+    PROC({ name: "forecaster", prio: 20, pid: 136966164, restarts: 1, last_restart: String(BigInt(Date.now() - (2 * 3600 + 5 * 60) * 1000) * 1_000_000n) }),
+  ];
+  const qnxProcs: ProcsInfo = { ...procs, procs: [...procs.procs, { name: "asset-D-CEN", role: "asset", asset: "D-CEN", restart: "always", optional: false }, { name: "asset-T2", role: "asset", asset: "T2", restart: "always", optional: false }] };
+  it("shows priority and policy together, as the phone cards and QNX's pidin do, in a column named for both", () => {
+    render(<ProcessTable procs={qnxProcs} processes={QNX} />);
+    const table = screen.getByRole("table");
+    expect(within(table).getAllByRole("columnheader").map((h) => h.textContent)).toEqual(["Process", "PID", "Priority", "State", "Restarts", "Last restart"]);
+    expect(within(table).getByRole("columnheader", { name: "Priority and policy" })).toBeInTheDocument();
+    const row = within(table).getByText("asset-D-CEN").closest("tr")!;
+    expect(row).toHaveTextContent("65 FIFO");
+  });
+  it("sizes the columns for their content, leaving the state column its 220 px in the 696 px table at 1440", () => {
+    const { container } = render(<ProcessTable procs={qnxProcs} processes={QNX} />);
+    const px = [...container.querySelectorAll("table col")].map((c) => Number(/w-\[(\d+)px\]/.exec(c.className)?.[1] ?? NaN));
+    // Process: "asset controller D-CEN" 126.5 px + 8; PID: 9 digits 70.3 px + 16; Priority: "64 FIFO" 54.7 + 16;
+    // State: the rest; Restarts: its header 59.1 + 16; Last restart: its header 84.1 + 12 (measured at 1440)
+    expect(px[0]).toBeGreaterThanOrEqual(135);
+    expect(px[1]).toBeGreaterThanOrEqual(87);
+    expect(px[2]).toBeGreaterThanOrEqual(71);
+    expect(Number.isNaN(px[3])).toBe(true);
+    expect(px[4]).toBeGreaterThanOrEqual(76);
+    expect(px[5]).toBeGreaterThanOrEqual(97);
+    expect(696 - (px[0] + px[1] + px[2] + px[4] + px[5])).toBeGreaterThanOrEqual(220);
+  });
+  it("never cuts a role, and keeps the last restart on one line (hours as \"2 h ago\", the full time on hover)", () => {
+    render(<ProcessTable procs={qnxProcs} processes={QNX} />);
+    const table = screen.getByRole("table");
+    const role = within(table).getByText("asset controller D-CEN");
+    expect(role.className).not.toMatch(/truncate/);
+    const t2 = within(table).getByText("asset-T2").closest("tr")!;
+    const last = t2.querySelector("td:last-child")!;
+    expect(last).toHaveTextContent(/^43 min ago$/);
+    expect(last.className).toMatch(/whitespace-nowrap/);
+    const fc = within(table).getByText("forecaster").closest("tr")!.querySelector("td:last-child")!;
+    expect(fc).toHaveTextContent(/^2 h ago$/);
+    expect(fc.getAttribute("title")).toMatch(/local/);
+  });
+  it("phone cards break their meta line only between its \" · \" parts", () => {
+    render(<ProcessTable procs={qnxProcs} processes={QNX} />);
+    const list = screen.getByRole("list", { name: "Processes" });
+    const card = within(list).getByText("asset-T2").closest("li")!;
+    const whole = [...card.querySelectorAll("p span.whitespace-nowrap")].map((s) => s.textContent);
+    expect(whole).toContain("· last restart 43 min ago");
+    expect(whole).toContain("· pid 135278618");
+  });
+
   it("shows a skeleton while the table loads", () => {
     render(<ProcessTable procs={procs} processes={[]} loading />);
     expect(screen.getByLabelText(/loading the process table/i)).toHaveAttribute("aria-busy", "true");

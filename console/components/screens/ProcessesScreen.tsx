@@ -126,7 +126,9 @@ export function ProcessesScreen({ procs }: { procs: ProcsInfo }) {
   return (
     <div className="flex flex-col gap-4">
       {header}
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,11fr)_minmax(0,9fr)]">
+      {/* side by side from xl: the process table needs ~476 px for its content columns plus the state column, which a
+          1024 px window's 11fr share (~470 px) cannot give it; below xl the drill comes first, as on a phone */}
+      <div className="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,11fr)_minmax(0,9fr)]">
         <Panel
           title="Processes"
           stamp={phase === "stale" ? <>Last known <span className="font-mono">{fmtClock(s.lastDataAt)}</span></> : undefined}
@@ -150,7 +152,7 @@ export function ProcessesScreen({ procs }: { procs: ProcsInfo }) {
           )}
         </Panel>
 
-        <div className="order-first flex min-w-0 flex-col gap-4 lg:order-none">
+        <div className="order-first flex min-w-0 flex-col gap-4 xl:order-none">
           {!s.drillsLoaded ? (
             <Panel title="Drills">
               <div role="status" aria-busy="true" aria-label="Loading drills" className="flex flex-col gap-2">
@@ -224,7 +226,7 @@ function ProcessesSkeleton() {
   return (
     <Loading label="Loading processes and drills" title="Processes & drills" className="flex flex-col gap-4">
       <Skel className="h-[44px] w-[320px]" />
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,11fr)_minmax(0,9fr)]">
+      <div className="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,11fr)_minmax(0,9fr)]">
         <div className="flex flex-col gap-2 rounded-panel border border-hairline bg-panel p-4">
           {Array.from({ length: 10 }, (_, i) => <Skel key={i} className="h-7 w-full" />)}
         </div>
