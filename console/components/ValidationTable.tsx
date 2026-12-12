@@ -9,6 +9,7 @@ import { CLASSES, CLASS_LABEL, filterRows, type Outcome, type Row } from "@/lib/
 import { fmtUs } from "@/lib/format";
 import { titleOf } from "@/lib/titles";
 import { iconWeight } from "./Status";
+import { TitleText } from "./TitleText";
 
 const OUTCOME: Record<Outcome, { label: (r: Row) => string; icon: Icon; cls: string; iconCls: string }> = {
   correct: { label: (r) => (r.expected === "stop" ? "Stop" : "No stop"), icon: CheckIcon, cls: "text-ink", iconCls: "text-ink-2" },
@@ -45,17 +46,6 @@ const fmtDist = (meta: Row["meta"]) => fmtKm(meta?.site_station_km);
 const fmtMag = (m: number | undefined) => (m === undefined ? "–" : m.toFixed(1));
 const fmtWarn = (r: Row) => (r.result && r.result.got === "stop" && typeof r.result.warning_s === "number" ? `${r.result.warning_s.toFixed(1)} s` : "–");
 const done = (r: Row) => r.outcome !== "queued" && r.outcome !== "running";
-
-/** An event's title with its trailing date kept in one piece ("… CA · 2019-07-06" never breaks inside the date). */
-function Title({ text }: { text: string }) {
-  const m = /^(.*) · (\d{4}-\d{2}-\d{2})$/.exec(text);
-  if (!m) return <>{text}</>;
-  return (
-    <>
-      {m[1]} · <span className="whitespace-nowrap">{m[2]}</span>
-    </>
-  );
-}
 
 /**
  * The per-event table's columns. It fits its container without scrolling sideways (final captures, defect 4: at 880 px
@@ -143,11 +133,11 @@ export function ValidationTable({ rows, stale = false }: { rows: Row[]; stale?: 
                   <td className="max-w-[300px] py-1 pl-0 pr-2">
                     {href ? (
                       <Link href={href} onClick={(e) => e.stopPropagation()} className="block text-ink hover:underline hover:decoration-ink-3 hover:underline-offset-2">
-                        <Title text={titleOf(r.meta)?.title ?? r.id} />
+                        <TitleText text={titleOf(r.meta)?.title ?? r.id} />
                       </Link>
                     ) : (
                       <span className={`block ${done(r) ? "text-ink-2" : ""}`} title={done(r) ? "No event was recorded for this replay" : undefined}>
-                        <Title text={titleOf(r.meta)?.title ?? r.id} />
+                        <TitleText text={titleOf(r.meta)?.title ?? r.id} />
                       </span>
                     )}
                     {titleOf(r.meta) && <span className="block truncate font-mono text-micro text-ink-3">{r.id}</span>}
@@ -180,7 +170,7 @@ export function ValidationTable({ rows, stale = false }: { rows: Row[]; stale?: 
           const body = (
             <>
               <div className="min-w-0 flex-1">
-                <p className="text-body text-ink">{titleOf(r.meta)?.title ?? r.id}</p>
+                <p className="text-body text-ink"><TitleText text={titleOf(r.meta)?.title ?? r.id} /></p>
                 {titleOf(r.meta) && <p className="truncate font-mono text-micro text-ink-3">{r.id}</p>}
                 <p className="mt-0.5 text-body text-ink-2">
                   {[r.class ? CLASS_LABEL[r.class] : undefined, r.meta?.site_station_km !== undefined ? `${fmtDist(r.meta)} from the epicentre to the site station` : undefined, `expected ${r.expected === "stop" ? "stop" : "no stop"}`]

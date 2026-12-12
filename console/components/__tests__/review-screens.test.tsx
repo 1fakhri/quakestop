@@ -278,7 +278,7 @@ describe("ValidationTable", () => {
 
   it("keeps an event title's date in one piece", () => {
     render(<ValidationTable rows={rowsOf(doneRun, undefined, [{ id: "ls-1", class: "local_stop", mag: 5.4, place: "10 km W of Little Lake, CA", origin_time: "2019-07-06T00:00:00Z", networks: "CI", stations: [], duration_s: 60 }] as never)} />);
-    const date = within(screen.getByTestId("vrow-ls-1")).getByText("2019-07-06");
+    const date = within(screen.getByTestId("vrow-ls-1")).getByText("· 2019-07-06");
     expect(date.className).toMatch(/whitespace-nowrap/);
   });
 

@@ -6,6 +6,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { CaretRightIcon, WarningOctagonIcon } from "@phosphor-icons/react";
 import { useConsole, useConsoleStore } from "../ConsoleProvider";
+import { TitleText } from "../TitleText";
 import { corpusTitle, eventsCount, isDevFixture, phaseOf, type EventsCount } from "@/lib/derive";
 import { allSafeBy, finalLevel } from "@/lib/review";
 import { budgetValues } from "@/lib/budget";
@@ -31,7 +32,7 @@ export function EventName({ ev, corpus }: { ev: StoredEvent; corpus: CorpusEvent
   const t = corpusTitle(ev.corpus_id, corpus);
   return (
     <span className="block min-w-0">
-      <span className="block text-body font-medium text-ink">{t?.title ?? ev.corpus_id ?? (ev.source === "live" ? "Live event" : "Recorded event")}</span>
+      <span className="block text-body font-medium text-ink"><TitleText text={t?.title ?? ev.corpus_id ?? (ev.source === "live" ? "Live event" : "Recorded event")} /></span>
       <span className="block truncate text-[12px] leading-4 text-ink-3">
         {t?.site && !t.siteInTitle && <>site: {t.site} · </>}
         <span className="font-mono">{ev.corpus_id && t ? ev.corpus_id : ev.id}</span>
