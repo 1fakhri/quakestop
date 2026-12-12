@@ -122,31 +122,33 @@ describe("insetLabelLayout (final captures, defect 2: the worst marker cut throu
   // the inset's plot width: 390 phone (~300), Line at 1440 (~380), Timing at 1440 (~1100), and in between
   const widths = [280, 300, 340, 380, 520, 760, 1100];
 
-  it("never lets a marker line cross the other row's label, and keeps both labels inside the plot", () => {
+  it("one rule everywhere (UI review 3, M1): worst on the top row, median on the second, clear of the worst leader, inside the plot", () => {
     for (const w of widths) {
       for (const [worst, median] of cases) {
         const max = insetScale(worst);
         const L = insetLabelLayout(w, max, { us: worst, text: `worst ${fmt(worst)}` }, { us: median, text: `median ${fmt(median)}` });
         const ctx = `w=${w} worst=${worst} median=${median}`;
-        expect(L.worst.row, ctx).not.toBe(L.median!.row);
-        const upper = L.worst.row === 0 ? L.worst : L.median!;
-        const lower = L.worst.row === 0 ? L.median! : L.worst;
-        // the upper label's marker runs down through the lower row: the lower label must keep 3 px clear of it
-        const [a, b] = span(lower);
-        expect(upper.x < a - 3 || upper.x > b + 3, `${ctx}: lower label [${a}, ${b}] vs line at ${upper.x}`).toBe(true);
+        expect(L.worst.row, ctx).toBe(0);
+        expect(L.median!.row, ctx).toBe(1);
+        // the worst leader runs down through the second row: the median label keeps 3 px clear of it
+        const [a, b] = span(L.median!);
+        expect(L.worst.x < a - 3 || L.worst.x > b + 3, `${ctx}: median label [${a}, ${b}] vs worst line at ${L.worst.x}`).toBe(true);
         for (const box of [L.worst, L.median!]) {
           expect(box.left, ctx).toBeGreaterThanOrEqual(0);
-          expect(box.left + box.width, ctx).toBeLessThanOrEqual(w);
+          expect(box.left + box.width, ctx).toBeLessThanOrEqual(w + 1e-9);
         }
       }
     }
   });
 
-  it("keeps the worst case on the top row when the median fits beside it, as before", () => {
-    const L = insetLabelLayout(1100, 1000, { us: 412, text: "worst 412 µs" }, { us: 300, text: "median 300 µs" });
-    expect(L.worst.row).toBe(0);
-    expect(L.median!.row).toBe(1);
-    expect(L.median!.anchor).toBe("end"); // ends at its tick, away from the worst-case marker
+  it("centres each label on its tick, clamped to the plot, and moves the median sideways only to clear the worst leader", () => {
+    const far = insetLabelLayout(1100, 1000, { us: 412, text: "worst 412 µs" }, { us: 100, text: "median 100 µs" });
+    expect(far.worst.left + far.worst.width / 2).toBeCloseTo(far.worst.x, 6);
+    expect(far.median!.left + far.median!.width / 2).toBeCloseTo(far.median!.x, 6);
+    const edge = insetLabelLayout(1100, 1000, { us: 900, text: "worst 900 µs" }, { us: 5, text: "median 5 µs" });
+    expect(edge.median!.left).toBe(0);
+    const near = insetLabelLayout(380, 1000, { us: 73, text: "worst 73 µs" }, { us: 58, text: "median 58 µs" });
+    expect(near.median!.left).toBeGreaterThan(near.worst.x);
   });
 
   it("puts the worst case alone on the top row when there is no separate median", () => {
@@ -167,10 +169,10 @@ describe("the inset in the page (defect 2)", () => {
     const med = screen.getByTestId("inset-median");
     const worstLine = screen.getByTestId("inset-worst-line");
     const medLine = screen.getByTestId("inset-median-line");
-    const worstRow = Number(screen.getByTestId("inset-worst").getAttribute("data-row"));
-    const medRow = Number(med.getAttribute("data-row"));
-    expect(worstRow).not.toBe(medRow);
-    expect(parseFloat(worstLine.style.top)).toBe((worstRow + 1) * 16);
-    expect(parseFloat(medLine.style.top)).toBe((medRow + 1) * 16);
+    expect(screen.getByTestId("inset-worst")).toHaveAttribute("data-row", "0");
+    expect(med).toHaveAttribute("data-row", "1");
+    // each leader reaches its label's row: worst solid from the top row's foot, median dashed from the second's
+    expect(parseFloat(worstLine.style.top)).toBe(16);
+    expect(parseFloat(medLine.style.top)).toBe(32);
   });
 });

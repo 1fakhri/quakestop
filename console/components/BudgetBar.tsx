@@ -91,15 +91,12 @@ export function insetScale(worstUs: number): number {
 
 /** advance of the inset's 12 px Geist Mono labels (0.6 em), px per character */
 export const INSET_CH_PX = 7.2;
-/** gap between a lower-row label and its own marker, px (pl-1.5 / pr-1.5) */
-const LOWER_GAP = 6;
-/** a lower-row label keeps this far from the upper row's marker line (2 px wide), px */
+/** a median label keeps this far from the worst-case leader (2 px wide), px */
 const LINE_CLEAR = 3;
 
 export interface LabelBox {
-  /** 0: top row; 1: second row. A marker runs from the bottom of its label's row to the track. */
+  /** 0: top row (always the worst case); 1: second row (always the median) */
   row: 0 | 1;
-  anchor: "start" | "center" | "end";
   /** the marker's x, px */
   x: number;
   /** the label's left edge and width, px */
@@ -108,11 +105,10 @@ export interface LabelBox {
 }
 
 /**
- * Places the inset's worst-case and median labels so that neither marker line crosses the other's label (final
- * captures, defect 2: with worst and median close, the worst bar cut through "median"). Each label sits on a row of
- * its own, its marker running from the bottom of that row to the track; so the upper row's marker crosses the lower
- * row, and the lower label must keep clear of it. The worst case takes the top row when the median fits beside it,
- * else the two swap rows. Widths come from the 12 px mono advance.
+ * One rule for the inset's labels everywhere (UI review 3, M1; it mirrors the across-runs chart's staircase): the worst
+ * case on the top row, the median on the second, each centred on its tick and clamped to the plot. The worst-case
+ * leader runs from the top row down through the second to the track, so the median label moves sideways off it only
+ * when it would cross it (final captures, defect 2). Widths come from the 12 px mono advance.
  */
 export function insetLabelLayout(
   widthPx: number,
@@ -122,35 +118,27 @@ export function insetLabelLayout(
 ): { worst: LabelBox; median?: LabelBox } {
   const w = Math.max(1, widthPx);
   const xOf = (us: number) => Math.min(w, Math.max(0, (us / max) * w));
-  const fits = (left: number, width: number) => left >= 0 && left + width <= w;
-  const upper = (x: number, text: string): LabelBox => {
+  const clamp = (left: number, width: number) => Math.min(Math.max(0, left), Math.max(0, w - width));
+  const centred = (x: number, text: string, row: 0 | 1): LabelBox => {
     const width = text.length * INSET_CH_PX;
-    const opts: [LabelBox["anchor"], number][] = [["center", x - width / 2], ["start", x], ["end", x - width]];
-    const [anchor, left] = opts.find(([, l]) => fits(l, width)) ?? (x < w / 2 ? ["start", 0] : ["end", w - width]);
-    return { row: 0, anchor, x, left, width };
+    return { row, x, left: clamp(x - width / 2, width), width };
   };
-  const lower = (x: number, text: string, otherX: number): LabelBox | undefined => {
-    const width = text.length * INSET_CH_PX;
-    const start: [LabelBox["anchor"], number] = ["start", x + LOWER_GAP];
-    const end: [LabelBox["anchor"], number] = ["end", x - LOWER_GAP - width];
-    // away from the other marker first
-    const order = otherX >= x ? [end, start, ["center", x - width / 2] as [LabelBox["anchor"], number]] : [start, end, ["center", x - width / 2] as [LabelBox["anchor"], number]];
-    const ok = order.find(([, l]) => fits(l, width) && (otherX < l - LINE_CLEAR || otherX > l + width + LINE_CLEAR));
-    return ok ? { row: 1, anchor: ok[0], x, left: ok[1], width } : undefined;
-  };
-  const xw = xOf(worst.us);
-  if (!median) return { worst: upper(xw, worst.text) };
-  const xm = xOf(median.us);
-  // 1. worst on top, the median beside its tick below
-  const m1 = lower(xm, median.text, xw);
-  if (m1) return { worst: upper(xw, worst.text), median: m1 };
-  // 2. the median on top, the worst case below
-  const w2 = lower(xw, worst.text, xm);
-  if (w2) return { worst: w2, median: upper(xm, median.text) };
-  // too narrow for either (not reached at the console's widths): the worst case on top, the median at the far side
-  const mw = median.text.length * INSET_CH_PX;
-  const left = xw > w / 2 ? 0 : w - mw;
-  return { worst: upper(xw, worst.text), median: { row: 1, anchor: xw > w / 2 ? "start" : "end", x: xm, left, width: mw } };
+  const top = centred(xOf(worst.us), worst.text, 0);
+  if (!median) return { worst: top };
+  const m = centred(xOf(median.us), median.text, 1);
+  const xw = top.x;
+  const clear = (l: number) => xw < l - LINE_CLEAR || xw > l + m.width + LINE_CLEAR;
+  if (!clear(m.left)) {
+    // off the worst leader: to the side the median lies on, else the other side
+    const leftSide = xw - LINE_CLEAR - 0.5 - m.width;
+    const rightSide = xw + LINE_CLEAR + 0.5;
+    const fitsL = leftSide >= 0;
+    const fitsR = rightSide + m.width <= w;
+    const prefer = m.x <= xw ? [fitsL && leftSide, fitsR && rightSide] : [fitsR && rightSide, fitsL && leftSide];
+    const pick = prefer.find((v): v is number => typeof v === "number");
+    m.left = pick ?? m.left;
+  }
+  return { worst: top, median: m };
 }
 
 export function BudgetBar({ budget, size = "md", animate = false, stale = false, inset = true, source }: BudgetBarProps) {
@@ -290,8 +278,9 @@ function ZoomInset({ budget, total, lg = false, source }: { budget: BudgetValues
   const showMedian = worst !== null && median !== undefined && median !== worst;
   const layout = worst === null ? undefined : insetLabelLayout(plotW ?? 300, max, { us: worst, text: `worst ${fmtUs(worst)}` }, showMedian ? { us: median!, text: `median ${fmtUs(median!)}` } : undefined);
   /** a label's classes: upper labels sit on their marker's top; lower labels keep a 6 px gap beside their marker */
-  const place = (b: LabelBox) =>
-    b.anchor === "center" ? "-translate-x-1/2" : b.row === 0 ? (b.anchor === "end" ? "-translate-x-full" : "") : b.anchor === "end" ? "-translate-x-full pr-1.5" : "pl-1.5";
+  const W = plotW ?? 300;
+  /** a label's left edge, as a % of the plot (the layout's px, from the measured width) */
+  const leftPct = (b: LabelBox) => `${((b.left / W) * 100).toFixed(3)}%`;
   return (
     <div data-testid="budget-label-command" className="relative">
       <svg aria-hidden className="block h-5 w-full" viewBox="0 0 100 20" preserveAspectRatio="none">
@@ -312,12 +301,12 @@ function ZoomInset({ budget, total, lg = false, source }: { budget: BudgetValues
           <>
             <p className={`mt-1 whitespace-nowrap font-mono text-ink ${lg ? "text-hero md:text-banner" : "text-hero"}`} data-testid="inset-hero">{fmtUs(worst)}</p>
             <div ref={plot} className="relative mt-2" style={{ height: 66 }} role="img" aria-label={`On a 0 to ${fmtUs(max)} scale: worst ${fmtUs(worst)}${median !== undefined ? `, median ${fmtUs(median)}` : ""}${n ? `, ${n} assets` : ""}`}>
-              {/* worst and median labels, one row each (insetLabelLayout: no marker crosses the other's label) */}
-              <span data-testid="inset-worst" data-row={layout!.worst.row} className={`absolute whitespace-nowrap font-mono text-[12px] leading-4 text-ink ${place(layout!.worst)}`} style={{ left: pct(worst), top: layout!.worst.row * 16 }}>
+              {/* worst on the top row, median on the second (insetLabelLayout), each centred on its tick */}
+              <span data-testid="inset-worst" data-row={layout!.worst.row} className={`absolute whitespace-nowrap font-mono text-[12px] leading-4 text-ink`} style={{ left: leftPct(layout!.worst), top: 0 }}>
                 worst {fmtUs(worst)}
               </span>
               {showMedian && layout!.median && (
-                <span data-testid="inset-median" data-row={layout!.median.row} className={`absolute whitespace-nowrap font-mono text-[12px] leading-4 text-ink-2 ${place(layout!.median)}`} style={{ left: pct(median!), top: layout!.median.row * 16 }}>
+                <span data-testid="inset-median" data-row={layout!.median.row} className={`absolute whitespace-nowrap font-mono text-[12px] leading-4 text-ink-2`} style={{ left: leftPct(layout!.median), top: 16 }}>
                   median {fmtUs(median!)}
                 </span>
               )}
@@ -332,9 +321,19 @@ function ZoomInset({ budget, total, lg = false, source }: { budget: BudgetValues
               ))}
               {/* each marker runs from the bottom of its label's row to the track, and stops 4 px above the axis labels */}
               {showMedian && layout!.median && (
-                <div data-testid="inset-median-line" className="absolute w-0 -translate-x-1/2 border-l border-dashed border-ink-2" style={{ left: pct(median!), top: (layout!.median.row + 1) * 16, height: 46 - (layout!.median.row + 1) * 16 }} />
+                <>
+                  <div data-testid="inset-median-line" className="absolute w-0 -translate-x-1/2 border-l border-dashed border-ink-2" style={{ left: pct(median!), top: 32, height: 14 }} />
+                  {/* moved sideways off the worst leader: a dashed foot from the median's tick to its label */}
+                  {(layout!.median.x < layout!.median.left || layout!.median.x > layout!.median.left + layout!.median.width) && (
+                    <div aria-hidden className="absolute h-0 border-t border-dashed border-ink-2" style={{
+                      left: `${((Math.min(layout!.median.x, layout!.median.left + layout!.median.width) / W) * 100).toFixed(3)}%`,
+                      width: `${((Math.abs(layout!.median.x - (layout!.median.x < layout!.median.left ? layout!.median.left : layout!.median.left + layout!.median.width)) / W) * 100).toFixed(3)}%`,
+                      top: 32,
+                    }} />
+                  )}
+                </>
               )}
-              <div data-testid="inset-worst-line" className="absolute w-0.5 -translate-x-1/2 bg-ink" style={{ left: pct(worst), top: (layout!.worst.row + 1) * 16, height: 46 - (layout!.worst.row + 1) * 16 }} />
+              <div data-testid="inset-worst-line" className="absolute w-0.5 -translate-x-1/2 bg-ink" style={{ left: pct(worst), top: 16, height: 30 }} />
               {/* axis: quarter ticks only from sm up, so labels never collide on a phone */}
               {ticks.map((t, i) => (
                 <span
