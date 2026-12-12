@@ -314,6 +314,13 @@ describe("ValidationTable", () => {
     expect(within(card).getByTestId("vcard-meta")).toHaveTextContent(/· CI$/);
   });
 
+  it("reads a stop that came after the shaking as late, not as a hyphen (UI review 3, m4)", () => {
+    const run = { ...doneRun, results: doneRun.results.map((r) => (r.event_id === "ls-1" ? { ...r, warning_s: -1.6 } : r)) };
+    render(<ValidationTable rows={rowsOf(run as never, undefined, CORPUS)} />);
+    expect(screen.getByTestId("vrow-ls-1")).toHaveTextContent("late 1.6 s");
+    expect(screen.getByTestId("vrow-ls-1")).not.toHaveTextContent("-1.6");
+  });
+
   it("keeps an event title's date in one piece", () => {
     render(<ValidationTable rows={rowsOf(doneRun, undefined, [{ id: "ls-1", class: "local_stop", mag: 5.4, place: "10 km W of Little Lake, CA", origin_time: "2019-07-06T00:00:00Z", networks: "CI", stations: [], duration_s: 60 }] as never)} />);
     const date = within(screen.getByTestId("vrow-ls-1")).getByText("· 2019-07-06");

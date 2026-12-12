@@ -44,7 +44,12 @@ const fmtKm = (km: number | undefined) => (km === undefined ? "–" : km < 100 ?
 const fmtDist = (meta: Row["meta"]) => fmtKm(meta?.site_station_km);
 /** the column header names the scale ("M"), so the cell is the number only */
 const fmtMag = (m: number | undefined) => (m === undefined ? "–" : m.toFixed(1));
-const fmtWarn = (r: Row) => (r.result && r.result.got === "stop" && typeof r.result.warning_s === "number" ? `${r.result.warning_s.toFixed(1)} s` : "–");
+/** "4.1 s" of warning; a stop after the strong shaking reached the site reads "late 1.6 s" (UI review 3, m4) */
+const fmtWarn = (r: Row) => {
+  if (!(r.result && r.result.got === "stop" && typeof r.result.warning_s === "number")) return "–";
+  const w = Number(r.result.warning_s.toFixed(1));
+  return w < 0 ? `late ${Math.abs(w).toFixed(1)} s` : `${w.toFixed(1)} s`;
+};
 const done = (r: Row) => r.outcome !== "queued" && r.outcome !== "running";
 
 /**

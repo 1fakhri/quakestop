@@ -347,7 +347,7 @@ function ZoomInset({ budget, total, lg = false, source }: { budget: BudgetValues
               ))}
             </div>
             <p className="mt-2 text-body text-ink-2" data-testid="inset-share">
-              {source === "qnx" ? "our software on QNX" : "decision → command (dev fixture · synthetic)"}: <span className="whitespace-nowrap font-mono text-ink">{fmtShare(worst / 1e6, total)}</span> of the budget
+              {source === "qnx" ? "our software on QNX" : "dev fixture · synthetic"}: <span className="whitespace-nowrap font-mono text-ink">{fmtShare(worst / 1e6, total)}</span> of the budget
             </p>
           </>
         )}
