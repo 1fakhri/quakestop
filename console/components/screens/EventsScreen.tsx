@@ -8,6 +8,7 @@ import { CaretRightIcon, WarningOctagonIcon } from "@phosphor-icons/react";
 import { useConsole, useConsoleStore } from "../ConsoleProvider";
 import { TitleText } from "../TitleText";
 import { corpusTitle, eventsCount, isDevFixture, phaseOf, type EventsCount } from "@/lib/derive";
+import { EVENTS_LIMIT } from "@/lib/ws";
 import { allSafeBy, finalLevel } from "@/lib/review";
 import { budgetValues } from "@/lib/budget";
 import { fmtRel, fmtUs } from "@/lib/format";
@@ -55,11 +56,23 @@ function EventsCountLabel({ c }: { c: EventsCount }) {
   );
 }
 
-/** Events: the store keeps more than one fetch holds (UI review 3, M8). The next older page, newest first. */
-function ShowOlder() {
+/**
+ * Events: the store keeps more than one fetch holds (UI review 3, M8). The next older page, newest first.
+ * Gone once the list holds every event of its class (`count` "all"), even if the last page came back full: the store
+ * mixes QNX and dev-fixture events and the list shows one class, so a full page need not mean more of this class
+ * (live re-capture: 398 QNX + 8 dev rows; "Show older" stayed at 398 of 398). After paging, it says so instead.
+ */
+function ShowOlder({ count }: { count: EventsCount }) {
   const { store } = useConsoleStore();
   const s = useConsole();
-  if (!s.eventsTruncated) return null;
+  if (count.kind === "all" || !s.eventsTruncated) {
+    if (count.kind !== "all" || (s.eventsOffset ?? 0) < EVENTS_LIMIT) return null;
+    return (
+      <p data-testid="events-all-loaded" role="status" className="border-t border-divider px-4 py-3 text-body text-ink-2">
+        All <span className="font-mono">{n(count.n)}</span> loaded
+      </p>
+    );
+  }
   return (
     <div className="flex items-center gap-3 border-t border-divider px-4 py-3">
       <Button size="sm" onClick={() => void store.loadOlderEvents()} disabled={s.olderLoading} aria-label="Show older events">
@@ -205,7 +218,7 @@ export function EventsScreen() {
               })}
             </tbody>
           </table>
-          <ShowOlder />
+          <ShowOlder count={count} />
         </Panel>
       )}
     </div>

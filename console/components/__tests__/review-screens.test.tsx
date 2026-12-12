@@ -75,6 +75,19 @@ describe("Events count", () => {
     withStore(live({ events: many.slice(0, 12), eventsTruncated: false, eventCounts: { total: 12, dev_fixture: 0 } }), <EventsScreen />);
     expect(screen.queryByRole("button", { name: /show older/i })).toBeNull();
   });
+  it("drops Show older once every event of this class is loaded, though the store's other class filled the page", () => {
+    // live re-capture: 398 QNX events and 8 dev-fixture ones in the store. Page 2 came back full (200 rows, some of
+    // them dev rows the list hides), so "Show older" stayed after all 398 were in the list.
+    const all = Array.from({ length: 398 }, (_, i) => ({ id: `ev-${i}`, source: "replay", started_at: 1000 + i }) as StoredEvent);
+    withStore(live({ events: all, eventsTruncated: true, eventsOffset: 400, eventCounts: { total: 406, dev_fixture: 8 } }), <EventsScreen />);
+    expect(screen.queryByRole("button", { name: /show older/i })).toBeNull();
+    expect(screen.getByTestId("events-all-loaded")).toHaveTextContent("All 398 loaded");
+    expect(screen.getByTestId("events-count")).toHaveTextContent(/^398 closed$/);
+  });
+  it("says nothing about loading when the first page already held every event", () => {
+    withStore(live({ events: many.slice(0, 12), eventsTruncated: false, eventsOffset: 12, eventCounts: { total: 12, dev_fixture: 0 } }), <EventsScreen />);
+    expect(screen.queryByTestId("events-all-loaded")).toBeNull();
+  });
   it("says \"latest 200\" without a count, never \"200 closed\"", () => {
     withStore(live({ events: many, eventsTruncated: true }), <EventsScreen />);
     expect(screen.getByTestId("events-count")).toHaveTextContent(/^latest 200$/);
