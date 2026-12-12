@@ -458,8 +458,8 @@ _Static_assert(sizeof(qs_det_note_t) <= QS_ST_MSG_MAX, "qs_det_note_t exceeds QS
  * until that load ends (the all drill, 2026-12-12: the killed T2 restarted 12.2 s late behind its
  * FIFO 10 log thread under the FIFO 15 hog).
  * Each of these processes keeps PROCMGR_AID_PRIORITY only for QS_PRIO_STOP_AUX up to its own
- * priority (qs_drop_root's subrange, locked): station_rm's reaches 70 so that priority inheritance
- * can serve the replayer (67) and the detector (70) at their own priorities. A pulse to another
+ * priority (qs_drop_root's subrange, locked): station_rm's reaches 70, the range of its former
+ * inheriting channel (it now serves every client at 68 on a fixed-priority channel). A pulse to another
  * process is sent at the receiver's priority (a pulse above 63 must lie in the receiving process's
  * range). */
 #define QS_PRIO_UNPRIV_MAX     63

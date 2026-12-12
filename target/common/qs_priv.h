@@ -16,8 +16,8 @@
  * [max(prio_lo, 64), prio_hi] and locked, so the process can create its threads, timers and pulses at
  * its own priority after the drop and never above it. prio_hi <= 63 (statusd, the forecaster): no
  * PRIORITY at all. Stop-path callers pass QS_PRIO_STOP_AUX (64: their log, qs_link and helper threads,
- * started after the drop) as prio_lo and their own -p as prio_hi; station_rm passes 64..70 (priority
- * inheritance from the replayer and the detector, docs/priorities.md). */
+ * started after the drop) as prio_lo and their own -p as prio_hi; station_rm passes 64..70 (the range of
+ * its former inheriting channel; it now uses 64 and 68 only, docs/priorities.md). */
 #ifndef QS_PRIV_H
 #define QS_PRIV_H
 #include <sys/types.h>
