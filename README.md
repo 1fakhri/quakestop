@@ -21,6 +21,8 @@ QuakeStop reads the seismometers near a metro line, decides from the first secon
 - **Console:** Next.js on the host, connected to `statusd` on the target over an authenticated TCP link. Screens: Line, Timing, Settings, Validation, Events, Processes & drills.
 
 ## Run it
+**Quick check for reviewers:** `scripts/quick-check.sh` builds the portable C cores with gcc and replays the 73 validation events through the same detector and forecaster code that runs on QNX, then prints the counts beside the QNX run's (`QUICK CHECK OK` when they match). It needs no QNX SDP and no QEMU: only gcc and make (in WSL from Git Bash) and the recordings from step 4 below. My run's log is in `evidence/host/`.
+
 **You need:** Windows with QNX SDP 8.0 (`qcc`, `mkqnximage`) from the QNX Software Center; a WSL2 Ubuntu 24.04 distro named `qnx-ubuntu` (QEMU uses KVM when `/dev/kvm` is present); Git Bash, Node.js, pnpm and uv. QuakeStop runs on QNX 8.0 in QEMU: no hardware.
 
 Run the commands below from `app/` in Git Bash, except where it says WSL. `<app>` is this folder's path seen from WSL, for example `/mnt/c/src/quakestop`.
@@ -43,7 +45,7 @@ Run the commands below from `app/` in Git Bash, except where it says WSL. `<app>
 
 ## QNX evidence
 - **On-target logs and results:** `evidence/smoke/` has the smoke log from our QNX 8.0 image (196 checks passed, 0 failed, 0 known) and `uname -a`. The 73-event validation run is `evidence/validation/run-mxk9dw4f-b7323c.json`. Drill results: `evidence/drills/dr-1797097850411-all.json` (the "all four" drill: same stop decision as the clean run, 0.05 ms apart, decide-to-command median 111 µs and worst 168 µs, 5/5 assets safe, the killed T2 resumed its stop 166 ms after the kill).
-- **In the video:** the QNX terminal at 0:50 (`uname -a`, `pidin` with the priorities, the `/dev/qs/station` devices, the named channels), the non-root FIFO 63 spinner case at 1:12, and the drill with a restarted process at 1:27.
+- **In the video:** the QNX terminal at 0:42 (`uname -a`, `pidin` with the priorities, the `/dev/qs/station` devices), the non-root FIFO 63 spinner case at 0:55, and the drill with a restarted process at 1:07.
 - **In the code:** the section below maps each QNX mechanism to its file and function.
 
 ## Where QNX is used
@@ -79,7 +81,7 @@ Process priorities (SCHED_FIFO) and the reason for each are in `docs/priorities.
 ## Results
 **On QNX 8.0 (our image in QEMU):** the full pipeline, forecaster included, replayed the 73-event validation set: 17 correct stops, 1 miss (strong-ncedc-73559265, a slow-only decision), 4 false stops and 51 correct no-stops, with 0 timeouts and 0 errors. No teleseism or injected glitch stopped the line. Decide-to-command took a median 72 µs, worst 259 µs. Warning time (strong shaking at the site minus the decision) over the 17 stops: median −0.93 s, from −4.43 s to +13.68 s. Beyond 17.4 km from the epicentre to the site's station, 5 of 5 stops warned (median +2.2 s); at 17.4 km and closer, 2 of 12 did. The run is `evidence/validation/run-mxk9dw4f-b7323c.json`.
 
-**On the host** (`make HOST=1 test`, the same detector and forecaster C cores, gcc in WSL) the same 73 events give identical counts, event by event. The validation set is 73 real events: 18 local stops, 39 local no-stops, 10 teleseisms and 6 injected glitches, labelled by the peak ground acceleration measured at the site's station.
+**On the host** (`make HOST=1 test`, the same detector and forecaster C cores, gcc in WSL) the same 73 events give identical counts, event by event (`scripts/quick-check.sh`, log in `evidence/host/`). The validation set is 73 real events: 18 local stops, 39 local no-stops, 10 teleseisms and 6 injected glitches, labelled by the peak ground acceleration measured at the site's station.
 
 | Validation, dense mode (2 of 3 stations vote) | stop correct (TP) | missed (FN) | false stop (FP) | no-stop correct (TN) |
 |---|---|---|---|---|
@@ -92,6 +94,8 @@ Process priorities (SCHED_FIFO) and the reason for each are in `docs/priorities.
 - No teleseism or injected glitch caused a stop (teleseisms: 9 no action, 1 slow; glitches: 6 no action). The glitch veto threshold was chosen with the validation set in view, so this is not an independent test of it.
 - Hero events: the 2019 Ridgecrest M7.1 mainshock (hero-ridgecrest-38457511, site MMI 7.60) is stopped by vote 2.96 s after its decided event's first trigger, estimate MMI 6.26. The 2014 Napa M6.0 at the Oakland site (hero-napa-72282711, site MMI 2.84, label no stop) reaches slow only (estimate 3.88 against the stop threshold 4.0).
 - Forecasts are sent a mean 2.959 s after the trigger sample (3 s window).
+
+**What the QEMU numbers do and don't prove.** The decision path runs on a virtual CPU: QEMU with KVM, under WSL2 on my laptop. The decision-to-command and restart times are measured on that emulation, so they are not a board's numbers. What stays true on hardware is what QNX enforces on any CPU: the priority order, with nothing non-root above the stop path; the 2-of-3 vote and the decisions it reaches on the same recordings; the drill's checks and verdict; and a killed controller reaped without waiting on lower-priority work, because every one of its threads runs above 63. On a board I would re-measure decision-to-command, the restart time and station read latency under the same hog and spinners, and check where the board's drivers and interrupt threads sit against the stop path.
 
 ## Data
 Real recordings from public FDSN data centres: SCEDC (Southern California Seismic Network), NCEDC (Berkeley Digital Seismic Network and Northern California Seismic Network) and GEOFON (the Cianjur hero event). Sources, DOIs and licences are in `NOTICE`; each record's network, URL, licence and retrieval date are in the corpus manifest (`corpus/out/<set>/manifest.json`, built from `corpus/sets/<set>.json` by the corpus builder in `corpus/`).

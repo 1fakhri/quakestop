@@ -1,0 +1,879 @@
+== QuakeStop quick check (host, no QNX SDP) ==
+date 20261212T200904Z · commit 5e9bf49 · gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0 · Linux x86_64
+
+== Build the portable C cores (gcc, -Werror) ==
+make: Entering directory '/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target'
+gcc -O2 -Wall -Werror -std=c11 -D_POSIX_C_SOURCE=200809L -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/include -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/dsp -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/tests -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/station_rm -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/replayer -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/common -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/detector -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/asset -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/statusd -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/supervisor -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/forecaster -c /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/dsp/stalta.c -o /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/build/host/dsp/stalta.o
+gcc -O2 -Wall -Werror -std=c11 -D_POSIX_C_SOURCE=200809L -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/include -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/dsp -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/tests -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/station_rm -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/replayer -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/common -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/detector -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/asset -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/statusd -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/supervisor -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/forecaster -c /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/dsp/vote.c -o /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/build/host/dsp/vote.o
+gcc -O2 -Wall -Werror -std=c11 -D_POSIX_C_SOURCE=200809L -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/include -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/dsp -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/tests -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/station_rm -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/replayer -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/common -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/detector -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/asset -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/statusd -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/supervisor -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/forecaster -c /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/dsp/onsite.c -o /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/build/host/dsp/onsite.o
+gcc -O2 -Wall -Werror -std=c11 -D_POSIX_C_SOURCE=200809L -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/include -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/dsp -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/tests -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/station_rm -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/replayer -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/common -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/detector -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/asset -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/statusd -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/supervisor -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/forecaster -c /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/dsp/intensity.c -o /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/build/host/dsp/intensity.o
+gcc -O2 -Wall -Werror -std=c11 -D_POSIX_C_SOURCE=200809L -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/include -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/dsp -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/tests -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/station_rm -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/replayer -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/common -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/detector -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/asset -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/statusd -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/supervisor -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/forecaster -c /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/dsp/health.c -o /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/build/host/dsp/health.o
+gcc -O2 -Wall -Werror -std=c11 -D_POSIX_C_SOURCE=200809L -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/include -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/dsp -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/tests -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/station_rm -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/replayer -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/common -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/detector -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/asset -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/statusd -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/supervisor -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/forecaster -c /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/dsp/features.c -o /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/build/host/dsp/features.o
+ar rcs /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/build/host/libqsdsp.a /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/build/host/dsp/stalta.o /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/build/host/dsp/vote.o /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/build/host/dsp/onsite.o /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/build/host/dsp/intensity.o /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/build/host/dsp/health.o /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/build/host/dsp/features.o
+gcc -O2 -Wall -Werror -std=c11 -D_POSIX_C_SOURCE=200809L -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/include -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/dsp -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/tests -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/station_rm -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/replayer -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/common -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/detector -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/asset -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/statusd -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/supervisor -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/forecaster /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/dsp/tests/test_dsp.c /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/build/host/libqsdsp.a -lm -o /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/build/host/test_dsp
+gcc -O2 -Wall -Werror -std=c11 -D_POSIX_C_SOURCE=200809L -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/include -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/dsp -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/tests -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/station_rm -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/replayer -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/common -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/detector -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/asset -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/statusd -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/supervisor -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/forecaster -c /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/station_rm/station_core.c -o /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/build/host/port/station_core.o
+gcc -O2 -Wall -Werror -std=c11 -D_POSIX_C_SOURCE=200809L -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/include -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/dsp -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/tests -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/station_rm -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/replayer -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/common -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/detector -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/asset -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/statusd -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/supervisor -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/forecaster /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/station_rm/tests/test_station.c /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/build/host/port/station_core.o /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/build/host/libqsdsp.a -lm -o /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/build/host/test_station
+gcc -O2 -Wall -Werror -std=c11 -D_POSIX_C_SOURCE=200809L -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/include -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/dsp -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/tests -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/station_rm -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/replayer -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/common -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/detector -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/asset -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/statusd -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/supervisor -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/forecaster -c /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/replayer/qsr.c -o /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/build/host/port/qsr.o
+gcc -O2 -Wall -Werror -std=c11 -D_POSIX_C_SOURCE=200809L -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/include -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/dsp -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/tests -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/station_rm -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/replayer -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/common -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/detector -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/asset -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/statusd -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/supervisor -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/forecaster -c /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/replayer/schedule.c -o /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/build/host/port/schedule.o
+gcc -O2 -Wall -Werror -std=c11 -D_POSIX_C_SOURCE=200809L -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/include -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/dsp -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/tests -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/station_rm -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/replayer -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/common -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/detector -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/asset -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/statusd -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/supervisor -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/forecaster /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/replayer/tests/test_replay.c /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/build/host/port/qsr.o /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/build/host/port/schedule.o /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/build/host/libqsdsp.a -lm -o /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/build/host/test_replay
+gcc -O2 -Wall -Werror -std=c11 -D_POSIX_C_SOURCE=200809L -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/include -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/dsp -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/tests -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/station_rm -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/replayer -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/common -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/detector -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/asset -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/statusd -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/supervisor -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/forecaster -c /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/common/qs_msgq.c -o /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/build/host/port/qs_msgq.o
+gcc -O2 -Wall -Werror -std=c11 -D_POSIX_C_SOURCE=200809L -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/include -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/dsp -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/tests -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/station_rm -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/replayer -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/common -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/detector -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/asset -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/statusd -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/supervisor -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/forecaster /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/common/tests/test_msgq.c /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/build/host/port/qs_msgq.o -o /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/build/host/test_msgq
+gcc -O2 -Wall -Werror -std=c11 -D_POSIX_C_SOURCE=200809L -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/include -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/dsp -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/tests -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/station_rm -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/replayer -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/common -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/detector -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/asset -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/statusd -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/supervisor -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/forecaster -c /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/detector/detector_core.c -o /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/build/host/port/detector_core.o
+gcc -O2 -Wall -Werror -std=c11 -D_POSIX_C_SOURCE=200809L -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/include -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/dsp -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/tests -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/station_rm -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/replayer -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/common -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/detector -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/asset -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/statusd -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/supervisor -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/forecaster /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/detector/tests/test_detector.c /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/build/host/port/detector_core.o /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/build/host/port/qsr.o /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/build/host/libqsdsp.a -lm -o /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/build/host/test_detector
+gcc -O2 -Wall -Werror -std=c11 -D_POSIX_C_SOURCE=200809L -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/include -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/dsp -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/tests -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/station_rm -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/replayer -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/common -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/detector -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/asset -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/statusd -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/supervisor -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/forecaster -c /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/asset/asset_core.c -o /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/build/host/port/asset_core.o
+gcc -O2 -Wall -Werror -std=c11 -D_POSIX_C_SOURCE=200809L -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/include -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/dsp -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/tests -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/station_rm -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/replayer -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/common -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/detector -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/asset -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/statusd -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/supervisor -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/forecaster -c /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/asset/physics.c -o /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/build/host/port/physics.o
+gcc -O2 -Wall -Werror -std=c11 -D_POSIX_C_SOURCE=200809L -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/include -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/dsp -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/tests -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/station_rm -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/replayer -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/common -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/detector -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/asset -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/statusd -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/supervisor -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/forecaster /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/asset/tests/test_physics.c /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/build/host/port/asset_core.o /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/build/host/port/physics.o -lm -o /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/build/host/test_physics
+gcc -O2 -Wall -Werror -std=c11 -D_POSIX_C_SOURCE=200809L -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/include -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/dsp -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/tests -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/station_rm -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/replayer -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/common -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/detector -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/asset -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/statusd -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/supervisor -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/forecaster /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/asset/tests/test_asset.c /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/build/host/port/asset_core.o /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/build/host/port/physics.o -lm -o /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/build/host/test_asset
+gcc -O2 -Wall -Werror -std=c11 -D_POSIX_C_SOURCE=200809L -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/include -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/dsp -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/tests -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/station_rm -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/replayer -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/common -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/detector -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/asset -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/statusd -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/supervisor -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/forecaster -c /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/statusd/json.c -o /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/build/host/port/json.o
+gcc -O2 -Wall -Werror -std=c11 -D_POSIX_C_SOURCE=200809L -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/include -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/dsp -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/tests -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/station_rm -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/replayer -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/common -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/detector -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/asset -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/statusd -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/supervisor -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/forecaster -c /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/statusd/cmd.c -o /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/build/host/port/cmd.o
+gcc -O2 -Wall -Werror -std=c11 -D_POSIX_C_SOURCE=200809L -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/include -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/dsp -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/tests -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/station_rm -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/replayer -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/common -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/detector -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/asset -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/statusd -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/supervisor -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/forecaster -c /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/statusd/state.c -o /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/build/host/port/state.o
+gcc -O2 -Wall -Werror -std=c11 -D_POSIX_C_SOURCE=200809L -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/include -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/dsp -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/tests -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/station_rm -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/replayer -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/common -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/detector -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/asset -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/statusd -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/supervisor -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/forecaster -c /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/common/qs_sha256.c -o /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/build/host/port/qs_sha256.o
+gcc -O2 -Wall -Werror -std=c11 -D_POSIX_C_SOURCE=200809L -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/include -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/dsp -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/tests -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/station_rm -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/replayer -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/common -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/detector -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/asset -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/statusd -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/supervisor -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/forecaster /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/statusd/tests/test_cmd.c /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/build/host/port/json.o /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/build/host/port/cmd.o /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/build/host/port/state.o /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/build/host/port/qs_sha256.o /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/build/host/port/detector_core.o /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/build/host/port/asset_core.o /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/build/host/port/physics.o /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/build/host/libqsdsp.a -lm -o /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/build/host/test_cmd
+gcc -O2 -Wall -Werror -std=c11 -D_POSIX_C_SOURCE=200809L -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/include -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/dsp -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/tests -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/station_rm -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/replayer -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/common -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/detector -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/asset -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/statusd -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/supervisor -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/forecaster /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/statusd/tests/test_state.c /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/build/host/port/json.o /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/build/host/port/cmd.o /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/build/host/port/state.o /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/build/host/port/qs_sha256.o /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/build/host/port/detector_core.o /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/build/host/port/asset_core.o /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/build/host/port/physics.o /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/build/host/libqsdsp.a -lm -o /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/build/host/test_state
+gcc -O2 -Wall -Werror -std=c11 -D_POSIX_C_SOURCE=200809L -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/include -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/dsp -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/tests -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/station_rm -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/replayer -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/common -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/detector -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/asset -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/statusd -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/supervisor -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/forecaster -c /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/supervisor/sup_core.c -o /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/build/host/port/sup_core.o
+gcc -O2 -Wall -Werror -std=c11 -D_POSIX_C_SOURCE=200809L -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/include -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/dsp -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/tests -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/station_rm -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/replayer -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/common -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/detector -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/asset -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/statusd -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/supervisor -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/forecaster -c /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/common/qs_trust.c -o /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/build/host/port/qs_trust.o
+gcc -O2 -Wall -Werror -std=c11 -D_POSIX_C_SOURCE=200809L -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/include -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/dsp -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/tests -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/station_rm -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/replayer -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/common -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/detector -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/asset -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/statusd -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/supervisor -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/forecaster /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/supervisor/tests/test_sup.c /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/build/host/port/sup_core.o /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/build/host/port/qs_trust.o -lm -o /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/build/host/test_sup
+gcc -O2 -Wall -Werror -std=c11 -D_POSIX_C_SOURCE=200809L -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/include -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/dsp -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/tests -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/station_rm -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/replayer -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/common -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/detector -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/asset -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/statusd -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/supervisor -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/forecaster -c /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/forecaster/forecaster_core.c -o /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/build/host/port/forecaster_core.o
+gcc -O2 -Wall -Werror -std=c11 -D_POSIX_C_SOURCE=200809L -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/include -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/dsp -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/tests -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/station_rm -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/replayer -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/common -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/detector -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/asset -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/statusd -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/supervisor -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/forecaster -c /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/forecaster/gbm.c -o /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/build/host/port/gbm.o
+gcc -O2 -Wall -Werror -std=c11 -D_POSIX_C_SOURCE=200809L -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/include -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/dsp -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/tests -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/station_rm -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/replayer -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/common -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/detector -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/asset -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/statusd -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/supervisor -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/forecaster -c /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/forecaster/gbm_model.c -o /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/build/host/port/gbm_model.o
+gcc -O2 -Wall -Werror -std=c11 -D_POSIX_C_SOURCE=200809L -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/include -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/dsp -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/tests -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/station_rm -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/replayer -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/common -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/detector -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/asset -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/statusd -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/supervisor -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/forecaster /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/forecaster/tests/test_forecaster.c /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/build/host/port/forecaster_core.o /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/build/host/port/gbm.o /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/build/host/port/gbm_model.o /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/build/host/port/detector_core.o /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/build/host/port/qsr.o /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/build/host/libqsdsp.a -lm -o /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/build/host/test_forecaster
+gcc -O2 -Wall -Werror -std=c11 -D_POSIX_C_SOURCE=200809L -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/include -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/dsp -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/tests -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/station_rm -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/replayer -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/common -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/detector -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/asset -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/statusd -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/supervisor -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/forecaster -c /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/common/qs_senders.c -o /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/build/host/port/qs_senders.o
+gcc -O2 -Wall -Werror -std=c11 -D_POSIX_C_SOURCE=200809L -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/include -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/dsp -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/tests -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/station_rm -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/replayer -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/common -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/detector -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/asset -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/statusd -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/supervisor -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/forecaster /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/common/tests/test_senders.c /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/build/host/port/qs_senders.o -o /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/build/host/test_senders
+gcc -O2 -Wall -Werror -std=c11 -D_POSIX_C_SOURCE=200809L -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/include -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/dsp -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/tests -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/station_rm -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/replayer -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/common -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/detector -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/asset -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/statusd -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/supervisor -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/forecaster /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/common/tests/test_sha256.c /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/build/host/port/qs_sha256.o -o /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/build/host/test_sha256
+gcc -O2 -Wall -Werror -std=c11 -D_POSIX_C_SOURCE=200809L -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/include -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/dsp -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/tests -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/station_rm -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/replayer -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/common -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/detector -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/asset -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/statusd -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/supervisor -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/forecaster /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/detector/tests/test_det_settings.c /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/build/host/port/detector_core.o /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/build/host/libqsdsp.a -lm -o /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/build/host/test_det_settings
+gcc -O2 -Wall -Werror -std=c11 -D_POSIX_C_SOURCE=200809L -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/include -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/dsp -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/tests -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/station_rm -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/replayer -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/common -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/detector -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/asset -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/statusd -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/supervisor -I/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/forecaster /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/tools/features_helper.c /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/build/host/libqsdsp.a -lm -o /mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target/build/host/features_helper
+make: Leaving directory '/mnt/c/Coding_Projects/ht/qnx-global-hackathon-2026/app/target'
+
+== test_detector ../corpus/out ==
+ok   intensity_wu_kanamori_worden
+    unknown key -> "line 1: unknown key 'bogus'"
+    out of range -> "detrig_ratio out of range [1, trig_ratio)"
+ok   settings_validate_and_parse
+ok   apply_settings_keeps_old_on_error
+    note: escalate to 2 (event 0) ignored: no event open
+ok   escalate_without_event_ignored
+ok   health_mask_hold_and_stale
+  hero-ridgecrest-38457511: events=2 triggers=4 decisions=1 max_level=2 first_trigger=CI.LRL
+    decision ev2 level 2<-0 mode=vote fallback=0 ai=0 est_mmi=6.26 (CI.SRT Pd=0.3751 cm tau_c=1.84 s) picks=0x7 healthy=0x7 t_decision-first_trigger=2.960 s t_data-first_trigger=3.000 s
+    trigger ev1 CI.LRL at t0+23.70 s ratio 5.1 (opens event)
+    trigger ev2 CI.SRT at t0+33.24 s ratio 5.4 (opens event)
+    trigger ev2 CI.LRL at t0+35.65 s ratio 5.0
+    trigger ev2 CI.WBM at t0+36.09 s ratio 5.7
+    on-site at the last decision:  CI.SRT MMI 6.26 (Pd 0.3751 cm, tau_c 1.84 s)
+    largest on-site estimate per station (any pick):  CI.LRL MMI 4.90 (Pd 0.1275 cm, tau_c 1.36 s)  CI.SRT MMI 6.26 (Pd 0.3751 cm, tau_c 1.84 s)  CI.WBM MMI 4.80 (Pd 0.1186 cm, tau_c 1.07 s)
+    level 2 at t_decision - first_P(first station trigger) = 2.960 s (budget 4.5 s)
+ok   ridgecrest_stops_within_budget
+  hero-napa-72282711: events=1 triggers=3 decisions=1 max_level=1 first_trigger=BK.BRK
+    decision ev1 level 1<-0 mode=vote fallback=0 ai=0 est_mmi=3.88 (BK.BRK Pd=0.0310 cm tau_c=1.28 s) picks=0x7 healthy=0x7 t_decision-first_trigger=2.930 s t_data-first_trigger=3.000 s
+    trigger ev1 BK.BRK at t0+37.17 s ratio 5.5 (opens event)
+    trigger ev1 NC.CYB at t0+38.31 s ratio 5.3
+    trigger ev1 NC.CMC at t0+39.10 s ratio 5.4
+    on-site at the last decision:  BK.BRK MMI 3.88 (Pd 0.0310 cm, tau_c 1.28 s)
+    largest on-site estimate per station (any pick):  BK.BRK MMI 3.88 (Pd 0.0310 cm, tau_c 1.28 s)  NC.CMC MMI 3.70 (Pd 0.0227 cm, tau_c 1.07 s)  NC.CYB MMI 3.81 (Pd 0.0273 cm, tau_c 1.81 s)
+    Napa (label no_stop, measured site MMI 2.84): max level 1
+ok   napa_no_stop_at_oakland
+  tele-usc000nzvd: events=0 triggers=0 decisions=0 max_level=0
+ok   teleseism_no_decision
+  ridgecrest SRT flat + WBM stale: events=1 triggers=2 decisions=2 max_level=2 first_trigger=CI.LRL
+    decision ev1 level 1<-0 mode=onsite fallback=1 ai=0 est_mmi=3.06 (CI.LRL Pd=0.0076 cm tau_c=5.38 s) picks=0x1 healthy=0x1 t_decision-first_trigger=3.000 s t_data-first_trigger=3.000 s
+    decision ev1 level 2<-1 mode=onsite fallback=1 ai=0 est_mmi=4.90 (CI.LRL Pd=0.1275 cm tau_c=1.36 s) picks=0x1 healthy=0x1 t_decision-first_trigger=14.900 s t_data-first_trigger=14.950 s
+    trigger ev1 CI.LRL at t0+23.70 s ratio 5.1 (opens event)
+    trigger ev1 CI.LRL at t0+35.65 s ratio 5.0
+    on-site at the last decision:  CI.LRL MMI 4.90 (Pd 0.1275 cm, tau_c 1.36 s)
+    largest on-site estimate per station (any pick):  CI.LRL MMI 4.90 (Pd 0.1275 cm, tau_c 1.36 s)
+    first fallback decision: level 1, 3.000 s after the event's first pick
+    fallback stop: 2.950 s after CI.LRL's own pick
+ok   dense_fallback_flat_and_stale_still_decides
+    baseline: level 2 2.960 s after the first pick; second trigger CI.LRL (+2.410 s); flat from t0+30.24 s
+    drill: level 2 2.960 s after its first pick (mode 0 fallback 0 healthy 0x6 source CI.SRT): dt +0.0 ms
+ok   drill_flatline_second_station_same_decision
+    CI.LRL clock +2 s: max level 2, stop 2.960 s after the first pick, mode 0, healthy 0x6, source CI.SRT
+    CI.SRT clock +2 s: max level 2, stop 2.950 s after the first pick, mode 0, healthy 0x5, source CI.LRL
+    CI.WBM clock +2 s: max level 2, stop 2.960 s after the first pick, mode 0, healthy 0x3, source CI.SRT
+ok   skewed_clock_station_does_not_blind
+    CI.LRL +0.8 s latency (link 0 ms): max level 2, its own on-site estimate completed (MMI 4.90)
+    CI.SRT +0.8 s latency (link 0 ms): max level 2, its own on-site estimate completed (MMI 6.26)
+    CI.WBM +0.8 s latency (link 0 ms): max level 2, its own on-site estimate completed (MMI 4.80)
+ok   late_station_keeps_its_pick
+    CI.LRL packets 4/5 of every 10 swapped: max level 2, stop 2.960 s after the first pick
+    CI.SRT packets 4/5 of every 10 swapped: max level 2, stop 2.950 s after the first pick
+    CI.WBM packets 4/5 of every 10 swapped: max level 2, stop 2.960 s after the first pick
+ok   packet_disorder_still_decides
+  synthetic A small at 40 s, B large at 41 s: events=1 triggers=2 decisions=1 max_level=2 first_trigger=XX.S0
+    decision ev1 level 2<-0 mode=vote fallback=0 ai=0 est_mmi=5.50 (XX.S1 Pd=0.2052 cm tau_c=0.76 s) picks=0x3 healthy=0x7 t_decision-first_trigger=3.980 s t_data-first_trigger=3.910 s
+    trigger ev1 XX.S0 at t0+40.12 s ratio 5.4 (opens event)
+    trigger ev1 XX.S1 at t0+41.03 s ratio 8.5
+    on-site at the last decision:  XX.S0 MMI 2.59 (Pd 0.0035 cm, tau_c 0.70 s)  XX.S1 MMI 5.50 (Pd 0.2052 cm, tau_c 0.76 s)
+    largest on-site estimate per station (any pick):  XX.S0 MMI 2.59 (Pd 0.0035 cm, tau_c 0.70 s)  XX.S1 MMI 5.50 (Pd 0.2052 cm, tau_c 0.76 s)
+    stop 3.980 s after A's pick (old pick life 3.5 s would have dropped A), source XX.S1
+ok   second_picker_carries_the_estimate
+    lone pick: event 1 closed at level 0: no consensus (6.58 s after the pick)
+ok   pick_life_still_expires_stray_picks
+ok   apply_settings_rejects_k_above_n
+  glitch S0 at 40 s, cluster S1+S2 at 44.5 s (glitch_veto=0): events=1 triggers=3 decisions=1 max_level=1 first_trigger=XX.S0
+    decision ev1 level 1<-0 mode=vote fallback=0 ai=0 est_mmi=3.76 (XX.S1 Pd=0.0251 cm tau_c=0.75 s) picks=0x6 healthy=0x7 t_decision-first_trigger=7.600 s t_data-first_trigger=7.560 s
+    trigger ev1 XX.S0 at t0+40.00 s ratio 49.5 (opens event)
+    trigger ev1 XX.S1 at t0+44.56 s ratio 6.8
+    trigger ev1 XX.S2 at t0+44.66 s ratio 6.3
+    on-site at the last decision:  XX.S1 MMI 3.76 (Pd 0.0251 cm, tau_c 0.75 s)
+    largest on-site estimate per station (any pick):  XX.S0 MMI 8.62 (Pd 2.4351 cm, tau_c 6.15 s)  XX.S1 MMI 3.76 (Pd 0.0251 cm, tau_c 0.75 s)  XX.S2 MMI 3.79 (Pd 0.0264 cm, tau_c 0.78 s)
+  glitch S0 at 40 s, cluster S1+S2 at 44.5 s (glitch_veto=1): events=1 triggers=3 decisions=1 max_level=1 first_trigger=XX.S0
+    decision ev1 level 1<-0 mode=vote fallback=0 ai=0 est_mmi=3.77 (XX.S1 Pd=0.0255 cm tau_c=0.76 s) picks=0x6 healthy=0x7 t_decision-first_trigger=7.600 s t_data-first_trigger=7.560 s
+    trigger ev1 XX.S0 at t0+40.00 s ratio 49.5 (opens event)
+    trigger ev1 XX.S1 at t0+44.56 s ratio 6.6
+    trigger ev1 XX.S2 at t0+44.66 s ratio 6.5
+    on-site at the last decision:  XX.S1 MMI 3.77 (Pd 0.0255 cm, tau_c 0.76 s)
+    largest on-site estimate per station (any pick):  XX.S0 MMI 8.62 (Pd 2.4350 cm, tau_c 6.15 s)  XX.S1 MMI 3.77 (Pd 0.0255 cm, tau_c 0.76 s)  XX.S2 MMI 3.77 (Pd 0.0255 cm, tau_c 0.75 s)
+ok   stray_pick_cannot_decide_through_cluster
+  noise pick S0 at 40 s, real P at S0/S1/S2 from 45 s: events=1 triggers=4 decisions=1 max_level=2 first_trigger=XX.S0
+    decision ev1 level 2<-0 mode=vote fallback=0 ai=0 est_mmi=5.47 (XX.S0 Pd=0.2010 cm tau_c=0.74 s) picks=0x7 healthy=0x7 t_decision-first_trigger=7.980 s t_data-first_trigger=7.920 s
+    trigger ev1 XX.S0 at t0+40.12 s ratio 5.7 (opens event)
+    trigger ev1 XX.S0 at t0+45.04 s ratio 8.4
+    trigger ev1 XX.S1 at t0+45.13 s ratio 8.3
+    trigger ev1 XX.S2 at t0+45.23 s ratio 8.5
+    on-site at the last decision:  XX.S0 MMI 5.47 (Pd 0.2010 cm, tau_c 0.74 s)
+    largest on-site estimate per station (any pick):  XX.S0 MMI 5.47 (Pd 0.2010 cm, tau_c 0.74 s)  XX.S1 MMI 5.50 (Pd 0.2051 cm, tau_c 0.76 s)  XX.S2 MMI 5.50 (Pd 0.2058 cm, tau_c 0.76 s)
+ok   noise_pick_does_not_swallow_real_p
+    init: settings rev 11 rejected: vote_k larger than the number of stations
+ok   init_rejects_k_above_n
+ok   onsite_mode_configured_decides_without_vote
+ok   escalate_before_decision_and_lower_ignored
+  ridgecrest mmi_stop=7 + escalation: events=2 triggers=4 decisions=2 max_level=2 first_trigger=CI.LRL
+    decision ev2 level 1<-0 mode=vote fallback=0 ai=0 est_mmi=6.26 (CI.SRT Pd=0.3751 cm tau_c=1.84 s) picks=0x7 healthy=0x7 t_decision-first_trigger=2.960 s t_data-first_trigger=3.000 s
+    decision ev2 level 2<-1 mode=forecast fallback=0 ai=1 est_mmi=6.26 (CI.SRT Pd=0.3751 cm tau_c=1.84 s) picks=0x7 healthy=0x7 t_decision-first_trigger=2.960 s t_data-first_trigger=3.050 s
+    trigger ev1 CI.LRL at t0+23.70 s ratio 5.1 (opens event)
+    trigger ev2 CI.SRT at t0+33.24 s ratio 5.4 (opens event)
+    trigger ev2 CI.LRL at t0+35.65 s ratio 5.0
+    trigger ev2 CI.WBM at t0+36.09 s ratio 5.7
+    on-site at the last decision:  CI.SRT MMI 6.26 (Pd 0.3751 cm, tau_c 1.84 s)
+    largest on-site estimate per station (any pick):  CI.LRL MMI 4.90 (Pd 0.1275 cm, tau_c 1.36 s)  CI.SRT MMI 6.26 (Pd 0.3751 cm, tau_c 1.84 s)  CI.WBM MMI 4.80 (Pd 0.1186 cm, tau_c 1.07 s)
+ok   escalate_level1_to_2_accepted_once
+  set=train mode=dense (k=2 of 3) spike_veto=settings offset=override: only misses and teleseism/glitch decisions listed
+  event                      class          expected site_mmi max_est got  est_mmi  lat_s  mode   detail
+  train-scedc-37260924       local_stop     stop       4.21   3.30    0     0.00   -1.00  -      MISS 
+  train-scedc-37456501       local_stop     stop       4.66   3.58    1     3.58    8.25  vote   MISS 
+  train-scedc-37264308       local_stop     stop       4.37   2.24    0     0.00   -1.00  -      MISS 
+  train-scedc-37700296       local_no_stop  no_stop    3.71   4.01    2     4.01    9.90  vote   MISS 
+  train-scedc-38593535       local_no_stop  no_stop    3.06   4.21    2     4.21    2.92  vote   MISS 
+  train-scedc-39936192       local_no_stop  no_stop    3.46   5.53    2     5.53    2.93  vote   MISS 
+  train-scedc-39281440       local_no_stop  no_stop    3.77   4.21    2     4.21    3.40  vote   MISS 
+  train-scedc-37301704       local_no_stop  no_stop    3.77   4.26    2     4.26    2.99  vote   MISS 
+  train-scedc-37354797       local_stop     stop       4.11   3.87    1     3.87    3.00  vote   MISS 
+  train-scedc-37183173       local_no_stop  no_stop    3.42   4.13    2     4.13    2.97  vote   MISS 
+  train-scedc-15202921       local_no_stop  no_stop    3.26   4.27    2     4.27    2.93  vote   MISS 
+  train-scedc-39641528       local_no_stop  no_stop    2.40   5.89    2     5.89    2.93  vote   MISS 
+  train-scedc-15199689       local_no_stop  no_stop    3.64   5.24    2     4.84    3.30  vote   MISS 
+  train-scedc-40675215       local_stop     stop       5.54   3.86    1     3.86    3.00  vote   MISS 
+  train-scedc-40746912       local_no_stop  no_stop    3.12   4.46    2     4.07    2.96  vote   MISS 
+  train-scedc-39720706       local_no_stop  no_stop    3.88   4.88    2     4.88    2.91  vote   MISS 
+  train-ncedc-73506410       local_stop     stop       4.10   2.94    0     0.00   -1.00  -      MISS 
+  train-ncedc-73000196       local_no_stop  no_stop    3.98   6.19    2     6.19    3.45  vote   MISS 
+  train-ncedc-72653986       local_stop     stop       5.22   3.57    1     3.57    6.75  vote   MISS 
+  train-ncedc-71716971       local_stop     stop       4.08   3.53    1     3.53    2.99  vote   MISS 
+  train-ncedc-73775400       local_stop     stop       4.01   3.64    1     3.64    2.98  vote   MISS 
+  train-ncedc-73286930       local_no_stop  no_stop    3.05   4.54    2     4.54    4.29  vote   MISS 
+  train-ncedc-73922596       local_no_stop  no_stop    1.67   4.64    2     4.64    2.98  vote   MISS 
+  train-ncedc-73494405       local_no_stop  no_stop    3.52   4.39    2     4.39   10.14  vote   MISS 
+  train-ncedc-72906781       local_no_stop  no_stop    3.59   4.24    2     4.24    3.24  vote   MISS 
+  train-ncedc-71776130       local_no_stop  no_stop    2.23   4.83    2     4.83    2.97  vote   MISS 
+  train-ncedc-72766046       local_no_stop  no_stop    0.70   4.05    2     4.05    2.95  vote   MISS 
+  train-ncedc-73644630       local_no_stop  no_stop    3.57   4.48    2     4.02    2.94  vote   MISS 
+  train-ncedc-72672610       local_no_stop  no_stop    3.19   4.34    2     4.05    2.93  vote   MISS 
+
+  confusion (rows = class, columns = got level 0 / 1 slow / 2 stop):
+    local_stop        3    6   26
+    local_no_stop    48   31   20
+    teleseism         0    0    0
+    glitch            0    0    0
+      local_stop fixed site        1    3    9
+      local_stop epicentral        2    3   17
+  stop vs no_stop: TP=26 FN=9 FP=20 TN=79 (of which slow=31); events missing on disk: 0
+  missed stops: train-scedc-37260924 train-scedc-37456501 train-scedc-37264308 train-scedc-37354797 train-scedc-40675215 train-ncedc-73506410 train-ncedc-72653986 train-ncedc-71716971 train-ncedc-73775400
+  t_decision(level 2) - first trigger over 26 true stops: min 2.91  median 2.95  max 7.29 s
+  warning time t_strong - t_decision over 26 stops: min -2.76  median -0.61  max 4.28 s
+  local events, largest on-site estimate - labelled site MMI (PGA-based) over 131 events with a pick: min -2.35  median +0.30  mean +0.41  max +6.32
+  FIT train: n=131 local events with a pick (of 134 run), median residual before +0.299 MMI -> c = -0.1843 log10(PGV) -> median after +0.000 MMI (same picks)
+  set=train mode=dense (k=2 of 3) spike_veto=settings offset=override: only misses and teleseism/glitch decisions listed
+  event                      class          expected site_mmi max_est got  est_mmi  lat_s  mode   detail
+  train-scedc-37260924       local_stop     stop       4.21   3.03    0     0.00   -1.00  -      MISS 
+  train-scedc-37456501       local_stop     stop       4.66   3.31    1     3.31    8.25  vote   MISS 
+  train-scedc-37264308       local_stop     stop       4.37   1.97    0     0.00   -1.00  -      MISS 
+  train-scedc-39494008       local_stop     stop       4.15   3.88    1     3.88    2.95  vote   MISS 
+  train-scedc-37527664       local_stop     stop       5.19   3.73    1     3.73    2.92  vote   MISS 
+  train-scedc-39936192       local_no_stop  no_stop    3.46   4.95    2     4.95    2.93  vote   MISS 
+  train-scedc-37354797       local_stop     stop       4.11   3.60    1     3.60    3.00  vote   MISS 
+  train-scedc-39645386       local_stop     stop       4.26   4.65    1     3.86    7.29  vote   MISS 
+  train-scedc-39641528       local_no_stop  no_stop    2.40   5.31    2     5.31    2.93  vote   MISS 
+  train-scedc-15199689       local_no_stop  no_stop    3.64   4.66    2     4.42    3.30  vote   MISS 
+  train-scedc-40675215       local_stop     stop       5.54   3.59    1     3.59    3.00  vote   MISS 
+  train-scedc-39126079       local_stop     stop       4.98   3.96    1     3.96    2.98  vote   MISS 
+  train-scedc-39720706       local_no_stop  no_stop    3.88   4.43    2     4.43    2.91  vote   MISS 
+  train-ncedc-73506410       local_stop     stop       4.10   2.67    0     0.00   -1.00  -      MISS 
+  train-ncedc-73000196       local_no_stop  no_stop    3.98   5.61    2     5.61    3.45  vote   MISS 
+  train-ncedc-72653986       local_stop     stop       5.22   3.30    1     3.30    6.75  vote   MISS 
+  train-ncedc-71716971       local_stop     stop       4.08   3.26    1     3.26    2.99  vote   MISS 
+  train-ncedc-73775400       local_stop     stop       4.01   3.37    1     3.37    2.98  vote   MISS 
+  train-ncedc-73633396       local_stop     stop       5.88   3.78    1     3.78    2.97  vote   MISS 
+  train-ncedc-73286930       local_no_stop  no_stop    3.05   4.27    2     4.27    4.29  vote   MISS 
+  train-ncedc-75069176       local_stop     stop       5.37   3.81    1     3.63    2.99  vote   MISS 
+  train-ncedc-73922596       local_no_stop  no_stop    1.67   4.32    2     4.32    2.98  vote   MISS 
+  train-ncedc-73494405       local_no_stop  no_stop    3.52   4.12    2     4.12   10.14  vote   MISS 
+  train-ncedc-71776130       local_no_stop  no_stop    2.23   4.41    2     4.41    2.97  vote   MISS 
+  train-ncedc-73644630       local_no_stop  no_stop    3.57   4.21    2     4.21    8.64  vote   MISS 
+  train-ncedc-72672610       local_no_stop  no_stop    3.19   4.06    2     4.06    9.83  vote   MISS 
+
+  confusion (rows = class, columns = got level 0 / 1 slow / 2 stop):
+    local_stop        3   12   20
+    local_no_stop    56   32   11
+    teleseism         0    0    0
+    glitch            0    0    0
+      local_stop fixed site        1    7    5
+      local_stop epicentral        2    5   15
+  stop vs no_stop: TP=20 FN=15 FP=11 TN=88 (of which slow=32); events missing on disk: 0
+  missed stops: train-scedc-37260924 train-scedc-37456501 train-scedc-37264308 train-scedc-39494008 train-scedc-37527664 train-scedc-37354797 train-scedc-39645386 train-scedc-40675215 train-scedc-39126079 train-ncedc-73506410 train-ncedc-72653986 train-ncedc-71716971 train-ncedc-73775400 train-ncedc-73633396 train-ncedc-75069176
+  t_decision(level 2) - first trigger over 20 true stops: min 2.91  median 2.93  max 4.96 s
+  warning time t_strong - t_decision over 20 stops: min -2.63  median -0.76  max 3.25 s
+  local events, largest on-site estimate - labelled site MMI (PGA-based) over 131 events with a pick: min -2.62  median +0.00  mean +0.09  max +5.73
+  FIT train re-run with c: median residual +0.000 MMI over 131 events
+  QS_DET_PGV_LOG10_CA in the core = -0.1843 (train 2026-12-10 r2: n=131, median residual +0.299 -> +0.000 MMI)
+ok   fit_regional_correction_on_train
+  set=validation mode=dense (k=2 of 3) spike_veto=settings offset=QS_DET_PGV_LOG10_CA
+  event                      class          expected site_mmi max_est got  est_mmi  lat_s  mode   detail
+  hero-napa-72282711         local_no_stop  no_stop    2.84   3.88    1     3.88    2.93  vote   
+  hero-ridgecrest-38457511   local_stop     stop       7.60   6.26    2     6.26    2.96  vote   
+  hero-ridgecrest-38443183   local_stop     stop       6.48   6.55    2     6.55    2.92  vote   
+  scedc-38457687             local_stop     stop       4.19   4.56    2     4.56    2.93  vote   
+  scedc-38457847             local_no_stop  no_stop    3.95   4.96    2     4.96    2.94  vote   MISS 
+  scedc-38457847: events=3 triggers=8 decisions=1 max_level=2 first_trigger=CI.SRT
+    decision ev2 level 2<-0 mode=vote fallback=0 ai=0 est_mmi=4.96 (CI.SRT Pd=0.1345 cm tau_c=1.02 s) picks=0x6 healthy=0x7 t_decision-first_trigger=2.940 s t_data-first_trigger=3.000 s
+    trigger ev1 CI.SRT at t0+14.20 s ratio 5.2 (opens event) (on-site not warm)
+    trigger ev1 CI.LRL at t0+15.13 s ratio 5.4 (on-site not warm)
+    trigger ev1 CI.WBM at t0+16.47 s ratio 5.3 (on-site not warm)
+    trigger ev1 CI.LRL at t0+19.15 s ratio 5.2 (on-site not warm)
+    trigger ev2 CI.SRT at t0+34.96 s ratio 5.1 (opens event)
+    trigger ev2 CI.WBM at t0+36.84 s ratio 5.4
+    trigger ev2 CI.LRL at t0+38.60 s ratio 5.3
+    trigger ev3 CI.LRL at t0+99.27 s ratio 5.0 (opens event)
+    on-site at the last decision:  CI.SRT MMI 4.96 (Pd 0.1345 cm, tau_c 1.02 s)
+    largest on-site estimate per station (any pick):  CI.LRL MMI 3.81 (Pd 0.0273 cm, tau_c 0.86 s)  CI.SRT MMI 4.96 (Pd 0.1345 cm, tau_c 1.02 s)  CI.WBM MMI 4.22 (Pd 0.0547 cm, tau_c 1.26 s)
+  scedc-38450263             local_stop     stop       4.76   5.19    2     5.19    2.97  vote   
+  scedc-38457487             local_no_stop  no_stop    3.91   4.23    2     4.23    2.91  vote   MISS 
+  scedc-38457487: events=1 triggers=3 decisions=1 max_level=2 first_trigger=CI.SRT
+    decision ev1 level 2<-0 mode=vote fallback=0 ai=0 est_mmi=4.23 (CI.SRT Pd=0.0561 cm tau_c=0.97 s) picks=0x7 healthy=0x7 t_decision-first_trigger=2.910 s t_data-first_trigger=3.000 s
+    trigger ev1 CI.SRT at t0+33.89 s ratio 5.4 (opens event)
+    trigger ev1 CI.LRL at t0+35.46 s ratio 5.0
+    trigger ev1 CI.WBM at t0+36.58 s ratio 5.7
+    on-site at the last decision:  CI.SRT MMI 4.23 (Pd 0.0561 cm, tau_c 0.97 s)
+    largest on-site estimate per station (any pick):  CI.LRL MMI 3.12 (Pd 0.0085 cm, tau_c 0.66 s)  CI.SRT MMI 4.23 (Pd 0.0561 cm, tau_c 0.97 s)  CI.WBM MMI 3.68 (Pd 0.0220 cm, tau_c 0.46 s)
+  scedc-38457703             local_no_stop  no_stop    3.59   4.44    2     4.44    2.91  vote   MISS 
+  scedc-38457703: events=1 triggers=3 decisions=1 max_level=2 first_trigger=CI.SRT
+    decision ev1 level 2<-0 mode=vote fallback=0 ai=0 est_mmi=4.44 (CI.SRT Pd=0.0796 cm tau_c=0.92 s) picks=0x6 healthy=0x7 t_decision-first_trigger=2.910 s t_data-first_trigger=3.000 s
+    trigger ev1 CI.SRT at t0+34.79 s ratio 5.1 (opens event)
+    trigger ev1 CI.WBM at t0+36.65 s ratio 5.4
+    trigger ev1 CI.LRL at t0+38.33 s ratio 5.0
+    on-site at the last decision:  CI.SRT MMI 4.44 (Pd 0.0796 cm, tau_c 0.92 s)
+    largest on-site estimate per station (any pick):  CI.LRL MMI 3.22 (Pd 0.0101 cm, tau_c 0.68 s)  CI.SRT MMI 4.44 (Pd 0.0796 cm, tau_c 0.92 s)  CI.WBM MMI 3.88 (Pd 0.0306 cm, tau_c 0.98 s)
+  scedc-38548295             local_stop     stop       5.14   4.73    2     4.55    2.98  vote   
+  scedc-38485391             local_no_stop  no_stop    2.34   1.94    0     0.00   -1.00  -      
+  scedc-38453279             local_no_stop  no_stop    2.76   3.18    1     3.18    3.34  vote   
+  scedc-38443215             local_no_stop  no_stop    3.38   3.34    1     3.04    2.96  vote   
+  scedc-38585023             local_no_stop  no_stop    2.87   2.49    0     0.00   -1.00  -      
+  scedc-37219908             local_no_stop  no_stop    2.61      -    0     0.00   -1.00  -      
+  scedc-37219740             local_no_stop  no_stop    2.82   3.34    0     0.00   -1.00  -      
+  scedc-37219668             local_no_stop  no_stop    2.94   3.21    1     3.21    2.92  vote   
+  scedc-37219156             local_stop     stop       5.27   4.52    2     4.23    3.00  vote   
+  scedc-38583335             local_no_stop  no_stop    3.53   3.80    1     3.80    3.00  vote   
+  scedc-38522647             local_no_stop  no_stop    3.78   3.38    1     3.38    2.93  vote   
+  scedc-39232936             local_no_stop  no_stop    1.44   2.40    0     0.00   -1.00  -      
+  scedc-38461007             local_no_stop  no_stop    1.57   2.23    0     0.00   -1.00  -      
+  scedc-38446159             local_no_stop  no_stop    2.74   3.02    1     3.02    2.95  vote   
+  scedc-38467815             local_no_stop  no_stop    1.94   2.13    0     0.00   -1.00  -      
+  scedc-38457967             local_no_stop  no_stop    2.82   3.79    1     3.79    7.38  vote   
+  scedc-37421925             local_no_stop  no_stop    2.29   2.86    0     0.00   -1.00  -      
+  scedc-37222508             local_no_stop  no_stop    3.38   3.34    1     3.34    4.96  vote   
+  scedc-38447623             local_no_stop  no_stop    1.45   1.94    0     0.00   -1.00  -      
+  ncedc-73799091             local_no_stop  no_stop    2.44   2.61    0     0.00   -1.00  -      
+  ncedc-72737985             local_no_stop  no_stop    0.63   1.90    0     0.00   -1.00  -      
+  ncedc-73292360             local_no_stop  no_stop    0.54   1.56    0     0.00   -1.00  -      
+  ncedc-75111126             local_no_stop  no_stop    0.79   2.63    0     0.00   -1.00  -      
+  ncedc-71627835             local_no_stop  no_stop    0.41   1.45    0     0.00   -1.00  -      
+  ncedc-72923380             local_no_stop  no_stop    0.49      -    0     0.00   -1.00  -      (no trigger)
+  ncedc-75268551             local_no_stop  no_stop   -0.28      -    0     0.00   -1.00  -      (no trigger)
+  ncedc-72882765             local_no_stop  no_stop   -0.01      -    0     0.00   -1.00  -      (no trigger)
+  ncedc-73574191             local_no_stop  no_stop   -0.95      -    0     0.00   -1.00  -      (no trigger)
+  ncedc-73510910             local_no_stop  no_stop    1.52   2.82    0     0.00   -1.00  -      
+  ncedc-71813266             local_no_stop  no_stop   -0.37      -    0     0.00   -1.00  -      (no trigger)
+  ncedc-73105346             local_no_stop  no_stop   -0.36      -    0     0.00   -1.00  -      (no trigger)
+  ncedc-71736656             local_no_stop  no_stop    1.86   2.41    0     0.00   -1.00  -      
+  ncedc-71444201             local_no_stop  no_stop    0.82   2.01    0     0.00   -1.00  -      
+  ncedc-72662921             local_no_stop  no_stop   -0.62   0.89    0     0.00   -1.00  -      
+  ncedc-72876100             local_no_stop  no_stop   -0.38      -    0     0.00   -1.00  -      (no trigger)
+  ncedc-75132987             local_no_stop  no_stop    2.33   1.98    0     0.00   -1.00  -      
+  ncedc-75270286             local_no_stop  no_stop   -0.53      -    0     0.00   -1.00  -      (no trigger)
+  strong-scedc-39493944      local_stop     stop       6.50   5.44    2     5.44    2.97  vote   
+  strong-scedc-10159042      local_stop     stop       5.66   6.14    2     6.12    3.00  vote   
+  strong-scedc-39462536      local_stop     stop       7.52   6.02    2     6.02    2.98  vote   
+  strong-scedc-10736069      local_stop     stop       6.13   5.65    2     5.65    3.00  vote   
+  strong-scedc-15200401      local_stop     stop       4.05   4.53    2     4.22    2.95  vote   
+  strong-ncedc-71863625      local_stop     stop       6.00   6.20    2     5.27    7.40  vote   
+  strong-ncedc-73559265      local_stop     stop       4.07   3.33    1     3.33    3.00  vote   MISS 
+  strong-ncedc-73559265: events=2 triggers=2 decisions=1 max_level=1 first_trigger=BK.YUBA
+    decision ev2 level 1<-0 mode=vote fallback=0 ai=0 est_mmi=3.33 (BK.YUBA Pd=0.0121 cm tau_c=0.46 s) picks=0x1 healthy=0x1 t_decision-first_trigger=3.000 s t_data-first_trigger=3.000 s
+    trigger ev1 BK.YUBA at t0+28.79 s ratio 7.2 (opens event)
+    trigger ev2 BK.YUBA at t0+35.40 s ratio 6.9 (opens event)
+    on-site at the last decision:  BK.YUBA MMI 3.33 (Pd 0.0121 cm, tau_c 0.46 s)
+    largest on-site estimate per station (any pick):  BK.YUBA MMI 3.33 (Pd 0.0121 cm, tau_c 0.46 s)
+  strong-ncedc-72141176      local_stop     stop       7.47   4.74    2     4.74    2.93  vote   
+  strong-ncedc-73938736      local_stop     stop       5.26   4.58    2     4.58    2.91  vote   
+  strong-ncedc-71508850      local_stop     stop       4.33   3.82    1     3.82    2.97  vote   MISS 
+  strong-ncedc-71508850: events=1 triggers=3 decisions=1 max_level=1 first_trigger=BK.SAO
+    decision ev1 level 1<-0 mode=vote fallback=0 ai=0 est_mmi=3.82 (BK.SAO Pd=0.0277 cm tau_c=0.46 s) picks=0x5 healthy=0x7 t_decision-first_trigger=2.970 s t_data-first_trigger=3.000 s
+    trigger ev1 BK.SAO at t0+31.23 s ratio 5.4 (opens event)
+    trigger ev1 NC.HTU at t0+33.03 s ratio 12.9
+    trigger ev1 NC.BJOB at t0+34.30 s ratio 7.1
+    on-site at the last decision:  BK.SAO MMI 3.82 (Pd 0.0277 cm, tau_c 0.46 s)
+    largest on-site estimate per station (any pick):  BK.SAO MMI 3.82 (Pd 0.0277 cm, tau_c 0.46 s)  NC.BJOB MMI 3.09 (Pd 0.0080 cm, tau_c 0.61 s)  NC.HTU MMI 3.36 (Pd 0.0128 cm, tau_c 0.45 s)
+  strong-ncedc-75017972      local_stop     stop       7.11   5.08    2     5.08    2.92  vote   
+  strong-ncedc-73291880      local_stop     stop       4.51   4.47    2     4.47    3.24  vote   
+  tele-usc000nzvd            teleseism      no_stop   -0.56      -    0     0.00   -1.00  -      (no trigger)
+  tele-usc000p27i            teleseism      no_stop   -1.40      -    0     0.00   -1.00  -      (no trigger)
+  tele-usc000phx5            teleseism      no_stop   -1.30      -    0     0.00   -1.00  -      (no trigger)
+  tele-usb000pr89            teleseism      no_stop   -1.08      -    0     0.00   -1.00  -      (no trigger)
+  tele-usc000rki5            teleseism      no_stop   -0.57   1.90    0     0.00   -1.00  -      
+  tele-us10001rvu            teleseism      no_stop   -1.55      -    0     0.00   -1.00  -      (no trigger)
+  tele-us20002bnf            teleseism      no_stop   -1.04      -    0     0.00   -1.00  -      (no trigger)
+  tele-us20002ki3            teleseism      no_stop   -0.56   3.29    1     3.22    2.98  vote   
+  tele-us20002ki3: events=2 triggers=6 decisions=1 max_level=1 first_trigger=BK.BRK
+    decision ev1 level 1<-0 mode=vote fallback=0 ai=0 est_mmi=3.22 (BK.BRK Pd=0.0101 cm tau_c=3.39 s) picks=0x6 healthy=0x7 t_decision-first_trigger=2.980 s t_data-first_trigger=3.000 s
+    trigger ev1 BK.BRK at t0+29.92 s ratio 5.1 (opens event)
+    trigger ev1 BK.VAK at t0+29.96 s ratio 5.2
+    trigger ev1 BK.BRK at t0+35.05 s ratio 5.0
+    trigger ev1 BK.VAK at t0+35.18 s ratio 5.1
+    trigger ev2 BK.BRK at t0+166.46 s ratio 5.1 (opens event)
+    trigger ev2 BK.VAK at t0+166.62 s ratio 5.0
+    on-site at the last decision:  BK.BRK MMI 3.22 (Pd 0.0101 cm, tau_c 3.39 s)
+    largest on-site estimate per station (any pick):  BK.BRK MMI 3.22 (Pd 0.0101 cm, tau_c 3.39 s)  BK.VAK MMI 3.29 (Pd 0.0113 cm, tau_c 3.28 s)
+  tele-us20003k7a            teleseism      no_stop   -1.07      -    0     0.00   -1.00  -      (no trigger)
+  tele-us100040ww            teleseism      no_stop   -0.69   0.92    0     0.00   -1.00  -      
+  glitch-spike-01            glitch         no_stop   -0.47  12.91    0     0.00   -1.00  -      
+  glitch-gap-01              glitch         no_stop    0.67      -    0     0.00   -1.00  -      (no trigger)
+  glitch-flatline-01         glitch         no_stop   -0.43      -    0     0.00   -1.00  -      (no trigger)
+  glitch-spike-02            glitch         no_stop   -0.47  12.91    0     0.00   -1.00  -      
+  glitch-gap-02              glitch         no_stop   -0.37      -    0     0.00   -1.00  -      (no trigger)
+  glitch-flatline-02         glitch         no_stop   -0.07      -    0     0.00   -1.00  -      (no trigger)
+
+  confusion (rows = class, columns = got level 0 / 1 slow / 2 stop):
+    local_stop        0    2   16
+    local_no_stop    27    9    3
+    teleseism         9    1    0
+    glitch            6    0    0
+      local_stop fixed site        0    0    6
+      local_stop epicentral        0    2   10
+  stop vs no_stop: TP=16 FN=2 FP=3 TN=52 (of which slow=10); events missing on disk: 0
+  missed stops: strong-ncedc-73559265 strong-ncedc-71508850
+  t_decision(level 2) - first trigger over 16 true stops: min 2.91  median 2.97  max 7.40 s
+  warning time t_strong - t_decision over 16 stops: min -4.73  median -0.92  max 13.68 s
+  local events, largest on-site estimate - labelled site MMI (PGA-based) over 48 events with a pick: min -2.73  median +0.28  mean +0.14  max +1.84
+ok   validation_confusion_table
+  set=validation mode=onsite (sparse) spike_veto=settings offset=QS_DET_PGV_LOG10_CA: only misses and teleseism/glitch decisions listed
+  event                      class          expected site_mmi max_est got  est_mmi  lat_s  mode   detail
+  scedc-38457847             local_no_stop  no_stop    3.95   4.96    2     4.96    2.94  onsite MISS 
+  scedc-38457487             local_no_stop  no_stop    3.91   4.23    2     4.23    2.91  onsite MISS 
+  scedc-38457703             local_no_stop  no_stop    3.59   4.44    2     4.44    2.91  onsite MISS 
+  strong-ncedc-73559265      local_stop     stop       4.07   3.33    1     3.33    3.00  onsite MISS 
+  strong-ncedc-71508850      local_stop     stop       4.33   3.82    1     3.82    2.97  onsite MISS 
+  tele-us20002ki3            teleseism      no_stop   -0.56   3.29    1     3.22    2.98  onsite 
+
+  confusion (rows = class, columns = got level 0 / 1 slow / 2 stop):
+    local_stop        0    2   16
+    local_no_stop    26   10    3
+    teleseism         9    1    0
+    glitch            6    0    0
+      local_stop fixed site        0    0    6
+      local_stop epicentral        0    2   10
+  stop vs no_stop: TP=16 FN=2 FP=3 TN=52 (of which slow=11); events missing on disk: 0
+  missed stops: strong-ncedc-73559265 strong-ncedc-71508850
+  t_decision(level 2) - first trigger over 16 true stops: min 2.91  median 2.98  max 12.50 s
+  warning time t_strong - t_decision over 16 stops: min -2.78  median -0.33  max 13.68 s
+  local events, largest on-site estimate - labelled site MMI (PGA-based) over 48 events with a pick: min -2.73  median +0.28  mean +0.14  max +1.84
+ok   validation_onsite_mode_table
+  set=validation mode=dense (k=2 of 3) spike_veto=0 offset=QS_DET_PGV_LOG10_CA: only misses and teleseism/glitch decisions listed
+  event                      class          expected site_mmi max_est got  est_mmi  lat_s  mode   detail
+  scedc-38457847             local_no_stop  no_stop    3.95   4.96    2     4.96    2.94  vote   MISS 
+  scedc-38457487             local_no_stop  no_stop    3.91   4.23    2     4.23    2.91  vote   MISS 
+  scedc-38457703             local_no_stop  no_stop    3.59   4.44    2     4.44    2.91  vote   MISS 
+  strong-ncedc-73559265      local_stop     stop       4.07   3.33    1     3.33    3.00  vote   MISS 
+  strong-ncedc-71508850      local_stop     stop       4.33   3.82    1     3.82    2.97  vote   MISS 
+  tele-us20002ki3            teleseism      no_stop   -0.56   3.29    1     3.22    2.98  vote   
+
+  confusion (rows = class, columns = got level 0 / 1 slow / 2 stop):
+    local_stop        0    2   16
+    local_no_stop    27    9    3
+    teleseism         9    1    0
+    glitch            6    0    0
+      local_stop fixed site        0    0    6
+      local_stop epicentral        0    2   10
+  stop vs no_stop: TP=16 FN=2 FP=3 TN=52 (of which slow=10); events missing on disk: 0
+  missed stops: strong-ncedc-73559265 strong-ncedc-71508850
+  t_decision(level 2) - first trigger over 16 true stops: min 2.91  median 2.97  max 7.40 s
+  warning time t_strong - t_decision over 16 stops: min -4.73  median -0.92  max 13.68 s
+  local events, largest on-site estimate - labelled site MMI (PGA-based) over 48 events with a pick: min -2.73  median +0.28  mean +0.14  max +1.84
+  set=validation mode=dense (k=2 of 3) spike_veto=0 offset=QS_DET_PGV_LOG10_CA: only misses and teleseism/glitch decisions listed
+  event                      class          expected site_mmi max_est got  est_mmi  lat_s  mode   detail
+  scedc-38457847             local_no_stop  no_stop    3.95   4.96    2     4.96    2.94  vote   MISS 
+  scedc-38457487             local_no_stop  no_stop    3.91   4.23    2     4.23    2.91  vote   MISS 
+  scedc-38457703             local_no_stop  no_stop    3.59   4.44    2     4.44    2.91  vote   MISS 
+  strong-ncedc-73559265      local_stop     stop       4.07   3.33    1     3.33    3.00  vote   MISS 
+  strong-ncedc-71508850      local_stop     stop       4.33   3.82    1     3.82    2.97  vote   MISS 
+  tele-us20002ki3            teleseism      no_stop   -0.56   3.29    1     3.22    2.98  vote   
+
+  confusion (rows = class, columns = got level 0 / 1 slow / 2 stop):
+    local_stop        0    2   16
+    local_no_stop    27    9    3
+    teleseism         9    1    0
+    glitch            6    0    0
+      local_stop fixed site        0    0    6
+      local_stop epicentral        0    2   10
+  stop vs no_stop: TP=16 FN=2 FP=3 TN=52 (of which slow=10); events missing on disk: 0
+  missed stops: strong-ncedc-73559265 strong-ncedc-71508850
+  t_decision(level 2) - first trigger over 16 true stops: min 2.91  median 2.97  max 7.40 s
+  warning time t_strong - t_decision over 16 stops: min -4.73  median -0.92  max 13.68 s
+  local events, largest on-site estimate - labelled site MMI (PGA-based) over 48 events with a pick: min -2.73  median +0.28  mean +0.14  max +1.84
+  set=validation mode=dense (k=2 of 3) spike_veto=1 offset=QS_DET_PGV_LOG10_CA: only misses and teleseism/glitch decisions listed
+  event                      class          expected site_mmi max_est got  est_mmi  lat_s  mode   detail
+  scedc-38457847             local_no_stop  no_stop    3.95   4.96    2     4.96    2.94  vote   MISS 
+  scedc-38457487             local_no_stop  no_stop    3.91   4.23    2     4.23    2.91  vote   MISS 
+  scedc-38457703             local_no_stop  no_stop    3.59   4.44    2     4.44    2.91  vote   MISS 
+  scedc-38548295             local_stop     stop       5.14   4.73    0     0.00   -1.00  -      MISS 
+  strong-scedc-10159042      local_stop     stop       5.66   6.14    0     0.00   -1.00  -      MISS 
+  strong-scedc-39462536      local_stop     stop       7.52   6.02    0     0.00   -1.00  -      MISS 
+  strong-scedc-10736069      local_stop     stop       6.13   5.65    0     0.00   -1.00  -      MISS 
+  strong-ncedc-71863625      local_stop     stop       6.00   6.20    0     0.00   -1.00  -      MISS 
+  strong-ncedc-73559265      local_stop     stop       4.07   3.33    1     3.33    3.00  vote   MISS 
+  strong-ncedc-72141176      local_stop     stop       7.47   4.74    1     3.46    4.73  vote   MISS 
+  strong-ncedc-73938736      local_stop     stop       5.26   4.58    0     0.00   -1.00  -      MISS 
+  strong-ncedc-71508850      local_stop     stop       4.33   3.82    0     0.00   -1.00  -      MISS 
+  strong-ncedc-75017972      local_stop     stop       7.11   5.08    0     0.00   -1.00  -      MISS 
+  strong-ncedc-73291880      local_stop     stop       4.51   4.47    0     0.00   -1.00  -      MISS 
+  tele-us20002ki3            teleseism      no_stop   -0.56   3.29    1     3.22    2.98  vote   
+
+  confusion (rows = class, columns = got level 0 / 1 slow / 2 stop):
+    local_stop        9    2    7
+    local_no_stop    31    5    3
+    teleseism         9    1    0
+    glitch            6    0    0
+      local_stop fixed site        1    0    5
+      local_stop epicentral        8    2    2
+  stop vs no_stop: TP=7 FN=11 FP=3 TN=52 (of which slow=6); events missing on disk: 0
+  missed stops: scedc-38548295 strong-scedc-10159042 strong-scedc-39462536 strong-scedc-10736069 strong-ncedc-71863625 strong-ncedc-73559265 strong-ncedc-72141176 strong-ncedc-73938736 strong-ncedc-71508850 strong-ncedc-75017972 strong-ncedc-73291880
+  t_decision(level 2) - first trigger over 7 true stops: min 2.93  median 2.97  max 5.57 s
+  warning time t_strong - t_decision over 7 stops: min -70.33  median 0.76  max 13.68 s
+  local events, largest on-site estimate - labelled site MMI (PGA-based) over 48 events with a pick: min -2.73  median +0.28  mean +0.14  max +1.84
+  GLITCH VETO validation dense: off TP=16 FN=2 FP=3 glitch_stops=0 | on TP=16 FN=2 FP=3 glitch_stops=0 | FN added 0
+  (rejected) SPIKE-FLAG VETO validation dense: TP=7 FN=11 FP=3 glitch_stops=0 | FN added 9
+  set=validation mode=onsite (sparse) spike_veto=0 offset=QS_DET_PGV_LOG10_CA: only misses and teleseism/glitch decisions listed
+  event                      class          expected site_mmi max_est got  est_mmi  lat_s  mode   detail
+  scedc-38457847             local_no_stop  no_stop    3.95   4.96    2     4.96    2.94  onsite MISS 
+  scedc-38457487             local_no_stop  no_stop    3.91   4.23    2     4.23    2.91  onsite MISS 
+  scedc-38457703             local_no_stop  no_stop    3.59   4.44    2     4.44    2.91  onsite MISS 
+  strong-ncedc-73559265      local_stop     stop       4.07   3.33    1     3.33    3.00  onsite MISS 
+  strong-ncedc-71508850      local_stop     stop       4.33   3.82    1     3.82    2.97  onsite MISS 
+  tele-us20002ki3            teleseism      no_stop   -0.56   3.29    1     3.22    2.98  onsite 
+  glitch-spike-01            glitch         no_stop   -0.47  12.91    2    12.91    3.00  onsite MISS 
+  glitch-spike-02            glitch         no_stop   -0.47  12.91    2    12.91    3.00  onsite MISS 
+
+  confusion (rows = class, columns = got level 0 / 1 slow / 2 stop):
+    local_stop        0    2   16
+    local_no_stop    26   10    3
+    teleseism         9    1    0
+    glitch            4    0    2
+      local_stop fixed site        0    0    6
+      local_stop epicentral        0    2   10
+  stop vs no_stop: TP=16 FN=2 FP=5 TN=50 (of which slow=11); events missing on disk: 0
+  missed stops: strong-ncedc-73559265 strong-ncedc-71508850
+  t_decision(level 2) - first trigger over 16 true stops: min 2.91  median 2.98  max 12.50 s
+  warning time t_strong - t_decision over 16 stops: min -2.78  median -0.33  max 13.68 s
+  local events, largest on-site estimate - labelled site MMI (PGA-based) over 48 events with a pick: min -2.73  median +0.28  mean +0.14  max +1.84
+  set=validation mode=onsite (sparse) spike_veto=0 offset=QS_DET_PGV_LOG10_CA: only misses and teleseism/glitch decisions listed
+  event                      class          expected site_mmi max_est got  est_mmi  lat_s  mode   detail
+  scedc-38457847             local_no_stop  no_stop    3.95   4.96    2     4.96    2.94  onsite MISS 
+  scedc-38457487             local_no_stop  no_stop    3.91   4.23    2     4.23    2.91  onsite MISS 
+  scedc-38457703             local_no_stop  no_stop    3.59   4.44    2     4.44    2.91  onsite MISS 
+  strong-ncedc-73559265      local_stop     stop       4.07   3.33    1     3.33    3.00  onsite MISS 
+  strong-ncedc-71508850      local_stop     stop       4.33   3.82    1     3.82    2.97  onsite MISS 
+  tele-us20002ki3            teleseism      no_stop   -0.56   3.29    1     3.22    2.98  onsite 
+
+  confusion (rows = class, columns = got level 0 / 1 slow / 2 stop):
+    local_stop        0    2   16
+    local_no_stop    26   10    3
+    teleseism         9    1    0
+    glitch            6    0    0
+      local_stop fixed site        0    0    6
+      local_stop epicentral        0    2   10
+  stop vs no_stop: TP=16 FN=2 FP=3 TN=52 (of which slow=11); events missing on disk: 0
+  missed stops: strong-ncedc-73559265 strong-ncedc-71508850
+  t_decision(level 2) - first trigger over 16 true stops: min 2.91  median 2.98  max 12.50 s
+  warning time t_strong - t_decision over 16 stops: min -2.78  median -0.33  max 13.68 s
+  local events, largest on-site estimate - labelled site MMI (PGA-based) over 48 events with a pick: min -2.73  median +0.28  mean +0.14  max +1.84
+  set=validation mode=onsite (sparse) spike_veto=1 offset=QS_DET_PGV_LOG10_CA: only misses and teleseism/glitch decisions listed
+  event                      class          expected site_mmi max_est got  est_mmi  lat_s  mode   detail
+  scedc-38457847             local_no_stop  no_stop    3.95   4.96    2     4.96    2.94  onsite MISS 
+  scedc-38457487             local_no_stop  no_stop    3.91   4.23    2     4.23    2.91  onsite MISS 
+  scedc-38457703             local_no_stop  no_stop    3.59   4.44    2     4.44    2.91  onsite MISS 
+  strong-scedc-39462536      local_stop     stop       7.52   6.02    0     0.00   -1.00  -      MISS 
+  strong-scedc-10736069      local_stop     stop       6.13   5.65    0     0.00   -1.00  -      MISS 
+  strong-ncedc-73559265      local_stop     stop       4.07   3.33    1     3.33    3.00  onsite MISS 
+  strong-ncedc-72141176      local_stop     stop       7.47   4.74    1     3.46    4.73  onsite MISS 
+  strong-ncedc-73938736      local_stop     stop       5.26   4.58    1     3.91   11.01  onsite MISS 
+  strong-ncedc-71508850      local_stop     stop       4.33   3.82    0     0.00   -1.00  -      MISS 
+  strong-ncedc-75017972      local_stop     stop       7.11   5.08    0     0.00   -1.00  -      MISS 
+  strong-ncedc-73291880      local_stop     stop       4.51   4.47    1     3.83    2.94  onsite MISS 
+  tele-us20002ki3            teleseism      no_stop   -0.56   3.29    1     3.22    2.98  onsite 
+
+  confusion (rows = class, columns = got level 0 / 1 slow / 2 stop):
+    local_stop        4    4   10
+    local_no_stop    30    6    3
+    teleseism         9    1    0
+    glitch            6    0    0
+      local_stop fixed site        0    0    6
+      local_stop epicentral        4    4    4
+  stop vs no_stop: TP=10 FN=8 FP=3 TN=52 (of which slow=7); events missing on disk: 0
+  missed stops: strong-scedc-39462536 strong-scedc-10736069 strong-ncedc-73559265 strong-ncedc-72141176 strong-ncedc-73938736 strong-ncedc-71508850 strong-ncedc-75017972 strong-ncedc-73291880
+  t_decision(level 2) - first trigger over 10 true stops: min 2.93  median 4.57  max 12.50 s
+  warning time t_strong - t_decision over 10 stops: min -70.33  median -0.93  max 13.68 s
+  local events, largest on-site estimate - labelled site MMI (PGA-based) over 48 events with a pick: min -2.73  median +0.28  mean +0.14  max +1.84
+  GLITCH VETO validation onsite: off TP=16 FN=2 FP=5 glitch_stops=2 | on TP=16 FN=2 FP=3 glitch_stops=0 | FN added 0
+  (rejected) SPIKE-FLAG VETO validation onsite: TP=10 FN=8 FP=3 glitch_stops=0 | FN added 6
+  set=train mode=dense (k=2 of 3) spike_veto=0 offset=QS_DET_PGV_LOG10_CA: only misses and teleseism/glitch decisions listed
+  event                      class          expected site_mmi max_est got  est_mmi  lat_s  mode   detail
+  train-scedc-37260924       local_stop     stop       4.21   3.03    0     0.00   -1.00  -      MISS 
+  train-scedc-37456501       local_stop     stop       4.66   3.31    1     3.31    8.25  vote   MISS 
+  train-scedc-37264308       local_stop     stop       4.37   1.97    0     0.00   -1.00  -      MISS 
+  train-scedc-39494008       local_stop     stop       4.15   3.88    1     3.88    2.95  vote   MISS 
+  train-scedc-37527664       local_stop     stop       5.19   3.73    1     3.73    2.92  vote   MISS 
+  train-scedc-39936192       local_no_stop  no_stop    3.46   4.95    2     4.95    2.93  vote   MISS 
+  train-scedc-37354797       local_stop     stop       4.11   3.60    1     3.60    3.00  vote   MISS 
+  train-scedc-39645386       local_stop     stop       4.26   4.65    1     3.86    7.29  vote   MISS 
+  train-scedc-39641528       local_no_stop  no_stop    2.40   5.31    2     5.31    2.93  vote   MISS 
+  train-scedc-15199689       local_no_stop  no_stop    3.64   4.66    2     4.42    3.30  vote   MISS 
+  train-scedc-40675215       local_stop     stop       5.54   3.59    1     3.59    3.00  vote   MISS 
+  train-scedc-39126079       local_stop     stop       4.98   3.96    1     3.96    2.98  vote   MISS 
+  train-scedc-39720706       local_no_stop  no_stop    3.88   4.43    2     4.43    2.91  vote   MISS 
+  train-ncedc-73506410       local_stop     stop       4.10   2.67    0     0.00   -1.00  -      MISS 
+  train-ncedc-73000196       local_no_stop  no_stop    3.98   5.61    2     5.61    3.45  vote   MISS 
+  train-ncedc-72653986       local_stop     stop       5.22   3.30    1     3.30    6.75  vote   MISS 
+  train-ncedc-71716971       local_stop     stop       4.08   3.26    1     3.26    2.99  vote   MISS 
+  train-ncedc-73775400       local_stop     stop       4.01   3.37    1     3.37    2.98  vote   MISS 
+  train-ncedc-73633396       local_stop     stop       5.88   3.78    1     3.78    2.97  vote   MISS 
+  train-ncedc-73286930       local_no_stop  no_stop    3.05   4.27    2     4.27    4.29  vote   MISS 
+  train-ncedc-75069176       local_stop     stop       5.37   3.81    1     3.63    2.99  vote   MISS 
+  train-ncedc-73922596       local_no_stop  no_stop    1.67   4.32    2     4.32    2.98  vote   MISS 
+  train-ncedc-73494405       local_no_stop  no_stop    3.52   4.12    2     4.12   10.14  vote   MISS 
+  train-ncedc-71776130       local_no_stop  no_stop    2.23   4.41    2     4.41    2.97  vote   MISS 
+  train-ncedc-73644630       local_no_stop  no_stop    3.57   4.21    2     4.21    8.64  vote   MISS 
+  train-ncedc-72672610       local_no_stop  no_stop    3.19   4.06    2     4.06    9.83  vote   MISS 
+
+  confusion (rows = class, columns = got level 0 / 1 slow / 2 stop):
+    local_stop        3   12   20
+    local_no_stop    56   32   11
+    teleseism         0    0    0
+    glitch            0    0    0
+      local_stop fixed site        1    7    5
+      local_stop epicentral        2    5   15
+  stop vs no_stop: TP=20 FN=15 FP=11 TN=88 (of which slow=32); events missing on disk: 0
+  missed stops: train-scedc-37260924 train-scedc-37456501 train-scedc-37264308 train-scedc-39494008 train-scedc-37527664 train-scedc-37354797 train-scedc-39645386 train-scedc-40675215 train-scedc-39126079 train-ncedc-73506410 train-ncedc-72653986 train-ncedc-71716971 train-ncedc-73775400 train-ncedc-73633396 train-ncedc-75069176
+  t_decision(level 2) - first trigger over 20 true stops: min 2.91  median 2.93  max 4.96 s
+  warning time t_strong - t_decision over 20 stops: min -2.63  median -0.76  max 3.25 s
+  local events, largest on-site estimate - labelled site MMI (PGA-based) over 131 events with a pick: min -2.62  median -0.00  mean +0.09  max +5.73
+  set=train mode=dense (k=2 of 3) spike_veto=0 offset=QS_DET_PGV_LOG10_CA: only misses and teleseism/glitch decisions listed
+  event                      class          expected site_mmi max_est got  est_mmi  lat_s  mode   detail
+  train-scedc-37260924       local_stop     stop       4.21   3.03    0     0.00   -1.00  -      MISS 
+  train-scedc-37456501       local_stop     stop       4.66   3.31    1     3.31    8.25  vote   MISS 
+  train-scedc-37264308       local_stop     stop       4.37   1.97    0     0.00   -1.00  -      MISS 
+  train-scedc-39494008       local_stop     stop       4.15   3.88    1     3.88    2.95  vote   MISS 
+  train-scedc-37527664       local_stop     stop       5.19   3.73    1     3.73    2.92  vote   MISS 
+  train-scedc-39936192       local_no_stop  no_stop    3.46   4.95    2     4.95    2.93  vote   MISS 
+  train-scedc-37354797       local_stop     stop       4.11   3.60    1     3.60    3.00  vote   MISS 
+  train-scedc-39645386       local_stop     stop       4.26   4.65    1     3.86    7.29  vote   MISS 
+  train-scedc-39641528       local_no_stop  no_stop    2.40   5.31    2     5.31    2.93  vote   MISS 
+  train-scedc-15199689       local_no_stop  no_stop    3.64   4.66    2     4.42    3.30  vote   MISS 
+  train-scedc-40675215       local_stop     stop       5.54   3.59    1     3.59    3.00  vote   MISS 
+  train-scedc-39126079       local_stop     stop       4.98   3.96    1     3.96    2.98  vote   MISS 
+  train-scedc-39720706       local_no_stop  no_stop    3.88   4.43    2     4.43    2.91  vote   MISS 
+  train-ncedc-73506410       local_stop     stop       4.10   2.67    0     0.00   -1.00  -      MISS 
+  train-ncedc-73000196       local_no_stop  no_stop    3.98   5.61    2     5.61    3.45  vote   MISS 
+  train-ncedc-72653986       local_stop     stop       5.22   3.30    1     3.30    6.75  vote   MISS 
+  train-ncedc-71716971       local_stop     stop       4.08   3.26    1     3.26    2.99  vote   MISS 
+  train-ncedc-73775400       local_stop     stop       4.01   3.37    1     3.37    2.98  vote   MISS 
+  train-ncedc-73633396       local_stop     stop       5.88   3.78    1     3.78    2.97  vote   MISS 
+  train-ncedc-73286930       local_no_stop  no_stop    3.05   4.27    2     4.27    4.29  vote   MISS 
+  train-ncedc-75069176       local_stop     stop       5.37   3.81    1     3.63    2.99  vote   MISS 
+  train-ncedc-73922596       local_no_stop  no_stop    1.67   4.32    2     4.32    2.98  vote   MISS 
+  train-ncedc-73494405       local_no_stop  no_stop    3.52   4.12    2     4.12   10.14  vote   MISS 
+  train-ncedc-71776130       local_no_stop  no_stop    2.23   4.41    2     4.41    2.97  vote   MISS 
+  train-ncedc-73644630       local_no_stop  no_stop    3.57   4.21    2     4.21    8.64  vote   MISS 
+  train-ncedc-72672610       local_no_stop  no_stop    3.19   4.06    2     4.06    9.83  vote   MISS 
+
+  confusion (rows = class, columns = got level 0 / 1 slow / 2 stop):
+    local_stop        3   12   20
+    local_no_stop    56   32   11
+    teleseism         0    0    0
+    glitch            0    0    0
+      local_stop fixed site        1    7    5
+      local_stop epicentral        2    5   15
+  stop vs no_stop: TP=20 FN=15 FP=11 TN=88 (of which slow=32); events missing on disk: 0
+  missed stops: train-scedc-37260924 train-scedc-37456501 train-scedc-37264308 train-scedc-39494008 train-scedc-37527664 train-scedc-37354797 train-scedc-39645386 train-scedc-40675215 train-scedc-39126079 train-ncedc-73506410 train-ncedc-72653986 train-ncedc-71716971 train-ncedc-73775400 train-ncedc-73633396 train-ncedc-75069176
+  t_decision(level 2) - first trigger over 20 true stops: min 2.91  median 2.93  max 4.96 s
+  warning time t_strong - t_decision over 20 stops: min -2.63  median -0.76  max 3.25 s
+  local events, largest on-site estimate - labelled site MMI (PGA-based) over 131 events with a pick: min -2.62  median -0.00  mean +0.09  max +5.73
+  set=train mode=dense (k=2 of 3) spike_veto=1 offset=QS_DET_PGV_LOG10_CA: only misses and teleseism/glitch decisions listed
+  event                      class          expected site_mmi max_est got  est_mmi  lat_s  mode   detail
+  train-scedc-37260924       local_stop     stop       4.21   3.03    0     0.00   -1.00  -      MISS 
+  train-scedc-37456501       local_stop     stop       4.66   3.31    1     3.31    8.25  vote   MISS 
+  train-scedc-37264308       local_stop     stop       4.37   1.97    0     0.00   -1.00  -      MISS 
+  train-scedc-37298672       local_stop     stop       5.47   5.90    1     3.27    4.99  vote   MISS 
+  train-scedc-38167848       local_stop     stop       5.13   4.49    0     0.00   -1.00  -      MISS 
+  train-scedc-39322287       local_stop     stop       6.68   4.06    0     0.00   -1.00  -      MISS 
+  train-scedc-39494008       local_stop     stop       4.15   3.88    1     3.43    3.45  vote   MISS 
+  train-scedc-37527664       local_stop     stop       5.19   3.73    0     0.00   -1.00  -      MISS 
+  train-scedc-39936192       local_no_stop  no_stop    3.46   4.95    2     4.95    2.93  vote   MISS 
+  train-scedc-39490952       local_stop     stop       6.20   4.05    0     0.00   -1.00  -      MISS 
+  train-scedc-37354797       local_stop     stop       4.11   3.60    1     3.60    3.00  vote   MISS 
+  train-scedc-37908735       local_stop     stop       5.83   5.83    0     0.00   -1.00  -      MISS 
+  train-scedc-39645386       local_stop     stop       4.26   4.65    0     0.00   -1.00  -      MISS 
+  train-scedc-39641528       local_no_stop  no_stop    2.40   5.31    2     4.12    5.13  vote   MISS 
+  train-scedc-15199689       local_no_stop  no_stop    3.64   4.66    2     4.42    3.30  vote   MISS 
+  train-scedc-40675215       local_stop     stop       5.54   3.59    1     3.29    7.00  vote   MISS 
+  train-scedc-39126079       local_stop     stop       4.98   3.96    1     3.82   10.28  vote   MISS 
+  train-scedc-40666288       local_stop     stop       7.88   5.45    0     0.00   -1.00  -      MISS 
+  train-scedc-39720706       local_no_stop  no_stop    3.88   4.43    2     4.43    2.91  vote   MISS 
+  train-ncedc-73506410       local_stop     stop       4.10   2.67    0     0.00   -1.00  -      MISS 
+  train-ncedc-73000196       local_no_stop  no_stop    3.98   5.61    2     5.61    3.45  vote   MISS 
+  train-ncedc-72653986       local_stop     stop       5.22   3.30    0     0.00   -1.00  -      MISS 
+  train-ncedc-71716971       local_stop     stop       4.08   3.26    0     0.00   -1.00  -      MISS 
+  train-ncedc-73775400       local_stop     stop       4.01   3.37    0     0.00   -1.00  -      MISS 
+  train-ncedc-73633396       local_stop     stop       5.88   3.78    0     0.00   -1.00  -      MISS 
+  train-ncedc-73286930       local_no_stop  no_stop    3.05   4.27    2     4.27    4.29  vote   MISS 
+  train-ncedc-75069176       local_stop     stop       5.37   3.81    0     0.00   -1.00  -      MISS 
+  train-ncedc-73506045       local_stop     stop       6.02   4.20    0     0.00   -1.00  -      MISS 
+  train-ncedc-73494405       local_no_stop  no_stop    3.52   4.12    2     4.12   10.14  vote   MISS 
+  train-ncedc-73740051       local_stop     stop       4.20   4.01    0     0.00   -1.00  -      MISS 
+  train-ncedc-73166265       local_stop     stop       6.62   4.29    0     0.00   -1.00  -      MISS 
+  train-ncedc-75068161       local_stop     stop       4.70   4.40    0     0.00   -1.00  -      MISS 
+  train-ncedc-73871215       local_stop     stop       6.19   4.43    0     0.00   -1.00  -      MISS 
+  train-ncedc-73644630       local_no_stop  no_stop    3.57   4.21    2     4.21    8.64  vote   MISS 
+  train-ncedc-72672610       local_no_stop  no_stop    3.19   4.06    2     4.06    9.83  vote   MISS 
+
+  confusion (rows = class, columns = got level 0 / 1 slow / 2 stop):
+    local_stop       20    6    9
+    local_no_stop    74   16    9
+    teleseism         0    0    0
+    glitch            0    0    0
+      local_stop fixed site        7    3    3
+      local_stop epicentral       13    3    6
+  stop vs no_stop: TP=9 FN=26 FP=9 TN=90 (of which slow=16); events missing on disk: 0
+  missed stops: train-scedc-37260924 train-scedc-37456501 train-scedc-37264308 train-scedc-37298672 train-scedc-38167848 train-scedc-39322287 train-scedc-39494008 train-scedc-37527664 train-scedc-39490952 train-scedc-37354797 train-scedc-37908735 train-scedc-39645386 train-scedc-40675215 train-scedc-39126079 train-scedc-40666288 train-ncedc-73506410 train-ncedc-72653986 train-ncedc-71716971 train-ncedc-73775400 train-ncedc-73633396 train-ncedc-75069176 train-ncedc-73506045 train-ncedc-73740051 train-ncedc-73166265 train-ncedc-75068161 train-ncedc-73871215
+  t_decision(level 2) - first trigger over 9 true stops: min 2.91  median 2.96  max 11.32 s
+  warning time t_strong - t_decision over 9 stops: min -6.67  median -0.76  max 3.25 s
+  local events, largest on-site estimate - labelled site MMI (PGA-based) over 131 events with a pick: min -2.62  median +0.00  mean +0.10  max +5.73
+  GLITCH VETO train dense: off TP=20 FN=15 FP=11 glitch_stops=0 | on TP=20 FN=15 FP=11 glitch_stops=0 | FN added 0
+  (rejected) SPIKE-FLAG VETO train dense: TP=9 FN=26 FP=9 glitch_stops=0 | FN added 11
+  set=train mode=onsite (sparse) spike_veto=0 offset=QS_DET_PGV_LOG10_CA: only misses and teleseism/glitch decisions listed
+  event                      class          expected site_mmi max_est got  est_mmi  lat_s  mode   detail
+  train-scedc-37260924       local_stop     stop       4.21   3.03    1     3.03    8.73  onsite MISS 
+  train-scedc-40952768       local_no_stop  no_stop    1.20   6.93    2     6.93    7.46  onsite MISS 
+  train-scedc-37456501       local_stop     stop       4.66   3.31    1     3.31    8.25  onsite MISS 
+  train-scedc-37264308       local_stop     stop       4.37   1.97    0     0.00   -1.00  -      MISS 
+  train-scedc-39494008       local_stop     stop       4.15   3.88    1     3.88    2.95  onsite MISS 
+  train-scedc-37527664       local_stop     stop       5.19   3.73    1     3.73    2.92  onsite MISS 
+  train-scedc-39936192       local_no_stop  no_stop    3.46   4.95    2     4.95    2.93  onsite MISS 
+  train-scedc-37354797       local_stop     stop       4.11   3.60    1     3.60    3.00  onsite MISS 
+  train-scedc-39641528       local_no_stop  no_stop    2.40   5.31    2     5.31    2.93  onsite MISS 
+  train-scedc-15199689       local_no_stop  no_stop    3.64   4.66    2     4.42    3.30  onsite MISS 
+  train-scedc-40675215       local_stop     stop       5.54   3.59    1     3.59    3.00  onsite MISS 
+  train-scedc-39126079       local_stop     stop       4.98   3.96    1     3.96    2.98  onsite MISS 
+  train-scedc-40746912       local_no_stop  no_stop    3.12   4.19    2     4.19   13.96  onsite MISS 
+  train-scedc-39720706       local_no_stop  no_stop    3.88   4.43    2     4.43    2.91  onsite MISS 
+  train-ncedc-73506410       local_stop     stop       4.10   2.67    0     0.00   -1.00  -      MISS 
+  train-ncedc-73000196       local_no_stop  no_stop    3.98   5.61    2     5.61    3.45  onsite MISS 
+  train-ncedc-72653986       local_stop     stop       5.22   3.30    1     3.30    6.75  onsite MISS 
+  train-ncedc-71716971       local_stop     stop       4.08   3.26    1     3.26    2.99  onsite MISS 
+  train-ncedc-73775400       local_stop     stop       4.01   3.37    1     3.37    2.98  onsite MISS 
+  train-ncedc-73633396       local_stop     stop       5.88   3.78    1     3.78    2.97  onsite MISS 
+  train-ncedc-73286930       local_no_stop  no_stop    3.05   4.27    2     4.27    4.29  onsite MISS 
+  train-ncedc-75069176       local_stop     stop       5.37   3.81    1     3.63    2.99  onsite MISS 
+  train-ncedc-73922596       local_no_stop  no_stop    1.67   4.32    2     4.32    2.98  onsite MISS 
+  train-ncedc-73494405       local_no_stop  no_stop    3.52   4.12    2     4.12   10.14  onsite MISS 
+  train-ncedc-71776130       local_no_stop  no_stop    2.23   4.41    2     4.41    2.97  onsite MISS 
+  train-ncedc-73644630       local_no_stop  no_stop    3.57   4.21    2     4.21    8.64  onsite MISS 
+  train-ncedc-72672610       local_no_stop  no_stop    3.19   4.06    2     4.06    9.83  onsite MISS 
+
+  confusion (rows = class, columns = got level 0 / 1 slow / 2 stop):
+    local_stop        2   12   21
+    local_no_stop    51   35   13
+    teleseism         0    0    0
+    glitch            0    0    0
+      local_stop fixed site        1    6    6
+      local_stop epicentral        1    6   15
+  stop vs no_stop: TP=21 FN=14 FP=13 TN=86 (of which slow=35); events missing on disk: 0
+  missed stops: train-scedc-37260924 train-scedc-37456501 train-scedc-37264308 train-scedc-39494008 train-scedc-37527664 train-scedc-37354797 train-scedc-40675215 train-scedc-39126079 train-ncedc-73506410 train-ncedc-72653986 train-ncedc-71716971 train-ncedc-73775400 train-ncedc-73633396 train-ncedc-75069176
+  t_decision(level 2) - first trigger over 21 true stops: min 2.91  median 2.93  max 4.96 s
+  warning time t_strong - t_decision over 21 stops: min -2.63  median -0.76  max 6.99 s
+  local events, largest on-site estimate - labelled site MMI (PGA-based) over 131 events with a pick: min -2.62  median -0.00  mean +0.09  max +5.73
+  set=train mode=onsite (sparse) spike_veto=0 offset=QS_DET_PGV_LOG10_CA: only misses and teleseism/glitch decisions listed
+  event                      class          expected site_mmi max_est got  est_mmi  lat_s  mode   detail
+  train-scedc-37260924       local_stop     stop       4.21   3.03    1     3.03    8.73  onsite MISS 
+  train-scedc-40952768       local_no_stop  no_stop    1.20   6.93    2     6.93    7.46  onsite MISS 
+  train-scedc-37456501       local_stop     stop       4.66   3.31    1     3.31    8.25  onsite MISS 
+  train-scedc-37264308       local_stop     stop       4.37   1.97    0     0.00   -1.00  -      MISS 
+  train-scedc-39494008       local_stop     stop       4.15   3.88    1     3.88    2.95  onsite MISS 
+  train-scedc-37527664       local_stop     stop       5.19   3.73    1     3.73    2.92  onsite MISS 
+  train-scedc-39936192       local_no_stop  no_stop    3.46   4.95    2     4.95    2.93  onsite MISS 
+  train-scedc-37354797       local_stop     stop       4.11   3.60    1     3.60    3.00  onsite MISS 
+  train-scedc-39641528       local_no_stop  no_stop    2.40   5.31    2     5.31    2.93  onsite MISS 
+  train-scedc-15199689       local_no_stop  no_stop    3.64   4.66    2     4.42    3.30  onsite MISS 
+  train-scedc-40675215       local_stop     stop       5.54   3.59    1     3.59    3.00  onsite MISS 
+  train-scedc-39126079       local_stop     stop       4.98   3.96    1     3.96    2.98  onsite MISS 
+  train-scedc-40746912       local_no_stop  no_stop    3.12   4.19    2     4.19   13.96  onsite MISS 
+  train-scedc-39720706       local_no_stop  no_stop    3.88   4.43    2     4.43    2.91  onsite MISS 
+  train-ncedc-73506410       local_stop     stop       4.10   2.67    0     0.00   -1.00  -      MISS 
+  train-ncedc-73000196       local_no_stop  no_stop    3.98   5.61    2     5.61    3.45  onsite MISS 
+  train-ncedc-72653986       local_stop     stop       5.22   3.30    1     3.30    6.75  onsite MISS 
+  train-ncedc-71716971       local_stop     stop       4.08   3.26    1     3.26    2.99  onsite MISS 
+  train-ncedc-73775400       local_stop     stop       4.01   3.37    1     3.37    2.98  onsite MISS 
+  train-ncedc-73633396       local_stop     stop       5.88   3.78    1     3.78    2.97  onsite MISS 
+  train-ncedc-73286930       local_no_stop  no_stop    3.05   4.27    2     4.27    4.29  onsite MISS 
+  train-ncedc-75069176       local_stop     stop       5.37   3.81    1     3.63    2.99  onsite MISS 
+  train-ncedc-73922596       local_no_stop  no_stop    1.67   4.32    2     4.32    2.98  onsite MISS 
+  train-ncedc-73494405       local_no_stop  no_stop    3.52   4.12    2     4.12   10.14  onsite MISS 
+  train-ncedc-71776130       local_no_stop  no_stop    2.23   4.41    2     4.41    2.97  onsite MISS 
+  train-ncedc-73644630       local_no_stop  no_stop    3.57   4.21    2     4.21    8.64  onsite MISS 
+  train-ncedc-72672610       local_no_stop  no_stop    3.19   4.06    2     4.06    9.83  onsite MISS 
+
+  confusion (rows = class, columns = got level 0 / 1 slow / 2 stop):
+    local_stop        2   12   21
+    local_no_stop    51   35   13
+    teleseism         0    0    0
+    glitch            0    0    0
+      local_stop fixed site        1    6    6
+      local_stop epicentral        1    6   15
+  stop vs no_stop: TP=21 FN=14 FP=13 TN=86 (of which slow=35); events missing on disk: 0
+  missed stops: train-scedc-37260924 train-scedc-37456501 train-scedc-37264308 train-scedc-39494008 train-scedc-37527664 train-scedc-37354797 train-scedc-40675215 train-scedc-39126079 train-ncedc-73506410 train-ncedc-72653986 train-ncedc-71716971 train-ncedc-73775400 train-ncedc-73633396 train-ncedc-75069176
+  t_decision(level 2) - first trigger over 21 true stops: min 2.91  median 2.93  max 4.96 s
+  warning time t_strong - t_decision over 21 stops: min -2.63  median -0.76  max 6.99 s
+  local events, largest on-site estimate - labelled site MMI (PGA-based) over 131 events with a pick: min -2.62  median -0.00  mean +0.09  max +5.73
+  set=train mode=onsite (sparse) spike_veto=1 offset=QS_DET_PGV_LOG10_CA: only misses and teleseism/glitch decisions listed
+  event                      class          expected site_mmi max_est got  est_mmi  lat_s  mode   detail
+  train-scedc-37260924       local_stop     stop       4.21   3.03    1     3.03    8.73  onsite MISS 
+  train-scedc-40952768       local_no_stop  no_stop    1.20   6.93    2     6.93    7.46  onsite MISS 
+  train-scedc-37456501       local_stop     stop       4.66   3.31    1     3.31    8.25  onsite MISS 
+  train-scedc-37264308       local_stop     stop       4.37   1.97    0     0.00   -1.00  -      MISS 
+  train-scedc-37298672       local_stop     stop       5.47   5.90    1     3.27    4.99  onsite MISS 
+  train-scedc-38167848       local_stop     stop       5.13   4.49    0     0.00   -1.00  -      MISS 
+  train-scedc-39494008       local_stop     stop       4.15   3.88    1     3.43    3.45  onsite MISS 
+  train-scedc-37527664       local_stop     stop       5.19   3.73    0     0.00   -1.00  -      MISS 
+  train-scedc-39936192       local_no_stop  no_stop    3.46   4.95    2     4.95    2.93  onsite MISS 
+  train-scedc-39490952       local_stop     stop       6.20   4.05    1     3.22    4.72  onsite MISS 
+  train-scedc-37354797       local_stop     stop       4.11   3.60    1     3.60    3.00  onsite MISS 
+  train-scedc-37908735       local_stop     stop       5.83   5.83    0     0.00   -1.00  -      MISS 
+  train-scedc-39645386       local_stop     stop       4.26   4.65    1     3.24    7.89  onsite MISS 
+  train-scedc-39641528       local_no_stop  no_stop    2.40   5.31    2     4.12    5.13  onsite MISS 
+  train-scedc-15199689       local_no_stop  no_stop    3.64   4.66    2     4.42    3.30  onsite MISS 
+  train-scedc-40675215       local_stop     stop       5.54   3.59    1     3.29    7.00  onsite MISS 
+  train-scedc-39126079       local_stop     stop       4.98   3.96    1     3.82   10.28  onsite MISS 
+  train-scedc-40746912       local_no_stop  no_stop    3.12   4.19    2     4.19   13.96  onsite MISS 
+  train-scedc-39720706       local_no_stop  no_stop    3.88   4.43    2     4.43    2.91  onsite MISS 
+  train-ncedc-73506410       local_stop     stop       4.10   2.67    0     0.00   -1.00  -      MISS 
+  train-ncedc-73000196       local_no_stop  no_stop    3.98   5.61    2     5.61    3.45  onsite MISS 
+  train-ncedc-72653986       local_stop     stop       5.22   3.30    0     0.00   -1.00  -      MISS 
+  train-ncedc-71716971       local_stop     stop       4.08   3.26    0     0.00   -1.00  -      MISS 
+  train-ncedc-73775400       local_stop     stop       4.01   3.37    0     0.00   -1.00  -      MISS 
+  train-ncedc-73633396       local_stop     stop       5.88   3.78    1     3.27    8.97  onsite MISS 
+  train-ncedc-73286930       local_no_stop  no_stop    3.05   4.27    2     4.27    4.29  onsite MISS 
+  train-ncedc-75069176       local_stop     stop       5.37   3.81    0     0.00   -1.00  -      MISS 
+  train-ncedc-73506045       local_stop     stop       6.02   4.20    0     0.00   -1.00  -      MISS 
+  train-ncedc-73494405       local_no_stop  no_stop    3.52   4.12    2     4.12   10.14  onsite MISS 
+  train-ncedc-73740051       local_stop     stop       4.20   4.01    0     0.00   -1.00  -      MISS 
+  train-ncedc-73166265       local_stop     stop       6.62   4.29    0     0.00   -1.00  -      MISS 
+  train-ncedc-75068161       local_stop     stop       4.70   4.40    1     3.10    4.24  onsite MISS 
+  train-ncedc-73871215       local_stop     stop       6.19   4.43    1     3.80    4.75  onsite MISS 
+  train-ncedc-73644630       local_no_stop  no_stop    3.57   4.21    2     4.21    8.64  onsite MISS 
+  train-ncedc-72672610       local_no_stop  no_stop    3.19   4.06    2     4.06    9.83  onsite MISS 
+
+  confusion (rows = class, columns = got level 0 / 1 slow / 2 stop):
+    local_stop       12   12   11
+    local_no_stop    65   23   11
+    teleseism         0    0    0
+    glitch            0    0    0
+      local_stop fixed site        4    6    3
+      local_stop epicentral        8    6    8
+  stop vs no_stop: TP=11 FN=24 FP=11 TN=88 (of which slow=23); events missing on disk: 0
+  missed stops: train-scedc-37260924 train-scedc-37456501 train-scedc-37264308 train-scedc-37298672 train-scedc-38167848 train-scedc-39494008 train-scedc-37527664 train-scedc-39490952 train-scedc-37354797 train-scedc-37908735 train-scedc-39645386 train-scedc-40675215 train-scedc-39126079 train-ncedc-73506410 train-ncedc-72653986 train-ncedc-71716971 train-ncedc-73775400 train-ncedc-73633396 train-ncedc-75069176 train-ncedc-73506045 train-ncedc-73740051 train-ncedc-73166265 train-ncedc-75068161 train-ncedc-73871215
+  t_decision(level 2) - first trigger over 11 true stops: min 2.91  median 2.96  max 11.32 s
+  warning time t_strong - t_decision over 11 stops: min -6.67  median -0.76  max 3.25 s
+  local events, largest on-site estimate - labelled site MMI (PGA-based) over 131 events with a pick: min -2.62  median +0.00  mean +0.10  max +5.73
+  GLITCH VETO train onsite: off TP=21 FN=14 FP=13 glitch_stops=0 | on TP=21 FN=14 FP=13 glitch_stops=0 | FN added 0
+  (rejected) SPIKE-FLAG VETO train onsite: TP=11 FN=24 FP=11 glitch_stops=0 | FN added 10
+ok   glitch_veto_acceptance
+ok   conf_read_regular_files_only
+177 checks passed, 0 failed
+
+== test_forecaster forecaster/tests/gbm_parity.txt ../corpus/out ==
+  qs_gbm_check: ok; 200 trees, depth <= 3, 2586 nodes, version 1, training c4394c13d5ebf419..., source 440e235fa6b1e29c...
+ok   gbm_table_check
+  gbm parity: 199 rows (17 with NaN, 3 with +-inf), max |C - onnxruntime| = 5.07e-07 (row 68), 0 over 1e-5
+ok   gbm_parity_vs_onnxruntime
+  host timing (gcc -O2, includes 2 clock reads per call): mean 2276 ns, worst 90310 ns per prediction over 39800 calls; bound 600 comparisons
+ok   gbm_timing
+ok   trigger_before_warmup_reports_none
+  synthetic burst: est_mmi 5.73 (log10 PGA 1.980) level 2, window 3.00 s, Pd 16.404 cm tau_c 5.52 s
+ok   synthetic_escalation_rules
+ok   synthetic_late_reader_unknown_station_timeout
+ok   excluded_window_no_estimate_no_escalation
+ok   rescan_only_when_no_event
+  ridgecrest (defaults): decisions=1 max_level=2 (without AI 2) escalations sent=0 accepted=0
+    forecast ev1 CI.LRL: gbm-c v1 (ok) est_mmi -0.05 level 0 log10_pga -1.183 Pd 0.0076 cm tau_c 5.38 s; trigger t0+23.70 s, window 3.00 s, sent 3.000 s after the trigger sample; decided 0 escalated 0
+    forecast ev2 CI.SRT: gbm-c v1 (ok) est_mmi 5.67 level 2 log10_pga 1.965 Pd 0.3751 cm tau_c 1.84 s; trigger t0+33.24 s, window 3.00 s, sent 2.960 s after the trigger sample; decided 2 escalated 0
+    decided ev2 at CI.SRT: t_trigger = the detector's QS_ST_TRIGGER t_ns (t0+33.24 s)
+ok   ridgecrest_forecast_window_and_timing
+  ridgecrest detector mmi_stop=7, forecaster default: decisions=2 max_level=2 (without AI 1) escalations sent=1 accepted=1
+    forecast ev1 CI.LRL: gbm-c v1 (ok) est_mmi -0.05 level 0 log10_pga -1.183 Pd 0.0076 cm tau_c 5.38 s; trigger t0+23.70 s, window 3.00 s, sent 3.000 s after the trigger sample; decided 0 escalated 0
+    forecast ev2 CI.SRT: gbm-c v1 (ok) est_mmi 5.67 level 2 log10_pga 1.965 Pd 0.3751 cm tau_c 1.84 s; trigger t0+33.24 s, window 3.00 s, sent 2.960 s after the trigger sample; decided 1 escalated 1
+ok   level1_decision_model_stop_escalates_after_decision
+ok   model_says_level1_no_escalation
+  ridgecrest detector mmi_stop=7, 0.2 s gap in the trigger station's window: decisions=1 max_level=1 (without AI 1) escalations sent=0 accepted=0
+    forecast ev1 CI.LRL: gbm-c v1 (ok) est_mmi -0.05 level 0 log10_pga -1.183 Pd 0.0076 cm tau_c 5.38 s; trigger t0+23.70 s, window 3.00 s, sent 3.000 s after the trigger sample; decided 0 escalated 0
+    forecast ev2 CI.SRT: none (gap) est_mmi nan level 0 log10_pga nan Pd 0.4064 cm tau_c 2.27 s; trigger t0+33.24 s, window 3.20 s, sent 3.160 s after the trigger sample; decided 1 escalated 0
+ok   gap_in_window_no_estimate
+  ridgecrest detector mmi_stop=7, DECISION pulse 2 s late: decisions=2 max_level=2 (without AI 1) escalations sent=1 accepted=1
+    forecast ev1 CI.LRL: gbm-c v1 (ok) est_mmi -0.05 level 0 log10_pga -1.183 Pd 0.0076 cm tau_c 5.38 s; trigger t0+23.70 s, window 3.00 s, sent 3.000 s after the trigger sample; decided 0 escalated 0
+    forecast ev2 CI.SRT: gbm-c v1 (ok) est_mmi 5.67 level 2 log10_pga 1.965 Pd 0.3751 cm tau_c 1.84 s; trigger t0+33.24 s, window 3.00 s, sent 2.960 s after the trigger sample; decided 0 escalated 0
+    forecast ev2 CI.SRT: gbm-c v1 (ok) est_mmi 5.67 level 2 log10_pga 1.965 Pd 0.3751 cm tau_c 1.84 s; trigger t0+33.24 s, window 3.00 s, sent 4.960 s after the trigger sample; decided 1 escalated 1
+ok   decision_after_forecast_escalates_on_arrival
+ok   wrong_seq_decision_ignored
+  ridgecrest, trigger station silent 1.5 s into its window: decisions=1 max_level=2 (without AI 2) escalations sent=0 accepted=0
+    forecast ev1 CI.LRL: gbm-c v1 (ok) est_mmi -0.05 level 0 log10_pga -1.183 Pd 0.0076 cm tau_c 5.38 s; trigger t0+23.70 s, window 3.00 s, sent 3.000 s after the trigger sample; decided 0 escalated 0
+    forecast ev2 CI.SRT: tau_c-pd fallback (timeout) est_mmi 4.12 level 2 log10_pga nan Pd 0.0466 cm tau_c 0.72 s; trigger t0+33.24 s, window 1.55 s, sent 3.960 s after the trigger sample; decided 0 escalated 0
+    timeout status 4.00 s after the TRIGGER pulse
+ok   timeout_when_station_stops
+  validation (dense defaults, 73 events, 0 missing on disk):
+    detector alone:        TP=16 FN=2 FP=3 TN=52 (level-1 decisions: 12)
+    with the forecaster:   TP=17 FN=1 FP=4 TN=51
+    escalations sent 4, accepted 4 events, of which true stops 3; FN->TP 1, TN->FP 1
+    escalated: scedc-38583335(no_stop) strong-ncedc-71863625(stop, detector stops later) strong-ncedc-71508850(stop) strong-ncedc-73291880(stop, detector stops later)
+    escalation stopped 0.30 s before the detector's own level-2 decision
+    escalation stopped 0.30 s before the detector's own level-2 decision
+    forecasts for the decided (else first) event: gbm 52, fallback 0, none 2; forecaster-alone stop call TP=15 FN=3 FP=6 TN=28 over 52 events with an estimate
+    forecast sent after the trigger sample: mean 2.960 s, max 3.000 s (n 52)
+ok   validation_escalation_table
+ok   settings_deferred_during_event
+96 checks passed, 0 failed
+
+== Validation, 73 real events, dense mode (2 of 3 stations vote) ==
+                                       TP   FN   FP   TN
+  detector alone (host)                16    2    3   52
+  with the forecaster (host)           17    1    4   51
+  with the forecaster (QNX 8.0 run)    17    1    4   51  evidence/validation/run-mxk9dw4f-b7323c.json
+  events missing on disk: 0
+  host = QNX: same counts
+QUICK CHECK OK 5e9bf49
