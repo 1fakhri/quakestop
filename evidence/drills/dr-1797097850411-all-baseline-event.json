@@ -1,0 +1,94 @@
+{
+  "id": "ev-1797097579091-5c64e0",
+  "source": "replay",
+  "corpus_id": "hero-ridgecrest-38457511",
+  "started_at": 1797097579091,
+  "picks": [
+    {
+      "station": "CI.SRT",
+      "t": "1797097579091401347"
+    },
+    {
+      "station": "CI.LRL",
+      "t": "1797097581501401347"
+    },
+    {
+      "station": "CI.WBM",
+      "t": "1797097581941401347"
+    }
+  ],
+  "vote": {
+    "k": 2,
+    "n": 3,
+    "stations": [
+      "CI.SRT",
+      "CI.LRL"
+    ]
+  },
+  "forecast": [
+    {
+      "model": "gbm-c v1",
+      "est_mmi": 5.67,
+      "level": 2,
+      "station": "CI.SRT",
+      "changed": false,
+      "t": "1797097582052340759"
+    }
+  ],
+  "decision": {
+    "t": "1797097582052207892",
+    "mode": "vote",
+    "level": 2,
+    "intensity": 6.26
+  },
+  "commands": [
+    {
+      "asset_id": "T1",
+      "t_cmd": "1797097582052243941",
+      "t_safe": "1797097604274466323"
+    },
+    {
+      "asset_id": "T2",
+      "t_cmd": "1797097582052266729",
+      "t_safe": "1797097604274488839"
+    },
+    {
+      "asset_id": "E-CEN",
+      "t_cmd": "1797097582052274492",
+      "t_safe": "1797097586023413435"
+    },
+    {
+      "asset_id": "X-CEN",
+      "t_cmd": "1797097582052284484",
+      "t_safe": "1797097583052284378"
+    },
+    {
+      "asset_id": "D-CEN",
+      "t_cmd": "1797097582052289717",
+      "t_safe": "1797097582552289577"
+    }
+  ],
+  "budget": {
+    "wave_s": 3.24,
+    "link_ms": 0.8,
+    "vote_s": 2.961,
+    "decide_to_cmd_us": {
+      "T1": 36,
+      "T2": 59,
+      "E-CEN": 67,
+      "X-CEN": 77,
+      "D-CEN": 82
+    },
+    "decide_to_cmd_us_worst": 82,
+    "warning_s": 0.759
+  },
+  "health_flags": [],
+  "final_level": 2,
+  "escalated_by_ai": false,
+  "mode_fallback": false,
+  "settings_rev": 0,
+  "label": "stop",
+  "mag": 7.1,
+  "name": "Ridgecrest",
+  "site_mode": "fixed"
+}

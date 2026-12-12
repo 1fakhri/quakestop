@@ -1,0 +1,13 @@
+smoke-api: bridge 127.0.0.1:4311, statusd connected (boot 5c64e0, 5 assets, 3 stations)
+-- replay hero-ridgecrest-38457511 through POST /api/commands
+  ok   replay ran: start and end lines (154 s)
+  ok   decision level 2 (event ev-1797097579091-5c64e0, mode vote, est_mmi 6.26)
+  ok   train(s) at 0 km/h after the decision: T1, T2 (of 2 trains)
+  ok   budget stored with event ev-1797097579091-5c64e0: wave_s 3.24, vote_s 2.961, 5 assets, worst decide-to-command 82 us, warning_s 0.759
+-- replay hero-napa-72282711 (labelled no_stop) through POST /api/commands
+  ok   hero-napa-72282711: no stop (highest decision level 1)
+-- drill all through POST /api/commands (a clean baseline replay, then the faulted one)
+  ok   drill all: pass, same decision as the baseline (level 2=2, dt +0.0 ms, 5/5 safe, rst fc=1 T2=1; baseline reused)
+  ok   drill all: the console can compare event ev-1797097579091-5c64e0 (baseline) with ev-1797097886991-5c64e0 (drilled)
+  ok   drill all: every asset safe in the drilled event record, 5/5 (T1 safe, T2 safe, E-CEN safe, X-CEN safe, D-CEN safe)
+smoke-api: 0 failed

@@ -2,14 +2,27 @@
 
 Raw output captured on a real QNX 8.0 target. Nothing here is edited by hand.
 
-## Latest results (2026-12-12)
+## Latest results (2026-12-12, after the priority fix 9232ba5)
 
 | What | Result | File |
 |---|---|---|
-| On-target smoke, all six sections | `== 180 passed, 0 failed, 0 known discrepancies ==` | `smoke/target_smoke-20261212T154546Z.log` |
-| Console smoke (stop, no-stop, drill) | `smoke-api: 0 failed` | `smoke/smoke-api-20261212T162637Z.log` |
+| On-target smoke, all six sections | `== 196 passed, 0 failed, 0 known discrepancies ==` | `smoke/target_smoke-20261212T172009Z.log` |
+| Console smoke (stop, no-stop, drill) | `smoke-api: 0 failed` (the drill's event record 5/5 safe) | `smoke/smoke-api-20261212T174827Z.log` |
 | Validation, 73 real events on QNX | stop correct 17, missed 1, false stop 4, no-stop correct 51 | `validation/run-mxk9dw4f-b7323c.json` |
-| Drill "all four faults in one earthquake" | pass: same decision (stop), 1.7 ms apart | `drills/dr-1797092975476-all.json` |
+| Drill "all four faults in one earthquake" | pass: same decision (stop), 0.05 ms apart, 5/5 safe in the event record; the killed T2 resumed its stop 166 ms after its kill | `drills/dr-1797097850411-all.json` |
+
+## smoke/ and drills/ after the priority fix (2026-12-12, build 9232ba5)
+
+The fix: every thread of a stop-path process (station_rm, detector, replayer, asset_ctl, supervisor) now runs above the non-root ceiling 63. Log, qs_link and helper threads moved to 64, and station_rm's pool threads go back to 68 before every receive (docs/priorities.md, "Every thread, and why"). Same target, image and deploy path as below; the default demo events were deployed with `scripts/run-quakestop.sh --deploy --no-start --no-console`.
+
+| File | What it is | Summary line |
+|---|---|---|
+| `smoke/target_smoke-20261212T172009Z.log` | `sh /data/quakestop/tests/target_smoke.sh` (all six sections), run as root on the target with QuakeStop stopped and the host idle. It has 16 new checks (3d4e34f, e56eaf9): every thread of each stop-path process at ≥ 64 under case H's non-root FIFO 63 spinner, under the cpu_hog drill's FIFO 15 hog, and under a spinner with QuakeStop up; the all drill's SIGKILLed T2 resumed from a snapshot ≤ 2 s old; an asset SIGKILLed under the spinner was reaped and resumed the same way | `== 196 passed, 0 failed, 0 known discrepancies ==` |
+| `smoke/smoke-api-20261212T174827Z.log` | `node scripts/smoke-api.mjs` through the console's API, QuakeStop running: Ridgecrest stops the line, Napa does not, `drill all` passes, and (new check) its drilled event record has every asset safe | `smoke-api: 0 failed` |
+
+- **The same new checks on the build before the fix (d3fa84d's binaries)** all failed: sections 2 and 5 gave `== 69 passed, 15 failed ==`. The failures were link threads at 25, log threads at 10, and station_rm pool threads parked at 18 and 20 (one was a test bug, fixed in e56eaf9). The all drill's T2 started fresh from a snapshot 12.2 s old. An asset SIGKILLed under the spinner was not restarted within 7 s. The console smoke's new check failed with `4/5 assets safe ... T2 NOT safe (commanded 15.1 s after the decision)`. Those logs are not kept here; the run is described in `.superpowers/sdd/plan/prio-fix-report.md`.
+- In the new on-target log: the all drill's T2 resumed from a 168 ms old snapshot. Under the FIFO 63 spinner, the killed asset T1 resumed from a 150 ms old snapshot. Case H decided 2960 ms after the first trigger (case A: 2961 ms), with `hb_late=0`.
+- The `WARN` in §5 is still the image's sshd thread at priority 10 (not QuakeStop's; logged, not a failure).
 
 ## smoke/ runs on 2026-12-12 (build d3fa84d)
 
@@ -42,6 +55,9 @@ The drill is `drill all`, started from the console: the 2019 Ridgecrest M7.1 is 
 | `drills/dr-1797092975476-all.json` | The bridge's drill record: the supervisor's verdict (`pass`, `level 2=2, dt -1.7 ms, 5/5 safe, rst fc=1 T2=1`), the faults the target's own lines showed, and the two events it compares |
 | `drills/dr-1797092975476-all-baseline-event.json` | The clean run's event (ev-1797092704125-eafdbe) |
 | `drills/dr-1797092975476-all-drilled-event.json` | The faulted run's event (ev-1797093012005-eafdbe) |
+| `drills/dr-1797097850411-all.json` | **After the priority fix (9232ba5).** The bridge's drill record: `pass`, `level 2=2, dt +0.0 ms, 5/5 safe, rst fc=1 T2=1` |
+| `drills/dr-1797097850411-all-baseline-event.json` | Its clean run's event (ev-1797097579091-5c64e0): 5/5 safe |
+| `drills/dr-1797097850411-all-drilled-event.json` | Its faulted run's event (ev-1797097886991-5c64e0): 5/5 safe, T2 commanded at the decision and safe 22.2 s after it, like the clean run |
 | `drills/before-link-fix-dr-1797092244079-all.json` | The first `drill all` (also a pass, dt +0.2 ms), kept as the record from before the fix. Its baseline link points at the wrong event: an earlier event of the same replay that closed with one trigger and no decision. Fixed in 088da43; the console would have shown "Disputed" for it. |
 
 "Same decision, same time", from the two event records:
@@ -53,7 +69,7 @@ The drill is `drill all`, started from the console: the 2019 Ridgecrest M7.1 is 
 | Decide-to-command (µs, per asset) | T1 221, T2 316, E-CEN 412, X-CEN 460, D-CEN 544 (median 412, worst 544) | T1 56, E-CEN 83, X-CEN 96, D-CEN 109 (median 83, worst 109) |
 | Safe state confirmed in the event record | 5/5 | 4/5 (T2: see below) |
 
-Known issue shown by this drill (not fixed): the killed train controller T2 restarted 12.2 s after its SIGKILL, not 100 ms after. Its restart snapshot was then older than the 2 s limit, so it started fresh instead of resuming its stop. It was commanded again 15.1 s after the decision and reached a safe state (the supervisor counts 5/5). The event record has no T2 command at the decision and no T2 safe time, which is why it shows 4/5. The cause is a QNX scheduling effect: a SIGKILLed process is not reaped until each of its threads has run. The controller's log thread is at priority 10, below the drill's priority-15 CPU hog, so the controller cannot finish dying until the hog stops. On this target a one-thread process at priority 10 took about 4.9 s to disappear after `kill -9` with the hog running, and one at priority 30 took about 0.1 s.
+**Found by this drill, and fixed in 9232ba5.** The table above is the drill from before the fix (dr-1797092975476). The killed train controller T2 restarted 12.2 s after its SIGKILL, not 100 ms after. Its restart snapshot was then older than the 2 s limit, so it started fresh instead of resuming its stop. It was commanded again 15.1 s after the decision and reached a safe state (the supervisor counts 5/5). The event record has no T2 command at the decision and no T2 safe time, which is why it shows 4/5. The cause is a QNX scheduling effect: a SIGKILLed process is not reaped until each of its threads has run. The controller's log thread was at priority 10, below the drill's priority-15 CPU hog, so the controller could not finish dying until the hog stopped. On this target a one-thread process at priority 10 took about 4.9 s to disappear after `kill -9` with the hog running, and one at priority 30 took about 0.1 s. The fix puts every thread of the stop-path processes above 63 (docs/priorities.md). In the drill after it (dr-1797097850411), T2 was killed mid-braking, resumed from a 166 ms old snapshot with its stop command, and reached its safe state 22.2 s after the decision, as in the clean run. The event record shows 5/5 safe, the two decisions are 0.05 ms apart (2.9608 s from the first trigger in both), and decide-to-command was median 111 / worst 168 µs over all 5 assets.
 
 ## smoke/ (captured 2026-12-10, 19:45–20:05 UTC)
 
