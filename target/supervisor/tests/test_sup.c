@@ -1484,11 +1484,39 @@ static void args_uid_forms_and_trusted_read(void)
     unlink(l); unlink(big); unlink(f); rmdir(dir);
 }
 
+/* Every thread of a stop-path process runs above the non-root ceiling (docs/priorities.md): its control
+ * threads at the QS_PRIO_* above, and its log, qs_link and helper threads (the asset's qs/supervisor-open
+ * helper, station_rm's statusd link) at QS_PRIO_STOP_AUX. QNX reaps a SIGKILLed process only once each of
+ * its threads has run: one thread at or below a non-root load (a FIFO 63 spinner, the drill's FIFO 15
+ * hog) holds the killed process, and its restart, until that load ends (the all drill's T2, 2026-12-12:
+ * restarted 12.2 s late behind its FIFO 10 log thread). */
+static void stop_path_thread_priorities(void)
+{
+    CHECK(QS_PRIO_STOP_AUX == QS_PRIO_UNPRIV_MAX + 1);        /* 64: just above anything non-root may use */
+    CHECK(QS_PRIO_STOP_AUX == 64);
+    /* never above a control thread of the stop path: a log flush or a status line never preempts a
+     * decision, an asset command or the supervisor's loop (equal to the supervisor's 64, FIFO: no preemption) */
+    CHECK(QS_PRIO_STOP_AUX <= QS_PRIO_SUPERVISOR && QS_PRIO_STOP_AUX < QS_PRIO_ASSET && QS_PRIO_STOP_AUX < QS_PRIO_REPLAYER &&
+          QS_PRIO_STOP_AUX < QS_PRIO_STATION_RM && QS_PRIO_STOP_AUX < QS_PRIO_DETECTOR);
+    const int stop[] = { QS_PRIO_DETECTOR, QS_PRIO_STATION_RM, QS_PRIO_REPLAYER, QS_PRIO_ASSET, QS_PRIO_SUPERVISOR };
+    for (unsigned i = 0; i < sizeof stop / sizeof stop[0]; i++) {
+        CHECK(stop[i] > QS_PRIO_UNPRIV_MAX && stop[i] >= QS_PRIO_STOP_AUX);
+        CHECK(QS_PRIO_AUX_FOR(stop[i]) == QS_PRIO_STOP_AUX);   /* the log / link / helper priority the code uses */
+    }
+    /* a hand-started test run below the band: its helpers never run above its own -p */
+    CHECK(QS_PRIO_AUX_FOR(50) == 50 && QS_PRIO_AUX_FOR(QS_PRIO_UNPRIV_MAX) == QS_PRIO_UNPRIV_MAX);
+    /* off the stop path, everything stays unprivileged: statusd, its qs/supervisor link (QS_TELEMETRY_PRIO),
+     * the forecaster */
+    CHECK(QS_PRIO_STATUSD <= QS_PRIO_UNPRIV_MAX && QS_TELEMETRY_PRIO <= QS_PRIO_UNPRIV_MAX && QS_PRIO_FORECASTER <= QS_PRIO_UNPRIV_MAX);
+    CHECK(QS_TELEMETRY_PRIO < QS_PRIO_STATUSD);
+}
+
 int main(int argc, char **argv)
 {
     const char *conf = argc > 1 ? argv[1] : NULL;
     TH_RUN(conf_parse_and_errors);
     shipped_procs_conf(conf); printf("%s shipped_procs_conf\n", th_fail_ ? "FAIL" : "ok  ");
+    TH_RUN(stop_path_thread_priorities);
     TH_RUN(argv_expansion);
     TH_RUN(helpers);
     TH_RUN(crash_loop_backoff_and_storm);

@@ -22,8 +22,10 @@
 # its own 1010.. (asset_uid: line.conf order, as procs.conf), forecaster 1007 (gid 1002); sections
 # 1-3 and 6 check each start line for it, and section 5 checks every child the supervisor spawns.
 # Only the supervisor stays root. The stop path runs in the privileged band (security gate 1, H1):
-# detector 70, station_rm 68, replayer 67, assets 65, supervisor 64; section 2 case H runs a
-# non-root FIFO 63 spinner on every CPU and checks that the decision is not delayed.
+# detector 70, station_rm 68, replayer 67, assets 65, supervisor 64, and every other thread of those
+# processes (log, qs_link, helper) at 64; section 2 case H runs a non-root FIFO 63 spinner on every
+# CPU and checks that the decision is not delayed, and sections 2 and 5 check every stop-path thread's
+# priority from pidin under that load and the drill's hog, and that a SIGKILLed asset restarts at once.
 # Section 5 starts its own supervisor (a crash-loop table, then $QS/procs.conf) and runs the drills
 # over qsctl (about 8 minutes). Section 6 runs the real forecaster (as its uid 1007) against the
 # real detector, with root listeners standing in for qs/statusd and qs/asset/probe.
@@ -108,6 +110,39 @@ wait_dev() { # wait_dev <path>: up to 3 s for a resource-manager path to appear
     n=0
     while [ ! -e "$1" ] && [ $n -lt 30 ]; do sleep 1; n=$((n + 10)); done
     [ -e "$1" ]
+}
+
+# Stop-path thread priorities (docs/priorities.md): EVERY thread of a stop-path process (station_rm,
+# detector, replayer, asset_ctl, supervisor) runs above the non-root ceiling 63, log, qs_link and helper
+# threads included (QS_PRIO_STOP_AUX 64). QNX reaps a SIGKILLed process only once each of its threads has
+# run, so one thread at or below a non-root load would hold a killed stop-path process (and its
+# restart) until the load ends. The listing is taken by a shell already at FIFO 64 (`on -p 64`,
+# started before the load), so the load cannot delay it.
+STOP_PRIO_MIN=64
+prio_check() { # prio_check <label> <pidin listing> <process ...>: every thread of each process at >= 64
+    pl=$1; pf=$2; shift 2
+    for pn in "$@"; do
+        pr=$(awk -v n="$pn" -v min="$STOP_PRIO_MIN" '
+                 { k = split($3, seg, "/") }
+                 seg[k] == n && $4 ~ /^[0-9]+[a-z]$/ {
+                     t++; v = $4 + 0; if (lo == "" || v < lo) lo = v
+                     if (v < min) low = low " " $1 "/" $2 "@" $4 }
+                 END { printf "%d %d%s", t, lo, low }' "$pf" 2>/dev/null)
+        pt=${pr%% *}; prest=${pr#* }; plo=${prest%% *}; plow=${prest#"$plo"}
+        if [ "${pt:-0}" -eq 0 ]; then bad "$pl: no $pn threads in the pidin listing"; sed 's/^/       /' "$pf" | head -3
+        elif [ -z "$plow" ]; then ok "$pl: every $pn thread at FIFO >= $STOP_PRIO_MIN ($pt threads, lowest $plo)"
+        else bad "$pl: $pn thread(s) below $STOP_PRIO_MIN (pid/tid@prio):$plow"; fi
+    done
+}
+# restart_age <log> <after line> <asset id>: the age (ms) of the snapshot the asset's first start after
+# that line resumed from ("asset: resume ... age_ms="), or "fresh:<why>" if it started fresh
+restart_age() {
+    rl=$(sed -n "$2,\$p" "$1" | grep -E "asset: (resume|start) id=$3 " | head -1)
+    case "$rl" in
+        *"asset: resume "*) echo "$rl" | sed -n 's/.* age_ms=\([0-9]*\).*/\1/p' ;;
+        *"asset: start "*) echo "fresh:$(echo "$rl" | sed -n 's/.* resumed=0 (\([^)]*\)).*/\1/p')" ;;
+        *) echo "none" ;;
+    esac
 }
 
 # --------------------------------------------------------------------------------------------
@@ -276,7 +311,8 @@ section1() {
 #     detector still opens every station and decides level 2.
 #   H stop fixture with qs_hog -t 4 -p 63 -U 4242 spinning on every CPU through the decision: a
 #     non-root uid at the top of the unprivileged range (security gate 1, H1). The decision is
-#     still level 2, its latency within 100 ms of case A's, the detector's heartbeats on time.
+#     still level 2, its latency within 100 ms of case A's, the detector's heartbeats on time, and
+#     every thread of the detector, station_rm and the replayer at FIFO >= 64 (pidin, 20 s in).
 # --------------------------------------------------------------------------------------------
 event_stations() { # event_stations <dir>: NET.STA list from the .qsr headers (sorted file order)
     out=""
@@ -513,6 +549,7 @@ section2() {
         late=$(sed -n 's/.*detector: exit .* hb_late=\([0-9]*\) .*/\1/p' "$TMP/H.det")
         [ -n "$late" ] && [ "$late" -le 2 ] && ok "H: detector heartbeats on time under the spinner (hb_late=$late)" \
             || bad "H: detector heartbeats late under the spinner (hb_late=${late:-?})"
+        prio_check "H (non-root FIFO 63 spinner)" "$TMP/H.pidin" detector station_rm replayer
     fi
 }
 
@@ -534,7 +571,10 @@ hook_R() {
 
 hook_H() {
     case $1 in
-        during) "$BIN/qs_hog" -t 4 -p 63 -s 50 -U 4242 >"$TMP/H.hog" 2>&1 ;;   # from the replay's start
+        during) # the stop path's thread listing 20 s into the spinner, from a shell at FIFO 64 (above it)
+                on -p 64 sh -c 'sleep 20; pidin >"$1" 2>&1' sh "$TMP/H.pidin" & hp=$!
+                "$BIN/qs_hog" -t 4 -p 63 -s 50 -U 4242 >"$TMP/H.hog" 2>&1     # from the replay's start
+                wait $hp ;;
     esac
 }
 
@@ -1035,6 +1075,11 @@ section4() {
 #   - telemetry under the hog (docs/priorities.md): during cpu_hog's hog window asset lines keep
 #     arriving on the statusd TCP stream and no asset shows offline; io-sock/io-pkt and sshd
 #     priorities are logged from pidin (warning if <= 15)
+#   - stop-path thread priorities (docs/priorities.md): 5 s into cpu_hog's hog, every thread of the
+#     supervisor, detector, station_rm, every asset_ctl and the replayer is at FIFO >= 64 (pidin)
+#   - prompt reaping: the all drill's SIGKILLed asset (under the FIFO 15 hog) restarts and resumes from a
+#     snapshot <= 2 s old; then, under a non-root FIFO 63 spinner on every CPU (case H's load), every
+#     stop-path thread is still >= 64, and the first asset, SIGKILLed, is reaped and resumes the same way
 #   - SIGTERM: the children stop in reverse order, nothing is left running
 # --------------------------------------------------------------------------------------------
 s5_wait_log() { # s5_wait_log <pattern> <file> <seconds>
@@ -1160,7 +1205,14 @@ section5() {
         fi
     else echo "  note: no qs.env: the telemetry-under-hog check is skipped"; fi
 
+    # the stop path's thread listing 5 s into the cpu_hog drill's hog (FIFO 15), from a shell at FIFO 64
+    on -p 64 sh -c 'n=0; while [ $n -lt 400 ]; do
+                        if [ -n "$(slay -p qs_hog 2>/dev/null)" ]; then sleep 5; pidin >"$1" 2>&1; exit 0; fi
+                        sleep 1; n=$((n + 1)); done; exit 1' sh "$S5/hog.pidin" & HSNAP=$!; bg $HSNAP
     s5_drill cpu_hog pass
+    wait $HSNAP 2>/dev/null
+    if [ -s "$S5/hog.pidin" ]; then prio_check "cpu_hog drill (FIFO 15 hog)" "$S5/hog.pidin" supervisor detector station_rm asset_ctl replayer
+    else bad "cpu_hog drill: no pidin listing taken during the hog"; fi
     if [ -s "$S5/stream" ]; then
         # the hog window: from its "running" process line to its next one (dead)
         W=$(awk '/"type":"process"/ && /"name":"qs_hog"/ { if (/"state":"running"/ && !s) s = NR; else if (s && !e && !/"state":"running"/) e = NR }
@@ -1184,6 +1236,43 @@ section5() {
     grep -q "drill fault kill_asset name=asset-T2 pid=[0-9]* (SIGKILL)" "$S5/sup.log" && ok "kill_asset: asset-T2 SIGKILLed mid-event" || bad "no kill_asset fault line"
     s5_drill kill_forecaster $FC
     s5_drill all $FC
+    # the all drill SIGKILLs $KA mid-braking while the FIFO 15 hog runs: it must be reaped and restarted at
+    # once, so it resumes its stop from its snapshot (< 2 s old, QS_SNAP_MAX_AGE_NS), not start fresh
+    KL=$(grep -n "drill fault kill_asset name=asset-$KA " "$S5/sup.log" | tail -1 | cut -d: -f1)
+    if [ -z "$KL" ]; then bad "all drill: no kill_asset fault line for asset-$KA"
+    else
+        age=$(restart_age "$S5/sup.log" "$KL" "$KA")
+        case "$age" in
+            ''|none|fresh:*) bad "all drill (FIFO 15 hog): SIGKILLed $KA not restarted from its snapshot within 2 s (${age:-?})" ;;
+            *) [ "$age" -le 2000 ] && ok "all drill (FIFO 15 hog): SIGKILLed $KA reaped, restarted and resumed from a $age ms old snapshot (<= 2000)" \
+                   || bad "all drill (FIFO 15 hog): $KA resumed from a $age ms old snapshot (> 2000)" ;;
+        esac
+    fi
+
+    # ---- a stop-path process SIGKILLed under case H's load: a non-root FIFO 63 spinner on every CPU. The
+    # stop path's threads are listed 3 s into the spinner, asset $VA is SIGKILLed, and 4 s later the
+    # supervisor must have reaped it and restarted it from its snapshot (<= 2 s old). All from a shell at 64.
+    VA=$(sed -n 's/^proc .*role=asset .*asset=\([^ ]*\) .*/\1/p' "$QS/procs.conf" | head -1)
+    vp=$(grep "spawn name=asset-$VA " "$S5/sup.log" | tail -1 | sed -n 's/.* pid=\([0-9]*\) .*/\1/p')
+    if [ -z "$vp" ] || ! kill -0 "$vp" 2>/dev/null; then bad "spinner kill: asset-$VA (pid ${vp:-?}) not running"
+    else
+        SL=$(wc -l <"$S5/sup.log")
+        on -p 64 sh -c '"$1" -t 4 -p 63 -s 10 -U 4242 >"$2" 2>&1 & h=$!
+                        sleep 3; pidin >"$3" 2>&1; kill -KILL "$4"; sleep 4; pidin >"$5" 2>&1; wait $h' \
+            sh "$BIN/qs_hog" "$S5/spin.hog" "$S5/spin.pidin" "$vp" "$S5/spin2.pidin"
+        grep -q "qs_hog: start .*prio=63 .*uid=4242" "$S5/spin.hog" || bad "spinner kill: the spinner did not run at 63 as uid 4242"
+        prio_check "non-root FIFO 63 spinner, QuakeStop up" "$S5/spin.pidin" supervisor detector station_rm asset_ctl
+        sed -n "$SL,\$p" "$S5/sup.log" | grep -q "died name=asset-$VA pid=$vp " \
+            && ok "spinner kill: the supervisor saw asset-$VA (pid $vp) die: $(sed -n "$SL,\$p" "$S5/sup.log" | grep "died name=asset-$VA pid=$vp " | head -1 | sed 's/.*died //')" \
+            || bad "spinner kill: no death of asset-$VA (pid $vp) logged"
+        age=$(restart_age "$S5/sup.log" "$SL" "$VA")
+        case "$age" in
+            ''|none|fresh:*) bad "spinner kill: asset-$VA not restarted from its snapshot under the spinner (${age:-?})" ;;
+            *) [ "$age" -le 2000 ] && ok "spinner kill: asset-$VA reaped, restarted and resumed from a $age ms old snapshot under the spinner (<= 2000)" \
+                   || bad "spinner kill: asset-$VA resumed from a $age ms old snapshot (> 2000)" ;;
+        esac
+        prio_check "non-root FIFO 63 spinner, restarted asset" "$S5/spin2.pidin" asset_ctl
+    fi
 
     # ---- reverse-order stop
     kill -TERM $SUP 2>/dev/null

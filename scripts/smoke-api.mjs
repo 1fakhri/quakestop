@@ -21,7 +21,9 @@
 //   no-stop event (default hero-napa-72282711; "" skips it): the replay ran and no decision reached level 2
 //   drill (default all): the bridge's drill record (from the supervisor's end line) says pass, its detail
 //     starts "level 2=2" (the same decision as the clean baseline) with |dt| <= 20 ms (QS_DRILL_DT_MAX_NS,
-//     target/supervisor/sup_core.h), and it links the baseline and drilled events for the console's comparison
+//     target/supervisor/sup_core.h), and it links the baseline and drilled events for the console's comparison;
+//     the drilled (faulted) event's stored record has every asset of the hello commanded and safe (t_safe set):
+//     a controller the drill kills must restart at once and resume its stop (docs/priorities.md)
 // The bridge connected to the dev fake target (hello source "dev-fixture") is refused unless
 // --allow-dev-fixture: that is for testing this script, never a smoke result.
 // The token is never read or sent: the session comes from the launch secret, which is never printed.
@@ -269,6 +271,31 @@ if (opt.drill) {
       else bad(`drill ${opt.drill}: ${d.status} (${d.detail ?? d.lost_reason ?? "no detail"})`);
       if (d.link && "baseline_id" in d.link) ok(`drill ${opt.drill}: the console can compare event ${d.link.baseline_id} (baseline) with ${d.link.drilled_id} (drilled)`);
       else bad(`drill ${opt.drill}: no baseline/drilled event pair for the console's comparison (${d.link?.error ?? "no link"})`);
+      // every asset safe in the faulted run's stored event record: a command at the decision and a safe time.
+      // A controller killed mid-stop (kill_asset, all) must be reaped and restarted at once, so it resumes its
+      // stop from its snapshot instead of starting fresh and being re-commanded later (docs/priorities.md).
+      if (d.link?.drilled_id) {
+        let ev = null;
+        try {
+          const evs = await getJson("/api/events?limit=50");
+          ev = (Array.isArray(evs) ? evs : evs.events ?? []).find((e) => e.id === d.link.drilled_id) ?? null;
+        } catch (e) { bad(`GET /api/events: ${e.message}`); }
+        if (!ev) bad(`drill ${opt.drill}: drilled event ${d.link.drilled_id} not in GET /api/events`);
+        else {
+          const ids = (hello?.assets ?? []).map((a) => a.id);
+          const cmds = new Map((ev.commands ?? []).map((c) => [c.asset_id, c]));
+          const tDec = ev.decision?.t ? BigInt(ev.decision.t) : null;
+          const per = ids.map((id) => {
+            const c = cmds.get(id);
+            if (!c) return `${id} no command`;
+            const lag = tDec !== null && c.t_cmd ? Number(BigInt(c.t_cmd) - tDec) / 1e6 : null;
+            return `${id} ${c.t_safe ? "safe" : "NOT safe"}${lag !== null && lag > 1000 ? ` (commanded ${(lag / 1000).toFixed(1)} s after the decision)` : ""}`;
+          });
+          const safe = ids.filter((id) => cmds.get(id)?.t_safe).length;
+          if (ids.length > 0 && safe === ids.length) ok(`drill ${opt.drill}: every asset safe in the drilled event record, ${safe}/${ids.length} (${per.join(", ")})`);
+          else bad(`drill ${opt.drill}: ${safe}/${ids.length} assets safe in the drilled event record ${ev.id} (${per.join(", ")})`);
+        }
+      }
     }
   }
 }
