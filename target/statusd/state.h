@@ -11,8 +11,12 @@
  * During a replay it closes at the replay's END/ABORT (or when the detector opens another event);
  * outside a replay it closes at the detector's QS_DN_EVENT_END. Closing emits the final budget, then
  * the event (also kept in a ring of the last 32, resent after hello); at a replay end the core then
- * emits `replay {phase:"end"}`, so the order is budget -> event -> replay end. Messages of an event
- * that already closed (same event_seq) are counted and dropped.
+ * emits `replay {phase:"end"}`, so the order is budget -> event -> replay end. A detector event is
+ * named by its event_seq AND event_ns (the detector restarts for every replay, so its seq starts at 1
+ * again): messages of one of the last QS_SD_RING closed events (same seq and event_ns) are counted and
+ * dropped; a message with the open event's seq but another event_ns is a new event (a restarted
+ * detector), which closes the open one; a trigger or decision with event_ns 0 that names no open event
+ * is counted and dropped (it cannot be told from a late one).
  *
  * Budget (per event): wave_s = first trigger (the first P pick, normally the nearest station) -
  * origin; link_ms = t_arrival - t_origin of the first-picked station's packets (measured by the wave
@@ -169,6 +173,9 @@ typedef struct {
     uint32_t closed_seq;         /* last closed detector event (its late messages are dropped) ... */
     uint64_t closed_ns;          /* ... identified by seq AND event_ns: the supervisor restarts the
                                   * detector for every replay, so its seq starts at 1 again each time */
+    uint32_t closed_hist_seq[QS_SD_RING];   /* the last QS_SD_RING closed events (seq, event_ns), */
+    uint64_t closed_hist_ns[QS_SD_RING];    /* so an older one's late message is dropped too */
+    int      closed_hist_next, closed_hist_n;
     qs_sd_event_t ev;
     /* replay / drill */
     int      replay_active;

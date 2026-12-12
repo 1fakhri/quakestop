@@ -593,6 +593,13 @@ static void back_to_back_replays_restart_the_detector_seq(void)
     CHECK(d > t && strstr(cap_line(d), "\"level\":2") && strstr(cap_line(d), want));
     CHECK(sd.ev.open && sd.ev.seq == 1 && sd.ev.event_ns == tb && sd.level == 2);
     CHECK(sd.n_late == 1);                       /* nothing of B was dropped */
+    /* a late message of A (seq 1, A's event_ns) while B (seq 1) is open: dropped, not merged into B */
+    n = cap_n;
+    int npick = sd.ev.npick;
+    qs_trigger_status_t al = trig_msg(2, ta + MS(900), ta, 1, 5.5f, 0);
+    SEND(al, tb + MS(3001));
+    CHECK(cap_n == n && sd.n_late == 2 && sd.ev.npick == npick && sd.ev.event_ns == tb);
+    sd.n_late = 1;                               /* the checks below count from B's own */
     re = replay_msg(QS_REPLAY_END, b0 + MS(150000));
     SEND(re, b0 + MS(150000));
     int e = cap_find("\"phase\":\"end\"", from);
@@ -601,6 +608,57 @@ static void back_to_back_replays_restart_the_detector_seq(void)
     n = cap_n;
     SEND(bd, b0 + MS(150001));
     CHECK(cap_n == n && sd.n_late == 2);
+}
+
+/* Event identity is (seq, event_ns) for the open event too, and for the last QS_SD_RING closed ones. */
+static void event_identity_seq_and_ns(void)
+{
+    /* a detector that restarts mid-event (live): its new event 1 is not merged into the open event 1 */
+    setup();
+    uint64_t x = W0, y = W0 + MS(4000);
+    qs_trigger_status_t tx = trig_msg(0, x, x, 1, 6, 1);
+    SEND(tx, x);
+    qs_decision_status_t dx = dec_msg(1, 0, x + MS(2900), x, 1, QS_DMODE_VOTE);
+    SEND(dx, x + MS(2900));
+    char idx[80], idy[80];
+    qs_sd_event_id(BOOT, x, idx, sizeof idx);
+    qs_sd_event_id(BOOT, y, idy, sizeof idy);
+    int from = cap_n;
+    qs_trigger_status_t ty = trig_msg(1, y, y, 1, 6, 1);
+    SEND(ty, y);
+    int ev = cap_find("\"type\":\"event\"", from);
+    CHECK(ev >= from && strstr(cap_line(ev), idx) != NULL);              /* X closed with its own line */
+    int t = cap_find("\"type\":\"trigger\"", from);
+    CHECK(t > ev && strstr(cap_line(t), idy) != NULL);                   /* Y opened under its own id */
+    CHECK(sd.ev.open && sd.ev.seq == 1 && sd.ev.event_ns == y && sd.ev.npick == 1 && sd.level == 0);
+    /* X's late decision now: dropped, Y unchanged */
+    int n = cap_n;
+    SEND(dx, y + MS(1));
+    CHECK(cap_n == n && sd.n_late == 1 && sd.level == 0 && sd.ev.ndec == 0);
+    /* an EVENT_END of X does not end Y */
+    qs_det_note_t enx = note_msg(QS_DN_EVENT_END, 1, y + MS(2), 1, 0);
+    enx.event_ns = x;
+    SEND(enx, y + MS(2));
+    CHECK(sd.ev.open && !sd.ev.ended && sd.n_late == 2);
+
+    /* event_ns 0 naming no open event: dropped and counted, never a spurious event */
+    setup();
+    qs_trigger_status_t z = trig_msg(0, W0, 0, 3, 6, 1);
+    SEND(z, W0);
+    qs_decision_status_t zd = dec_msg(2, 0, W0 + MS(10), 0, 3, QS_DMODE_VOTE);
+    SEND(zd, W0 + MS(10));
+    CHECK(!sd.ev.open && sd.n_late == 2 && cap_find("\"type\":\"trigger\"", 0) < 0 && cap_find("\"type\":\"decision\"", 0) < 0);
+
+    /* a late message of an OLDER closed event (not the last one) is dropped too */
+    setup();
+    uint64_t a = W0, b = W0 + MS(60000), c = W0 + MS(120000);
+    qs_trigger_status_t ta = trig_msg(0, a, a, 1, 6, 1), tb = trig_msg(0, b, b, 1, 6, 1), tc = trig_msg(0, c, c, 1, 6, 1);
+    SEND(ta, a); SEND(tb, b); SEND(tc, c);                              /* A, B closed; C open */
+    CHECK(sd.ev.open && sd.ev.event_ns == c && sd.closed_ns == b);
+    n = cap_n;
+    qs_decision_status_t da = dec_msg(2, 0, a + MS(2900), a, 1, QS_DMODE_VOTE);
+    SEND(da, c + MS(1));
+    CHECK(cap_n == n && sd.n_late == 1 && sd.ev.open && sd.ev.event_ns == c && sd.level == 0);
 }
 
 static void settings_flow(void)
@@ -967,6 +1025,7 @@ int main(int argc, char **argv)
     TH_RUN(live_event_and_ring_wraps_at_32);
     TH_RUN(new_event_closes_the_open_one);
     TH_RUN(back_to_back_replays_restart_the_detector_seq);
+    TH_RUN(event_identity_seq_and_ns);
     TH_RUN(settings_flow);
     TH_RUN(asset_lines_and_offline);
     TH_RUN(health_lines);

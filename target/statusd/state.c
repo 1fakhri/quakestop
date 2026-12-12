@@ -607,24 +607,41 @@ static void ev_close(qs_sd_t *sd, uint64_t now)
     }
     sd->closed_seq = e->seq;
     sd->closed_ns = e->event_ns;
+    sd->closed_hist_seq[sd->closed_hist_next] = e->seq;
+    sd->closed_hist_ns[sd->closed_hist_next] = e->event_ns;
+    sd->closed_hist_next = (sd->closed_hist_next + 1) % QS_SD_RING;
+    if (sd->closed_hist_n < QS_SD_RING) sd->closed_hist_n++;
     e->open = 0;
     sd->level = 0;
 }
 
-/* A late message of the last closed detector event. The seq alone does not name an event: every
- * replay restarts the detector, whose first event is seq 1 again; event_ns (its first trigger's
- * sample time) tells the closed event 1 from the next replay's. */
-static int ev_closed(const qs_sd_t *sd, uint32_t seq, uint64_t event_ns)
+/* A detector event is (seq, event_ns): the seq alone does not name one, because every replay
+ * restarts the detector, whose first event is seq 1 again; event_ns (its first trigger's sample
+ * time) tells them apart. */
+/* the open event; a message with event_ns 0 (no sender of ours sends one) matches it by seq */
+static int ev_is(const qs_sd_event_t *e, uint32_t seq, uint64_t event_ns)
 {
-    return seq != 0 && seq == sd->closed_seq && event_ns == sd->closed_ns;
+    return e->open && e->seq == seq && (event_ns == 0 || e->event_ns == event_ns);
 }
 
-/* The open event for detector event seq (opening it if needed). -1: that event already closed. */
+/* one of the last QS_SD_RING closed events (its late messages are dropped) */
+static int ev_closed(const qs_sd_t *sd, uint32_t seq, uint64_t event_ns)
+{
+    if (seq == 0) return 0;
+    for (int i = 0; i < sd->closed_hist_n; i++)
+        if (sd->closed_hist_seq[i] == seq && sd->closed_hist_ns[i] == event_ns) return 1;
+    return 0;
+}
+
+/* The open event for detector event (seq, event_ns), opening it if needed (raw event_ns, as sent).
+ * -1: dropped and counted late: a closed event's message, or event_ns 0 naming no open event. Another
+ * event_ns with the open event's seq is a new event (a detector restarted mid-event): the open one
+ * closes first. */
 static int ev_for(qs_sd_t *sd, uint32_t seq, uint64_t event_ns, uint64_t now)
 {
     qs_sd_event_t *e = &sd->ev;
-    if (ev_closed(sd, seq, event_ns) && !(e->open && e->seq == seq)) { sd->n_late++; return -1; }
-    if (e->open && e->seq == seq) return 0;
+    if (ev_is(e, seq, event_ns)) return 0;
+    if (event_ns == 0 || ev_closed(sd, seq, event_ns)) { sd->n_late++; return -1; }
     if (e->open) ev_close(sd, now);
     memset(e, 0, sizeof *e);
     e->open = 1;
@@ -658,7 +675,7 @@ static void on_trigger(qs_sd_t *sd, const qs_trigger_status_t *m, uint64_t now)
 {
     int st = m->source;
     if (st >= sd->n_st) { sd->n_bad++; return; }
-    if (ev_for(sd, m->event_seq, m->event_ns ? m->event_ns : m->t_ns, now) < 0) return;
+    if (ev_for(sd, m->event_seq, m->event_ns, now) < 0) return;
     qs_sd_event_t *e = &sd->ev;
     int dup = 0;
     for (int i = 0; i < e->npick; i++) if (e->pick[i].st == st) dup = 1;
@@ -678,7 +695,7 @@ static void on_trigger(qs_sd_t *sd, const qs_trigger_status_t *m, uint64_t now)
 
 static void on_decision(qs_sd_t *sd, const qs_decision_status_t *d, uint64_t now)
 {
-    if (ev_for(sd, d->event_seq, d->event_ns ? d->event_ns : d->t_ns, now) < 0) return;
+    if (ev_for(sd, d->event_seq, d->event_ns, now) < 0) return;
     qs_sd_event_t *e = &sd->ev;
     int L = d->level < 0 ? 0 : d->level > 2 ? 2 : d->level;
     if (e->ndec == 0) {
@@ -825,12 +842,12 @@ static void on_note(qs_sd_t *sd, const qs_det_note_t *n, uint64_t now)
         return;
     }
     if (n->kind == QS_DN_ESC_ACCEPTED) {
-        if (sd->ev.open && sd->ev.seq == n->event_seq) fc_accepted(sd, now);
+        if (ev_is(&sd->ev, n->event_seq, n->event_ns)) fc_accepted(sd, now);
         return;
     }
     if (n->kind == QS_DN_EVENT_END) {
         qs_sd_event_t *e = &sd->ev;
-        if (e->open && e->seq == n->event_seq) {
+        if (ev_is(e, n->event_seq, n->event_ns)) {
             e->ended = 1;
             e->final_level = n->a;
             sd->level = 0;
