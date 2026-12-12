@@ -148,6 +148,8 @@ describe("status strip lag (final captures, defect 1: target clock 172 s behind 
     const t = targetInfo(s, "127.0.0.1:5544");
     expect(t.lagMs).toBe(3.2);
     expect(t.clockOffsetMs).toBe(172_000.4);
+    // when that line arrived, so the strip can count a silent link as lag
+    expect(t.stateAt).toBe(Date.UTC(2026, 11, 13));
   });
 
   it("shows no lag at all when the bridge sends none (an older bridge), rather than a host-clock comparison", async () => {

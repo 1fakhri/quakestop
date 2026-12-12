@@ -157,7 +157,8 @@ export async function startBridge(opts: BridgeOptions): Promise<Bridge> {
     }
   };
   // lag_ms / clock_offset_ms: the latest state line's lag over the link's fastest delivery, and the host − target
-  // clock offset it is measured against (clock-offset.ts); never the host clock minus a target stamp
+  // clock offset it is measured against, tracked through drift and steps (clock-offset.ts); never the host clock
+  // minus a target stamp
   const stateMsg = () => {
     const lag = client.lastStateLag;
     return {

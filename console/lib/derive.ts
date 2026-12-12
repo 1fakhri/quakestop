@@ -35,7 +35,7 @@ export function targetInfo(s: ConsoleState, addr: string): TargetInfo {
     // loaded; hidden until the first heartbeat (a state line) after this connect
     const beat = s.stateAt !== undefined && s.connSince !== undefined && s.stateAt >= s.connSince;
     const since = typeof c.since === "number" && Number.isFinite(c.since) && c.since <= (s.stateAt ?? Infinity) ? c.since : s.connSince;
-    return { addr, status: "connected", lagMs: lag, clockOffsetMs: lag !== undefined ? s.clockOffsetMs : undefined, connectedAt: beat ? since : undefined };
+    return { addr, status: "connected", lagMs: lag, stateAt: lag !== undefined ? s.stateAt : undefined, clockOffsetMs: lag !== undefined ? s.clockOffsetMs : undefined, connectedAt: beat ? since : undefined };
   }
   if (c.status === "disconnected" && !s.everConnected) return { addr, status: "connecting" };
   return {

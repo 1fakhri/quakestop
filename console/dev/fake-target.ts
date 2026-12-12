@@ -57,9 +57,21 @@ let seq = 0;
 /** QS_FAKE_CLOCK_SKEW_MS=<ms>: the "target" clock runs this far behind the host (negative: ahead), as the QEMU guest's
  *  did during the final captures (~172 s). Dev knob to check that the console's lag does not depend on the clocks. */
 const SKEW_MS = Math.round(Number(process.env.QS_FAKE_CLOCK_SKEW_MS ?? 0) || 0);
-/** the "target's" CLOCK_REALTIME, ms */
-const targetMs = () => Date.now() - SKEW_MS;
-const nowNs = () => BigInt(targetMs()) * 1_000_000n + BigInt(Math.floor((performance.now() % 1) * 1e6));
+/** QS_FAKE_CLOCK_DRIFT_MS_PER_S=<ms/s>: on top of the skew, the "target" clock loses this many ms per host second from
+ *  the fake target's start (negative: gains), as the QEMU guest's did during the live re-capture (~6 ms/s). Dev knob to
+ *  check that the strip's lag stays flat on a drifting clock. Bounded to ±50 ms/s. */
+const DRIFT = Math.max(-50, Math.min(50, Number(process.env.QS_FAKE_CLOCK_DRIFT_MS_PER_S ?? 0) || 0)) / 1000;
+const START_MONO = performance.now();
+/** the "target's" CLOCK_REALTIME, ms (fractional) */
+const targetMs = () => {
+  const mono = performance.now();
+  return Date.now() + (mono % 1) - SKEW_MS - DRIFT * (mono - START_MONO);
+};
+const nowNs = () => {
+  const ms = targetMs();
+  const whole = Math.floor(ms);
+  return BigInt(whole) * 1_000_000n + BigInt(Math.floor((ms - whole) * 1e6));
+};
 const clients = new Set<net.Socket>();
 const authed = new Set<net.Socket>();
 const ring: Record<string, unknown>[] = []; // closed events, last 32
@@ -171,7 +183,7 @@ let lastCleanStartMs: number | undefined;
 /** A replay resets the line to the scenario's initial state (same start every run), then plays the file. */
 function startReplay(opts: { shiftMs?: number; drill?: boolean; onEnd?: Play["onEnd"] } = {}) {
   idle = initialAssets();
-  const startMs = targetMs();
+  const startMs = Math.floor(targetMs());
   const p: Play = { eventId: "", startNs: BigInt(startMs) * 1_000_000n, startMs, timers: [], collected: [], shiftMs: opts.shiftMs ?? 0, drill: !!opts.drill, onEnd: opts.onEnd };
   procState("replayer", { state: "running", pid: nextPid() });
   const firstTrig = script.find((x) => x.line.type === "trigger");

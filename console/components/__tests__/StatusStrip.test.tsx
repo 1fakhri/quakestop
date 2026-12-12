@@ -50,6 +50,27 @@ describe("StatusStrip", () => {
     expect(screen.getByTestId("target").getAttribute("aria-label")).toMatch(/lag 3 ms/);
   });
 
+  it("counts a silent link as lag: no state line for 3 s reads about 3 s, not the last line's 2 ms", () => {
+    // statusd sends a state line every 100 ms; a stalled link delivers nothing, so the bridge has no late line to
+    // measure (live re-capture follow-up: a real stall must still show as lag)
+    render(<StatusStrip system="normal" now={NOW} target={{ addr: "127.0.0.1:5544", status: "connected", lagMs: 2, stateAt: NOW - 3_000, connectedAt: NOW - 65_000 }} />);
+    expect(screen.getByTestId("lag")).toHaveTextContent("2.9 s");
+    expect(screen.getByTestId("target").getAttribute("aria-label")).toMatch(/lag 2\.9 s/);
+  });
+
+  it("does not count the normal gap between state lines (or a strip clock that ticks once a second) as lag", () => {
+    const { rerender } = render(<StatusStrip system="normal" now={NOW} target={{ addr: "127.0.0.1:5544", status: "connected", lagMs: 2, stateAt: NOW - 900 }} />);
+    expect(screen.getByTestId("lag")).toHaveTextContent(/^lag2 ms$/);
+    // the strip's clock ticks at 1 Hz, so it can be older than the latest line
+    rerender(<StatusStrip system="normal" now={NOW} target={{ addr: "127.0.0.1:5544", status: "connected", lagMs: 2, stateAt: NOW + 700 }} />);
+    expect(screen.getByTestId("lag")).toHaveTextContent(/^lag2 ms$/);
+  });
+
+  it("reads a lag of a second or more in seconds", () => {
+    render(<StatusStrip system="normal" now={NOW} target={{ addr: "127.0.0.1:5544", status: "connected", lagMs: 1_250 }} />);
+    expect(screen.getByTestId("lag")).toHaveTextContent("1.3 s");
+  });
+
   it("hides uptime until the first heartbeat", () => {
     render(<StatusStrip system="normal" now={NOW} target={{ addr: "127.0.0.1:5544", status: "connected", lagMs: 12 }} />);
     expect(screen.queryByTestId("uptime")).toBeNull();
