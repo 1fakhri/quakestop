@@ -295,6 +295,13 @@ describe("ValidationTable", () => {
     expect(closed.className).not.toMatch(/cursor-pointer|hover:bg-/);
   });
 
+  it("390 cards label the µs figure and keep the network (UI review 3, M5)", () => {
+    render(<ValidationTable rows={rowsOf(doneRun, undefined, CORPUS)} />);
+    const card = screen.getByTestId("vcard-ls-1");
+    expect(card).toHaveTextContent(/decision → command\s*310 µs/);
+    expect(within(card).getByTestId("vcard-meta")).toHaveTextContent(/· CI$/);
+  });
+
   it("keeps an event title's date in one piece", () => {
     render(<ValidationTable rows={rowsOf(doneRun, undefined, [{ id: "ls-1", class: "local_stop", mag: 5.4, place: "10 km W of Little Lake, CA", origin_time: "2019-07-06T00:00:00Z", networks: "CI", stations: [], duration_s: 60 }] as never)} />);
     const date = within(screen.getByTestId("vrow-ls-1")).getByText("· 2019-07-06");

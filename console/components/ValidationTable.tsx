@@ -181,14 +181,19 @@ export function ValidationTable({ rows, stale = false }: { rows: Row[]; stale?: 
               <div className="min-w-0 flex-1">
                 <p className="text-body text-ink"><TitleText text={titleOf(r.meta)?.title ?? r.id} /></p>
                 {titleOf(r.meta) && <p className="truncate font-mono text-micro text-ink-3">{r.id}</p>}
-                <p className="mt-0.5 text-body text-ink-2">
-                  {[r.class ? CLASS_LABEL[r.class] : undefined, r.meta?.site_station_km !== undefined ? `${fmtDist(r.meta)} from the epicentre to the site station` : undefined, `expected ${r.expected === "stop" ? "stop" : "no stop"}`]
+                <p data-testid="vcard-meta" className="mt-0.5 text-body text-ink-2">
+                  {[r.class ? CLASS_LABEL[r.class] : undefined, r.meta?.site_station_km !== undefined ? `${fmtDist(r.meta)} from the epicentre to the site station` : undefined, `expected ${r.expected === "stop" ? "stop" : "no stop"}`, r.meta?.networks]
                     .filter(Boolean)
                     .join(" · ")}
                 </p>
                 <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1">
                   <OutcomePill row={r} />
-                  {r.result?.decide_to_cmd_us != null && <span className="font-mono text-body text-ink">{fmtUs(r.result.decide_to_cmd_us)}</span>}
+                  {/* labelled, as on every other screen (UI review 3, M5) */}
+                  {r.result?.decide_to_cmd_us != null && (
+                    <span className="text-body text-ink-2">
+                      decision → command <span className="font-mono text-ink">{fmtUs(r.result.decide_to_cmd_us)}</span>
+                    </span>
+                  )}
                   {fmtWarn(r) !== "–" && <span className="text-body text-ink-2">warning <span className="font-mono">{fmtWarn(r)}</span></span>}
                 </div>
               </div>
