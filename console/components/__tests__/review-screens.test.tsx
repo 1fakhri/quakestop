@@ -259,11 +259,16 @@ describe("ValidationTable", () => {
     const table = screen.getByRole("table");
     // no fixed minimum width: the table follows its container
     expect(table.className).not.toMatch(/min-w-/);
-    // short headers that never wrap; the full name is the header's accessible name and its tooltip
-    for (const name of ["Magnitude (M)", "Epicentre → site station (km)", "Decision → command"]) {
+    // below the wide layout the long headers stay readable without a tooltip (UI review 3, M4): two fixed lines,
+    // each kept whole, the same words as everywhere else; the full name stays the accessible name
+    const two: [string, string, string][] = [["Magnitude (M)", "Magnitude", "(M)"], ["Epicentre → site station (km)", "Epicentre →", "site station (km)"], ["Decision → command", "Decision →", "command"]];
+    for (const [name, l1, l2] of two) {
       const th = screen.getByRole("columnheader", { name });
+      const compact = th.querySelector("[data-compact]")!;
+      expect(compact.className).toMatch(/@min-\[1120px\]:hidden/);
+      expect([...compact.children].map((c) => c.textContent)).toEqual([l1, l2]);
       expect(th.className).toMatch(/whitespace-nowrap/);
-      expect(th.querySelector("abbr")).toHaveAttribute("title", name);
+      expect(th.querySelector("abbr")).toBeNull();
     }
     // column priority: class and network are columns only in a wide container, and fold into the event cell below it
     for (const name of ["Class", "Network"]) expect(screen.getByRole("columnheader", { name }).className).toMatch(/hidden @min-\[1120px\]:table-cell/);

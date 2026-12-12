@@ -49,20 +49,21 @@ const done = (r: Row) => r.outcome !== "queued" && r.outcome !== "running";
 
 /**
  * The per-event table's columns. It fits its container without scrolling sideways (final captures, defect 4: at 880 px
- * it kept min-w-[880px] in a 741 px panel). Below a 1120 px container (the nine columns need ~1080 px), Class and Network fold into the event cell
- * (column priority) and the long headers show their short form, with the full name as the header's accessible name
- * and its tooltip; below 720 px the rows become cards.
+ * it kept min-w-[880px] in a 741 px panel). Below a 1120 px container (the nine columns need ~1080 px), Class and
+ * Network fold into the event cell (column priority) and the long headers take two fixed lines in the same words used
+ * everywhere else (UI review 3, M4: "Dist (km)" and "Dec → cmd" lost their meaning without the tooltip); below 720 px
+ * the rows become cards.
  */
-const COLUMNS: { name: string; short?: string; cls: string }[] = [
+const COLUMNS: { name: string; lines?: [string, string]; cls: string }[] = [
   { name: "Event", cls: "pl-0" },
   { name: "Class", cls: "hidden @min-[1120px]:table-cell" },
   { name: "Network", cls: "hidden @min-[1120px]:table-cell" },
-  { name: "Magnitude (M)", short: "Mag (M)", cls: "text-right" },
-  { name: "Epicentre → site station (km)", short: "Dist (km)", cls: "text-right" },
+  { name: "Magnitude (M)", lines: ["Magnitude", "(M)"], cls: "text-right" },
+  { name: "Epicentre → site station (km)", lines: ["Epicentre →", "site station (km)"], cls: "text-right" },
   { name: "Expected", cls: "" },
   { name: "Got", cls: "" },
   { name: "Warning", cls: "text-right" },
-  { name: "Decision → command", short: "Dec → cmd", cls: "pr-0 text-right" },
+  { name: "Decision → command", lines: ["Decision →", "command"], cls: "pr-0 text-right" },
 ];
 
 export function ValidationTable({ rows, stale = false }: { rows: Row[]; stale?: boolean }) {
@@ -106,10 +107,13 @@ export function ValidationTable({ rows, stale = false }: { rows: Row[]; stale?: 
           <thead>
             <tr className="text-left">
               {COLUMNS.map((c) => (
-                <th key={c.name} scope="col" aria-label={c.short ? c.name : undefined} className={`label-micro h-7 whitespace-nowrap border-b border-hairline px-2 font-medium ${c.cls}`}>
-                  {c.short ? (
+                <th key={c.name} scope="col" aria-label={c.lines ? c.name : undefined} className={`label-micro h-10 whitespace-nowrap border-b border-hairline px-2 pb-1.5 align-bottom font-medium @min-[1120px]:h-7 ${c.cls}`}>
+                  {c.lines ? (
                     <>
-                      <abbr title={c.name} className="no-underline @min-[1120px]:hidden">{c.short}</abbr>
+                      <span data-compact className="block @min-[1120px]:hidden">
+                        <span className="block">{c.lines[0]}</span>
+                        <span className="block">{c.lines[1]}</span>
+                      </span>
                       <span className="hidden @min-[1120px]:inline">{c.name}</span>
                     </>
                   ) : (
