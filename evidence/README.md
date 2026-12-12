@@ -2,16 +2,31 @@
 
 Raw output captured on a real QNX 8.0 target. Nothing here is edited by hand.
 
-## Latest results (2026-12-12, after the priority fix 9232ba5)
+## Latest results (2026-12-12, after fix round 1, 7f682c1: station_rm on a fixed-priority channel)
 
 | What | Result | File |
 |---|---|---|
-| On-target smoke, all six sections | `== 196 passed, 0 failed, 0 known discrepancies ==` | `smoke/target_smoke-20261212T172009Z.log` |
-| Console smoke (stop, no-stop, drill) | `smoke-api: 0 failed` (the drill's event record 5/5 safe) | `smoke/smoke-api-20261212T174827Z.log` |
+| On-target smoke, all six sections | `== 198 passed, 0 failed, 0 known discrepancies ==` | `smoke/target_smoke-20261212T183327Z.log` |
+| Console smoke (stop, no-stop, drill) | `smoke-api: 0 failed` (the drill's event record 5/5 safe) | `smoke/smoke-api-20261212T190153Z.log` |
 | Validation, 73 real events on QNX | stop correct 17, missed 1, false stop 4, no-stop correct 51 | `validation/run-mxk9dw4f-b7323c.json` |
-| Drill "all four faults in one earthquake" | pass: same decision (stop), 0.05 ms apart, 5/5 safe in the event record; the killed T2 resumed its stop 166 ms after its kill | `drills/dr-1797097850411-all.json` |
+| Drill "all four faults in one earthquake" | pass: same decision (stop), 0.6 ms apart, 5/5 safe in the event record; the killed T2 resumed its stop from a 168 ms old snapshot | `drills/dr-1797102420582-all.json` |
+| Station read latency, old vs new station_rm, under the drill hog | the FIFO 70 (detector-priority) reader: p50 0.015 ms, p99 ≤ 0.168 ms, max 0.216 ms (new) against p50 0.018, p99 ≤ 0.231, max 0.334 ms (old) | `smoke/read-latency-ab-20261212T1825Z.txt` |
 
-## smoke/ and drills/ after the priority fix (2026-12-12, build 9232ba5)
+## smoke/ and drills/ after fix round 1 (2026-12-12, build 7f682c1)
+
+The change: station_rm's resource-manager channel is its own `_NTO_CHF_FIXED_PRIORITY` channel, so every request (the detector's, the replayer's, the forecaster's and the wave reader's reads, a stranger's refused open) is served at 68 and no pool thread ever runs at a client's priority; a stranger's open is refused by uid before any lock (docs/priorities.md, "Channels", and the ruling there). Deployed with `scripts/run-quakestop.sh --deploy --no-start --no-console`.
+
+| File | What it is | Summary line |
+|---|---|---|
+| `smoke/target_smoke-20261212T183327Z.log` | `sh /data/quakestop/tests/target_smoke.sh` (all six sections), as root on the target with QuakeStop stopped and the host idle. New: case H has a stranger (4242) send read-opens to a station from FIFO 63 through the FIFO 63 spinner (all 1,700,995 refused with EACCES, station_rm's threads all at ≥ 64, the decision 2960 ms after the first trigger, as case A); the restart-age limit is 1000 ms (the all drill's T2: 170 ms; T1 killed under the spinner: 168 ms); 2 s after that kill T1's watchdog had tripped and recovered (the detector's heartbeats reached it again under the spinner) | `== 198 passed, 0 failed, 0 known discrepancies ==` |
+| `smoke/smoke-api-20261212T190153Z.log` | `node scripts/smoke-api.mjs` through the console's API, QuakeStop running: Ridgecrest stops the line, Napa does not, `drill all` passes with the drilled event 5/5 safe | `smoke-api: 0 failed` |
+| `smoke/read-latency-ab-20261212T1825Z.txt` | `on -p 64 sh target/tests/read_latency_ab.sh` four times on the target, QuakeStop stopped: old (fb45cea's station_rm, inheriting channel with `pool_block`), new, new, old. Each run: the Cianjur event replayed for 30 s; on each of its 3 stations a select() reader at FIFO 70 (the detector's priority), one at 20 (the forecaster's) and one at 18 (the wave reader's); `qs_hog -t 4 -p 15` (the drill hog) through the replay. `dlv` is read() return minus station_rm's arrival stamp | every reader 300/300 packets, no gaps; see below |
+
+- **What serving the low-priority readers at 68 costs the detector: nothing measurable.** The FIFO 70 reader (6 reader-runs each): new p50 0.014–0.057 ms, p99 ≤ 0.168 ms, max 0.216 ms; old p50 0.016–0.067 ms, p99 ≤ 0.231 ms, max 0.334 ms. The FIFO 20 and 18 readers got faster (p99 ≤ 0.531 against ≤ 0.761 ms; max 0.988 against 1.327 ms): their requests now run at 68 instead of at 18 or 20.
+- **The decision under the drill hog is unchanged.** The all drill: 2.9604 s (clean) and 2.9610 s (faulted) from the first trigger to the decision, against 2.9608 and 2.9609 s before fix round 1 (dr-1797097850411). Decide-to-command over the 5 assets: clean median 30 / worst 40 µs, faulted median 84 / worst 134 µs (before: 67 / 82 and 111 / 168 µs).
+- The `WARN` in §5 is still the image's sshd thread at priority 10 (not QuakeStop's; logged, not a failure).
+
+## smoke/ and drills/ after the priority fix (2026-12-12, build 9232ba5; superseded by fix round 1 above)
 
 The fix: every thread of a stop-path process (station_rm, detector, replayer, asset_ctl, supervisor) now runs above the non-root ceiling 63. Log, qs_link and helper threads moved to 64, and station_rm's pool threads go back to 68 before every receive (docs/priorities.md, "Every thread, and why"). Same target, image and deploy path as below; the default demo events were deployed with `scripts/run-quakestop.sh --deploy --no-start --no-console`.
 
@@ -55,6 +70,9 @@ The drill is `drill all`, started from the console: the 2019 Ridgecrest M7.1 is 
 | `drills/dr-1797092975476-all.json` | The bridge's drill record: the supervisor's verdict (`pass`, `level 2=2, dt -1.7 ms, 5/5 safe, rst fc=1 T2=1`), the faults the target's own lines showed, and the two events it compares |
 | `drills/dr-1797092975476-all-baseline-event.json` | The clean run's event (ev-1797092704125-eafdbe) |
 | `drills/dr-1797092975476-all-drilled-event.json` | The faulted run's event (ev-1797093012005-eafdbe) |
+| `drills/dr-1797102420582-all.json` | **After fix round 1 (7f682c1).** The bridge's drill record: `pass`, `level 2=2, dt +0.6 ms, 5/5 safe, rst fc=1 T2=1` |
+| `drills/dr-1797102420582-all-baseline-event.json` | Its clean run's event (ev-1797102149260-f76b89, reused from the console smoke's Ridgecrest replay): 5/5 safe |
+| `drills/dr-1797102420582-all-drilled-event.json` | Its faulted run's event (ev-1797102457162-f76b89): 5/5 safe; T2, SIGKILLed mid-braking, resumed from a 168 ms old snapshot |
 | `drills/dr-1797097850411-all.json` | **After the priority fix (9232ba5).** The bridge's drill record: `pass`, `level 2=2, dt +0.0 ms, 5/5 safe, rst fc=1 T2=1` |
 | `drills/dr-1797097850411-all-baseline-event.json` | Its clean run's event (ev-1797097579091-5c64e0): 5/5 safe |
 | `drills/dr-1797097850411-all-drilled-event.json` | Its faulted run's event (ev-1797097886991-5c64e0): 5/5 safe, T2 commanded at the decision and safe 22.2 s after it, like the clean run |

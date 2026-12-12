@@ -1,0 +1,56 @@
+== old4
+qs_hog: start threads=4 prio=15 sched=FIFO seconds=34 pid=101785631 uid=1006
+qs_hog: end threads=4 elapsed_ms=34000 iterations=10888480
+old4.r18.GE.BBJI: count=300 seq_gaps=0 gap_flags=0 lat_p50_ms=41.073 lat_p99_ms=41.290 lat_max_ms=41.317 dlv_p99_ms=0.554 mode=select intr=0 dlv_p50_ms=0.207 dlv_max_ms=0.967
+old4.r18.GE.SMRI: count=300 seq_gaps=0 gap_flags=0 lat_p50_ms=41.165 lat_p99_ms=41.411 lat_max_ms=41.473 dlv_p99_ms=0.371 mode=select intr=0 dlv_p50_ms=0.131 dlv_max_ms=0.848
+old4.r18.GE.UGM: count=300 seq_gaps=0 gap_flags=0 lat_p50_ms=41.196 lat_p99_ms=41.472 lat_max_ms=41.632 dlv_p99_ms=0.326 mode=select intr=0 dlv_p50_ms=0.103 dlv_max_ms=0.823
+old4.r20.GE.BBJI: count=300 seq_gaps=0 gap_flags=0 lat_p50_ms=41.073 lat_p99_ms=41.290 lat_max_ms=41.317 dlv_p99_ms=0.406 mode=select intr=0 dlv_p50_ms=0.162 dlv_max_ms=0.866
+old4.r20.GE.SMRI: count=300 seq_gaps=0 gap_flags=0 lat_p50_ms=41.165 lat_p99_ms=41.411 lat_max_ms=41.473 dlv_p99_ms=0.268 mode=select intr=0 dlv_p50_ms=0.086 dlv_max_ms=0.753
+old4.r20.GE.UGM: count=300 seq_gaps=0 gap_flags=0 lat_p50_ms=41.196 lat_p99_ms=41.472 lat_max_ms=41.632 dlv_p99_ms=0.212 mode=select intr=0 dlv_p50_ms=0.059 dlv_max_ms=0.732
+old4.r70.GE.BBJI: count=300 seq_gaps=0 gap_flags=0 lat_p50_ms=41.073 lat_p99_ms=41.290 lat_max_ms=41.317 dlv_p99_ms=0.165 mode=select intr=0 dlv_p50_ms=0.064 dlv_max_ms=0.179
+old4.r70.GE.SMRI: count=300 seq_gaps=0 gap_flags=0 lat_p50_ms=41.165 lat_p99_ms=41.411 lat_max_ms=41.473 dlv_p99_ms=0.079 mode=select intr=0 dlv_p50_ms=0.018 dlv_max_ms=0.159
+old4.r70.GE.UGM: count=300 seq_gaps=0 gap_flags=0 lat_p50_ms=41.196 lat_p99_ms=41.472 lat_max_ms=41.632 dlv_p99_ms=0.036 mode=select intr=0 dlv_p50_ms=0.016 dlv_max_ms=0.050
+old4.replay: 
+old4.rm: 
+== new4
+qs_hog: start threads=4 prio=15 sched=FIFO seconds=34 pid=102363166 uid=1006
+qs_hog: end threads=4 elapsed_ms=34000 iterations=11183632
+new4.r18.GE.BBJI: count=300 seq_gaps=0 gap_flags=0 lat_p50_ms=40.254 lat_p99_ms=40.427 lat_max_ms=40.585 dlv_p99_ms=0.427 mode=select intr=0 dlv_p50_ms=0.184 dlv_max_ms=0.862
+new4.r18.GE.SMRI: count=300 seq_gaps=0 gap_flags=0 lat_p50_ms=40.324 lat_p99_ms=40.541 lat_max_ms=40.675 dlv_p99_ms=0.298 mode=select intr=0 dlv_p50_ms=0.117 dlv_max_ms=0.787
+new4.r18.GE.UGM: count=300 seq_gaps=0 gap_flags=0 lat_p50_ms=40.350 lat_p99_ms=40.574 lat_max_ms=40.698 dlv_p99_ms=0.225 mode=select intr=0 dlv_p50_ms=0.094 dlv_max_ms=0.770
+new4.r20.GE.BBJI: count=300 seq_gaps=0 gap_flags=0 lat_p50_ms=40.254 lat_p99_ms=40.427 lat_max_ms=40.585 dlv_p99_ms=0.297 mode=select intr=0 dlv_p50_ms=0.144 dlv_max_ms=0.767
+new4.r20.GE.SMRI: count=300 seq_gaps=0 gap_flags=0 lat_p50_ms=40.324 lat_p99_ms=40.541 lat_max_ms=40.675 dlv_p99_ms=0.184 mode=select intr=0 dlv_p50_ms=0.077 dlv_max_ms=0.691
+new4.r20.GE.UGM: count=300 seq_gaps=0 gap_flags=0 lat_p50_ms=40.350 lat_p99_ms=40.574 lat_max_ms=40.698 dlv_p99_ms=0.121 mode=select intr=0 dlv_p50_ms=0.053 dlv_max_ms=0.680
+new4.r70.GE.BBJI: count=300 seq_gaps=0 gap_flags=0 lat_p50_ms=40.254 lat_p99_ms=40.427 lat_max_ms=40.585 dlv_p99_ms=0.168 mode=select intr=0 dlv_p50_ms=0.057 dlv_max_ms=0.216
+new4.r70.GE.SMRI: count=300 seq_gaps=0 gap_flags=0 lat_p50_ms=40.324 lat_p99_ms=40.541 lat_max_ms=40.675 dlv_p99_ms=0.053 mode=select intr=0 dlv_p50_ms=0.015 dlv_max_ms=0.173
+new4.r70.GE.UGM: count=300 seq_gaps=0 gap_flags=0 lat_p50_ms=40.350 lat_p99_ms=40.574 lat_max_ms=40.698 dlv_p99_ms=0.035 mode=select intr=0 dlv_p50_ms=0.014 dlv_max_ms=0.128
+new4.replay: 
+new4.rm: 
+== new5
+qs_hog: start threads=4 prio=15 sched=FIFO seconds=34 pid=102969375 uid=1006
+qs_hog: end threads=4 elapsed_ms=34000 iterations=11178800
+new5.r18.GE.BBJI: count=300 seq_gaps=0 gap_flags=0 lat_p50_ms=40.812 lat_p99_ms=41.027 lat_max_ms=41.045 dlv_p99_ms=0.531 mode=select intr=0 dlv_p50_ms=0.184 dlv_max_ms=0.988
+new5.r18.GE.SMRI: count=300 seq_gaps=0 gap_flags=0 lat_p50_ms=40.890 lat_p99_ms=41.133 lat_max_ms=41.194 dlv_p99_ms=0.392 mode=select intr=0 dlv_p50_ms=0.117 dlv_max_ms=0.911
+new5.r18.GE.UGM: count=300 seq_gaps=0 gap_flags=0 lat_p50_ms=40.917 lat_p99_ms=41.191 lat_max_ms=41.363 dlv_p99_ms=0.319 mode=select intr=0 dlv_p50_ms=0.093 dlv_max_ms=0.890
+new5.r20.GE.BBJI: count=300 seq_gaps=0 gap_flags=0 lat_p50_ms=40.812 lat_p99_ms=41.027 lat_max_ms=41.045 dlv_p99_ms=0.411 mode=select intr=0 dlv_p50_ms=0.144 dlv_max_ms=0.856
+new5.r20.GE.SMRI: count=300 seq_gaps=0 gap_flags=0 lat_p50_ms=40.890 lat_p99_ms=41.133 lat_max_ms=41.194 dlv_p99_ms=0.208 mode=select intr=0 dlv_p50_ms=0.078 dlv_max_ms=0.779
+new5.r20.GE.UGM: count=300 seq_gaps=0 gap_flags=0 lat_p50_ms=40.917 lat_p99_ms=41.191 lat_max_ms=41.363 dlv_p99_ms=0.164 mode=select intr=0 dlv_p50_ms=0.053 dlv_max_ms=0.782
+new5.r70.GE.BBJI: count=300 seq_gaps=0 gap_flags=0 lat_p50_ms=40.812 lat_p99_ms=41.027 lat_max_ms=41.045 dlv_p99_ms=0.141 mode=select intr=0 dlv_p50_ms=0.057 dlv_max_ms=0.184
+new5.r70.GE.SMRI: count=300 seq_gaps=0 gap_flags=0 lat_p50_ms=40.890 lat_p99_ms=41.133 lat_max_ms=41.194 dlv_p99_ms=0.050 mode=select intr=0 dlv_p50_ms=0.015 dlv_max_ms=0.115
+new5.r70.GE.UGM: count=300 seq_gaps=0 gap_flags=0 lat_p50_ms=40.917 lat_p99_ms=41.191 lat_max_ms=41.363 dlv_p99_ms=0.037 mode=select intr=0 dlv_p50_ms=0.014 dlv_max_ms=0.086
+new5.replay: 
+new5.rm: 
+== old5
+qs_hog: start threads=4 prio=15 sched=FIFO seconds=34 pid=103546908 uid=1006
+qs_hog: end threads=4 elapsed_ms=34000 iterations=10263568
+old5.r18.GE.BBJI: count=300 seq_gaps=0 gap_flags=0 lat_p50_ms=40.380 lat_p99_ms=40.589 lat_max_ms=40.752 dlv_p99_ms=0.761 mode=select intr=0 dlv_p50_ms=0.217 dlv_max_ms=1.327
+old5.r18.GE.SMRI: count=300 seq_gaps=0 gap_flags=0 lat_p50_ms=40.473 lat_p99_ms=40.753 lat_max_ms=40.957 dlv_p99_ms=0.682 mode=select intr=0 dlv_p50_ms=0.138 dlv_max_ms=1.249
+old5.r18.GE.UGM: count=300 seq_gaps=0 gap_flags=0 lat_p50_ms=40.508 lat_p99_ms=40.932 lat_max_ms=41.005 dlv_p99_ms=0.608 mode=select intr=0 dlv_p50_ms=0.108 dlv_max_ms=1.214
+old5.r20.GE.BBJI: count=300 seq_gaps=0 gap_flags=0 lat_p50_ms=40.380 lat_p99_ms=40.589 lat_max_ms=40.752 dlv_p99_ms=0.720 mode=select intr=0 dlv_p50_ms=0.171 dlv_max_ms=1.229
+old5.r20.GE.SMRI: count=300 seq_gaps=0 gap_flags=0 lat_p50_ms=40.473 lat_p99_ms=40.753 lat_max_ms=40.957 dlv_p99_ms=0.560 mode=select intr=0 dlv_p50_ms=0.091 dlv_max_ms=1.212
+old5.r20.GE.UGM: count=300 seq_gaps=0 gap_flags=0 lat_p50_ms=40.508 lat_p99_ms=40.932 lat_max_ms=41.005 dlv_p99_ms=0.277 mode=select intr=0 dlv_p50_ms=0.061 dlv_max_ms=1.176
+old5.r70.GE.BBJI: count=300 seq_gaps=0 gap_flags=0 lat_p50_ms=40.380 lat_p99_ms=40.589 lat_max_ms=40.752 dlv_p99_ms=0.231 mode=select intr=0 dlv_p50_ms=0.067 dlv_max_ms=0.321
+old5.r70.GE.SMRI: count=300 seq_gaps=0 gap_flags=0 lat_p50_ms=40.473 lat_p99_ms=40.753 lat_max_ms=40.957 dlv_p99_ms=0.107 mode=select intr=0 dlv_p50_ms=0.018 dlv_max_ms=0.334
+old5.r70.GE.UGM: count=300 seq_gaps=0 gap_flags=0 lat_p50_ms=40.508 lat_p99_ms=40.932 lat_max_ms=41.005 dlv_p99_ms=0.046 mode=select intr=0 dlv_p50_ms=0.016 dlv_max_ms=0.150
+old5.replay: 
+old5.rm: 
