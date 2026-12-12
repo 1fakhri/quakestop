@@ -32,7 +32,7 @@ The full code is in `code/` (`sensor_rm.c`, `writer.c`, `reader_select.c`, `sens
 ## Step 1: How the pieces fit
 Duration: 3:00
 
-A resource manager does three things: `dispatch_create()` makes the channel it receives on; `resmgr_attach()` registers a path (`/dev/sensor/0`) with tables of **connect functions** (`open`, `stat`) and **I/O functions** (`read`, `write`, `close`, `select`); a **thread pool** loops in `dispatch_block()` / `dispatch_handler()`.
+A resource manager does three things: `dispatch_create_channel()` wraps the channel it receives on (Step 6 says why we make that channel ourselves instead of calling `dispatch_create()`); `resmgr_attach()` registers a path (`/dev/sensor/0`) with tables of **connect functions** (`open`, `stat`) and **I/O functions** (`read`, `write`, `close`, `select`); a **thread pool** loops in `dispatch_block()` / `dispatch_handler()`.
 
 The `iofunc` layer supplies a default for every handler, so we replace only what we need. We extend its per-device `iofunc_attr_t` and per-`open()` `iofunc_ocb_t` by making each the **first member** of our own struct. The device holds the ring and notify array; the OCB holds a per-reader `cursor` (and a parked `rcvid` for blocking reads):
 
@@ -122,7 +122,9 @@ The caller's identity comes from the **message** (`iofunc_client_info`), never t
 ## Step 6: A thread pool at a fixed priority
 Duration: 3:00
 
-Handler latency is the latency of the pool's threads, so fix their priority. The key line makes pool-created threads use our `SCHED_FIFO` priority (default 50) instead of inheriting it from whichever thread asked for help:
+Handler latency is the latency of the pool's threads, so fix their priority. That takes two things.
+
+First, the pool must create its threads at our `SCHED_FIFO` priority (default 50) instead of inheriting it from whichever thread asked for help:
 
 ```c
 pthread_attr_setinheritsched(&pattr, PTHREAD_EXPLICIT_SCHED);  /* do NOT inherit from the creator */
@@ -130,7 +132,14 @@ pthread_attr_setschedpolicy(&pattr, SCHED_FIFO);
 pthread_attr_setschedparam(&pattr, &sp);                       /* then pool.attr = &pattr; thread_pool_create() */
 ```
 
-Raising priority needs privilege, so start `sensor_rm` as root. The `lo_water`, `hi_water`, `increment` and `maximum` pool settings are in `sensor_rm.c`.
+Second, the channel must not hand the client's priority to the thread that receives. By default a QNX server thread runs at the priority of the message it is handling, and keeps it until its next receive. With `dispatch_create()`'s channel, one `ls -l /dev/sensor` from a priority-10 shell leaves a pool thread showing `10f` in `pidin`. So we create the channel ourselves with `_NTO_CHF_FIXED_PRIORITY` (plus the two flags `dispatch_create()` would set) and wrap it:
+
+```c
+int chid = ChannelCreate(_NTO_CHF_FIXED_PRIORITY | _NTO_CHF_DISCONNECT | _NTO_CHF_UNBLOCK);
+dispatch_t *dpp = dispatch_create_channel(chid, 0);
+```
+
+Every handler then runs at 50, whoever calls. Raising priority needs privilege, so start `sensor_rm` as root. The `lo_water`, `hi_water`, `increment` and `maximum` pool settings are in `sensor_rm.c`.
 
 ## Step 7: Boot QNX 8.0 in QEMU, run it, see the bug
 Duration: 15:00
@@ -148,24 +157,41 @@ scp -i ~/.ssh/qnx_codelab sensor_rm writer reader_select root@<ip>:/tmp/
 ssh -i ~/.ssh/qnx_codelab root@<ip>
 ```
 
+On the target, check that it is QNX 8.0 and that the three programs arrived:
+
+```bash
+uname -a ; ls -l /tmp/sensor_rm /tmp/writer /tmp/reader_select
 ```
-[[NEEDS REAL: output from a run on QNX 8.0 | lead]]
+
 ```
+QNX quakestop 8.0.0 2026/10/30-09:10:05EDT x86pc x86_64
+-rwxr-xr-x  1 root root 13688 2026-12-12 16:33 /tmp/reader_select
+-rwxr-xr-x  1 root root 19808 2026-12-12 16:34 /tmp/sensor_rm
+-rwxr-xr-x  1 root root  9504 2026-12-12 16:33 /tmp/writer
+```
+
+(Our image's hostname is `quakestop`; yours says `sensor`.)
 
 ### Run the fixed build
 
-Use three `ssh` sessions on the target. In shell 1 start the resource manager:
+Use three `ssh` sessions on the target. In shell 1 start the resource manager; it stays in the foreground:
 
 ```bash
-cd /tmp && ./sensor_rm -p 50 -w 1001 0
-ls -l /dev/sensor ; pidin -p sensor_rm
+cd /tmp && ./sensor_rm -p 50 -w 1001 0                # shell 1
+ls -l /dev/sensor ; pidin -p sensor_rm               # shell 2
 ```
 
 ```
-[[NEEDS REAL: output from a run on QNX 8.0 | lead]]
+sensor_rm: 1 device(s) under /dev/sensor, SCHED_FIFO 50, writer uid 1001
+total 0
+crw-r--r--  1 1001 root 0,   1 2026-12-12 16:34 0
+     pid tid name                         prio STATE          Blocked
+43577376   1 ./sensor_rm                   50f RECEIVE        1
+43577376   2 ./sensor_rm                   50f RECEIVE        1
+43577376   3 ./sensor_rm                   50f RECEIVE        1
 ```
 
-It prints `sensor_rm: 1 device(s) under /dev/sensor, SCHED_FIFO 50, writer uid 1001`. Expect `/dev/sensor/0` as `crw-r--r--` owned by uid 1001, with pool threads at priority 50 `FIFO`.
+Shell 1 prints the first line. `/dev/sensor/0` is `crw-r--r--`, owned by uid 1001, and every pool thread is at priority 50 `FIFO` (`50f`), although the `ls` that just went through one of them ran at the shell's priority 10 (Step 6).
 
 In shell 2 start a `select()` reader (20 samples, 1000 ms timeout); in shell 3 send 20 readings (1000, 1010, ... 1190), one every 50 ms:
 
@@ -175,10 +201,17 @@ In shell 2 start a `select()` reader (20 samples, 1000 ms timeout); in shell 3 s
 ```
 
 ```
-[[NEEDS REAL: output from a run on QNX 8.0 | lead]]
+writer: sent 20 readings to /dev/sensor/0              # shell 3
+seq=0 value=1000 latency=0.02 ms                       # shell 2
+seq=1 value=1010 latency=0.07 ms
+seq=2 value=1020 latency=0.07 ms
+...
+seq=18 value=1180 latency=0.06 ms
+seq=19 value=1190 latency=0.04 ms
+reader: 20 samples, 20 select() wake-ups, 0 late
 ```
 
-Samples should arrive about 50 ms apart with sub-millisecond latency, ending `reader: 20 samples, <n> select() wake-ups, 0 late`: every sample woke `select()` by itself.
+Every sample arrives with sub-millisecond latency (0.02 to 0.08 ms here), and the summary is `reader: 20 samples, 20 select() wake-ups, 0 late`: each sample woke `select()` by itself.
 
 ### Reproduce the bug
 
@@ -189,13 +222,20 @@ make clean && make BUG=1 sensor_rm
 scp -i ~/.ssh/qnx_codelab sensor_rm root@<ip>:/tmp/
 ```
 
-The writing takes 1 second and the reader's timeout is 1000 ms, so the reader should sit in `select()` for the whole second, wake on its timeout, and find all 20 samples at once:
+The writing takes 1 second and the reader's timeout is 1000 ms. No write wakes the reader: it sees samples only when a `select()` times out, and then reads whatever has piled up. Here the first timeout found 14 samples and the second found the other 6:
 
 ```
-[[NEEDS REAL: output from a run on QNX 8.0 | lead]]
+seq=0 value=1000 latency=697.08 ms  (found after select timeout)
+seq=1 value=1010 latency=646.03 ms  (found after select timeout)
+...
+seq=13 value=1130 latency=34.27 ms  (found after select timeout)
+seq=14 value=1140 latency=984.12 ms  (found after select timeout)
+...
+seq=19 value=1190 latency=729.38 ms  (found after select timeout)
+reader: 20 samples, 0 select() wake-ups, 20 late
 ```
 
-Every line should say `(found after select timeout)`, latencies spread from 0 to 1000 ms, summary `0 select() wake-ups, 20 late`. One argument different; rebuild without `BUG=1` to restore the fix.
+Every line says `(found after select timeout)`, latencies spread from 0 to 1000 ms (34 to 984 ms here), and the summary is `0 select() wake-ups, 20 late`. One argument different; rebuild without `BUG=1` to restore the fix.
 
 ### Check the permission rule
 
@@ -206,10 +246,13 @@ on -u 1001 /tmp/writer /dev/sensor/0 1 10     # the configured writer uid: accep
 ```
 
 ```
-[[NEEDS REAL: output from a run on QNX 8.0 | lead]]
+/dev/sensor/0: Permission denied
+writer: sent 1 readings to /dev/sensor/0
+/dev/sensor/0: Resource busy
+writer: sent 1 readings to /dev/sensor/0
 ```
 
-The first should fail with `Permission denied` (`EACCES`), the second should work, and the overlapping writer should get `Device busy` (`EBUSY`).
+The first fails with `Permission denied` (`EACCES`) and the second works. In the third line, the overlapping writer gets `Resource busy` (`EBUSY`) while the background writer, which opened first, sends its reading.
 
 ## What we learned
 Duration: 2:00
@@ -218,4 +261,4 @@ Duration: 2:00
 - Arm in the `_IO_NOTIFY` handler with `iofunc_notify()`; wake in the write handler with `iofunc_notify_trigger(notify, n, IOFUNC_NOTIFY_INPUT)`. **Do not pass the writer's `ctp` to `iofunc_notify_trigger_strict()`**: it wakes only readers armed through the writer's own descriptor, which is nobody.
 - Test `select()` with a timeout longer than your data interval and check the "late" count. A short timeout turns `select()` into a poll and hides the bug.
 - Put checks that matter (who may write, how many writers) in `io_open`; the mode check lets root through.
-- Fix the pool's priority with `PTHREAD_EXPLICIT_SCHED` and `SCHED_FIFO`. Next: `devctl()` health queries, `_NOTIFY_COND_OUTPUT` flow control, dropping root via `procmgr_ability()`.
+- Fix the pool's priority with `PTHREAD_EXPLICIT_SCHED` and `SCHED_FIFO`, and receive on a `_NTO_CHF_FIXED_PRIORITY` channel so a handler never takes its client's priority. Next: `devctl()` health queries, `_NOTIFY_COND_OUTPUT` flow control, dropping root via `procmgr_ability()`.

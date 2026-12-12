@@ -253,8 +253,13 @@ int main(int argc, char **argv)
         perror("sensor_rm: pthread_setschedparam"); return 1;
     }
 
-    dispatch_t *dpp = dispatch_create();
-    if (!dpp) { perror("sensor_rm: dispatch_create"); return 1; }
+    /* Our own channel instead of dispatch_create()'s: FIXED_PRIORITY stops a receiving thread from taking its
+     * client's priority, so every handler runs at prio. DISCONNECT and UNBLOCK are what dispatch_create() asks
+     * for (close pulses, and the unblock pulse sensor_unblock answers). */
+    int chid = ChannelCreate(_NTO_CHF_FIXED_PRIORITY | _NTO_CHF_DISCONNECT | _NTO_CHF_UNBLOCK);
+    if (chid == -1) { perror("sensor_rm: ChannelCreate"); return 1; }
+    dispatch_t *dpp = dispatch_create_channel(chid, 0);
+    if (!dpp) { perror("sensor_rm: dispatch_create_channel"); return 1; }
 
     iofunc_func_init(_RESMGR_CONNECT_NFUNCS, &g_connect, _RESMGR_IO_NFUNCS, &g_io);
     g_connect.open     = (void *)sensor_open;
