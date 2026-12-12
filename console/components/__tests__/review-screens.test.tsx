@@ -289,6 +289,7 @@ describe("ValidationTable", () => {
     const fold = within(screen.getByTestId("vrow-ls-2")).getByTestId("event-fold");
     expect(fold.className).toMatch(/@min-\[1120px\]:hidden/);
     expect(fold).toHaveTextContent("Local stop · CI · expected stop");
+    expect([...fold.querySelectorAll(":scope > span.whitespace-nowrap")].map((s) => s.textContent)).toEqual(["Local stop", "· CI", "· expected stop"]);
     const expCell = within(screen.getByTestId("vrow-ls-2")).getByText("Stop", { selector: "td" });
     expect(expCell.className).toMatch(/(^| )hidden .*@min-\[1120px\]:table-cell/);
     // the outcome pill and the title's date never break inside

@@ -157,9 +157,10 @@ export function ValidationTable({ rows, stale = false }: { rows: Row[]; stale?: 
                     {titleOf(r.meta) && <span className="block truncate font-mono text-micro text-ink-3">{r.id}</span>}
                     {/* below the wide layout: the Class and Network columns, folded in here */}
                     <span data-testid="event-fold" className="block text-micro text-ink-3 @min-[1120px]:hidden">
-                      {r.class ? CLASS_LABEL[r.class] ?? r.class : "–"}
-                      {r.meta?.networks ? <> · <span className="font-mono">{r.meta.networks}</span></> : null}
-                      {` · expected ${r.expected === "stop" ? "stop" : "no stop"}`}
+                      {/* each segment whole, breaking only between them (M6) */}
+                      <span className="whitespace-nowrap">{r.class ? CLASS_LABEL[r.class] ?? r.class : "–"}</span>
+                      {r.meta?.networks ? <> <span className="whitespace-nowrap">· <span className="font-mono">{r.meta.networks}</span></span></> : null}{" "}
+                      <span className="whitespace-nowrap">· expected {r.expected === "stop" ? "stop" : "no stop"}</span>
                     </span>
                   </td>
                   <td className="hidden whitespace-nowrap px-2 text-ink-2 @min-[1120px]:table-cell">{r.class ? CLASS_LABEL[r.class] ?? r.class : "–"}</td>
