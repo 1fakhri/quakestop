@@ -210,8 +210,10 @@ function Strip(props: { waves: WaveBuffers; stationKey: string; altKey: string; 
       }
       ctx.stroke();
       // markers: trigger (warning, label at the top), decision (critical, label at the foot), so two close markers'
-      // chips sit at different heights. Each chip goes on the side of its line away from the other marker, and the
-      // lines are drawn after the chips, so a chip never hides a marker (UI review 3, M3).
+      // chips sit at different heights. Each chip goes beside its line, away from the other marker, and never over
+      // any marker line: when both sides of its own line are blocked (a line near the edge with the other marker
+      // close by: the live re-capture's CI.LRL), past the other line, with a leader back to its own (placeMarkerLabel).
+      // The lines are drawn after the chips, so a chip never hides a marker (UI review 3, M3).
       const marks = [
         { ms: trigMs, c: T.warning, label: "trigger", top: true },
         { ms: decisionMs, c: T.critical, label: "decision", top: false },
@@ -220,17 +222,20 @@ function Strip(props: { waves: WaveBuffers; stationKey: string; altKey: string; 
         .map((m) => ({ ...m, x: Math.round(xOf(m.ms)) + 0.5 }));
       ctx.lineWidth = 1;
       ctx.textAlign = "left";
+      /** each chip's box, for its leader: left, right, vertical middle */
+      const leaders: { m: (typeof marks)[number]; l: number; r: number; y: number }[] = [];
       for (const m of marks) {
-        const other = marks.find((o) => o !== m);
         ctx.textBaseline = m.top ? "top" : "bottom";
         const tw = ctx.measureText(m.label).width;
-        const lx = placeMarkerLabel(m.x, tw, w, other?.x);
+        const { lx, leader } = placeMarkerLabel(m.x, tw, w, marks.filter((o) => o !== m).map((o) => o.x));
         // a top label that would run into the amplitude scale (top left) drops one line
         const ly = m.top ? (lx - 2 < ampRight + 4 ? 19 : 2) : WAVE_H - 1;
+        const boxTop = m.top ? ly - 1 : ly - 16;
         ctx.fillStyle = "rgba(21,23,26,0.85)";
-        ctx.fillRect(lx - 2, m.top ? ly - 1 : ly - 16, tw + 4, 16);
+        ctx.fillRect(lx - 2, boxTop, tw + 4, 16);
         ctx.fillStyle = T.ink2;
         ctx.fillText(m.label, lx, m.top ? ly + 1 : ly - 2);
+        if (leader) leaders.push({ m, l: lx - 2, r: lx + tw + 2, y: Math.round(boxTop + 8) + 0.5 });
       }
       for (const m of marks) {
         ctx.strokeStyle = m.c;
@@ -238,6 +243,15 @@ function Strip(props: { waves: WaveBuffers; stationKey: string; altKey: string; 
         ctx.beginPath();
         ctx.moveTo(m.x, 0);
         ctx.lineTo(m.x, h);
+        ctx.stroke();
+      }
+      // a chip set apart from its line: a leader in the line's colour from the chip's near edge to the line
+      for (const { m, l, r, y } of leaders) {
+        ctx.strokeStyle = m.c;
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(r < m.x ? r : l, y);
+        ctx.lineTo(m.x, y);
         ctx.stroke();
       }
       ctx.lineWidth = 1;

@@ -8,15 +8,26 @@ export function canvasMono(el: Element, px: number): string {
 }
 
 /**
- * Left x of a marker's label chip (`tw` wide) beside its line at `x`, on the side away from the other marker (UI review
- * 3, M3), flipped when that side runs off the `w`-wide strip. 4 px from the line.
+ * Where a marker's label chip goes: its left x (the chip is `tw` wide, drawn from lx − 2 to lx + tw + 2) beside its
+ * line at `x` in a `w`-wide strip, never over any marker line (`others`: the other markers' x).
+ * In order: 4 px from its own line on the side away from the nearest other marker (UI review 3, M3), then the other
+ * side, then past every marker line (the live re-capture's CI.LRL: the decision line 33 px from the right edge and
+ * 23 px right of the trigger, so its chip could go neither right nor left of its own line). Only that last placement
+ * stands apart from its line, so it asks for a `leader` from the chip to the line. If no placement is clear, the
+ * first that fits the strip.
  */
-export function placeMarkerLabel(x: number, tw: number, w: number, otherX?: number): number {
-  const right = x + 4;
-  const left = x - 4 - tw;
-  const fitsR = right + tw <= w;
-  const fitsL = left >= 0;
-  const preferLeft = otherX !== undefined && otherX > x;
-  if (preferLeft) return fitsL ? left : fitsR ? right : Math.max(0, left);
-  return fitsR ? right : fitsL ? left : Math.max(0, w - tw);
+export function placeMarkerLabel(x: number, tw: number, w: number, others: number[]): { lx: number; leader: boolean } {
+  const lines = [x, ...others];
+  const fits = (lx: number) => lx >= 0 && lx + tw <= w;
+  const clear = (lx: number) => lines.every((l) => l < lx - 3 || l > lx + tw + 3);
+  const nearest = others.reduce<number | undefined>((n, o) => (n === undefined || Math.abs(o - x) < Math.abs(n - x) ? o : n), undefined);
+  const preferLeft = nearest !== undefined && nearest > x;
+  const right = x + 4, left = x - 4 - tw;
+  const pastRight = Math.max(...lines) + 4, pastLeft = Math.min(...lines) - 4 - tw;
+  const beside = preferLeft ? [left, right] : [right, left];
+  const past = (preferLeft ? [pastLeft, pastRight] : [pastRight, pastLeft]).filter((lx) => !beside.includes(lx));
+  for (const lx of beside) if (fits(lx) && clear(lx)) return { lx, leader: false };
+  for (const lx of past) if (fits(lx) && clear(lx)) return { lx, leader: true };
+  const lx = beside.find(fits) ?? Math.max(0, w - tw);
+  return { lx, leader: false };
 }
