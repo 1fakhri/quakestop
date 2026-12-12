@@ -146,13 +146,12 @@ async function replayOne(client: StatusdClient, ev: SetEvent, timeoutMs: number,
       if (stop) stop.onStop = undefined;
       const got: RunResult["got"] = outcome === "end" ? "no_stop" : outcome === "disconnected" || outcome === "stopped" ? "error" : outcome;
       const decided: RunResult["got"] = outcome === "end" ? (maxLevel === 2 ? "stop" : "no_stop") : got;
+      // A decided replay: warning_s and the decide-to-command time are the deciding event's own, never
+      // another event's (null when its budget never came).
       const own = decidedEventId !== undefined ? budgets.get(decidedEventId) : undefined;
-      if (own) {
-        const w = worstOf(own);
-        if (w !== null) worstUs = w;
-      }
+      if (decidedEventId !== undefined) worstUs = own ? worstOf(own) : null;
       let warning: number | null = null;
-      const bud = own ?? budget;
+      const bud = decidedEventId !== undefined ? own : budget;
       if (decided === "stop" && bud) {
         const b = bud as any;
         // protocol: budget.warning_s = strong shaking at the site - the level-2 decision (null: never strong).

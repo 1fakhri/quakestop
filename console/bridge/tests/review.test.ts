@@ -172,17 +172,46 @@ describe("runValidation: subsets and run metadata", () => {
     expect(run.dev_fixture).toBeUndefined();
   });
 
+  // statusd: a replay can hold several detector events (a late trigger after the stop); the replay end
+  // names the last. The result links the event that first reached the replay's highest level, and its
+  // warning_s and decide-to-command time come from that event's own budget only.
+  const decisions = () => {
+    const seen: { event_id: string; level: number }[] = [];
+    client!.on("line", (l: any) => { if (l.type === "decision") seen.push({ event_id: l.event_id, level: l.level }); });
+    return seen;
+  };
   it("links the event that decided, not a later event of the same replay", async () => {
-    // statusd: a replay can hold several detector events (a late noise trigger after the stop); the
-    // replay end names the last one. The result's review link, warning and decide-to-command time are
-    // the deciding event's.
-    await setup({ "ls-1": { level: 2, worst_us: 53, warning_s: 1.63, lateEvent: true } });
-    let decided: string | undefined;
-    client!.on("line", (l: any) => { if (l.type === "decision" && l.level === 2) decided = l.event_id; });
+    await setup({ "ls-1": { level: 2, worst_us: 53, warning_s: 1.63, second: { level: 1, worst_us: 900 } } });
+    const seen = decisions();
     const run = await runValidation({ client: client!, store: new Store(":memory:"), setId: "t", corpusDir: corpus([EVS[0]]), timeoutMs: 1000 });
     expect(run.results[0]).toMatchObject({ event_id: "ls-1", got: "stop", warning_s: 1.63, decide_to_cmd_us: 53 });
+    const decided = seen.find((d) => d.level === 2)?.event_id;
     expect(decided).toMatch(/^ev-/);
+    expect(seen.some((d) => d.event_id !== decided)).toBe(true); // the later event did decide (slow)
     expect(run.results[0].review_id).toBe(decided);
+  });
+
+  it("level 1 in one event, then level 2 in a later one: the later event is the deciding one", async () => {
+    await setup({ "ls-1": { level: 1, worst_us: 700, second: { level: 2, worst_us: 41, warning_s: 2.2 } } });
+    const seen = decisions();
+    const run = await runValidation({ client: client!, store: new Store(":memory:"), setId: "t", corpusDir: corpus([EVS[0]]), timeoutMs: 1000 });
+    const stop = seen.find((d) => d.level === 2)?.event_id;
+    expect(stop).toBeDefined();
+    expect(seen.find((d) => d.level === 1)?.event_id).not.toBe(stop);
+    expect(run.results[0]).toMatchObject({ got: "stop", review_id: stop, warning_s: 2.2, decide_to_cmd_us: 41 });
+  });
+
+  it("never borrows another event's budget: the deciding event without one gives nulls", async () => {
+    await setup({ "ls-1": { level: 2, firstNoBudget: true, second: { level: 1, worst_us: 900, warning_s: 3.1 } } });
+    const seen = decisions();
+    const run = await runValidation({ client: client!, store: new Store(":memory:"), setId: "t", corpusDir: corpus([EVS[0]]), timeoutMs: 1000 });
+    expect(run.results[0]).toMatchObject({ got: "stop", review_id: seen.find((d) => d.level === 2)?.event_id, warning_s: null, decide_to_cmd_us: null });
+  });
+
+  it("a replay in which the detector opened no event: no_stop, no review link, nulls", async () => {
+    await setup({ "ln-1": { level: 0, noEvent: true } });
+    const run = await runValidation({ client: client!, store: new Store(":memory:"), setId: "t", corpusDir: corpus([EVS[1]]), timeoutMs: 1000, graceMs: 100 });
+    expect(run.results[0]).toEqual({ event_id: "ln-1", expected: "no_stop", got: "no_stop", warning_s: null, decide_to_cmd_us: null });
   });
 
   it("names the event in flight while running, and clears it when done", async () => {
