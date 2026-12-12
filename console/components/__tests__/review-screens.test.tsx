@@ -273,7 +273,7 @@ describe("ValidationTable", () => {
     expect(table.className).not.toMatch(/min-w-/);
     // below the wide layout the long headers stay readable without a tooltip (UI review 3, M4): two fixed lines,
     // each kept whole, the same words as everywhere else; the full name stays the accessible name
-    const two: [string, string, string][] = [["Magnitude (M)", "Magnitude", "(M)"], ["Epicentre → site station (km)", "Epicentre →", "site station (km)"], ["Decision → command", "Decision →", "command"]];
+    const two: [string, string, string][] = [["Magnitude (M)", "Magnitude", "(M)"], ["Epicentre → site station (km)", "Epicentre →", "station (km)"], ["Decision → command", "Decision →", "command"]];
     for (const [name, l1, l2] of two) {
       const th = screen.getByRole("columnheader", { name });
       const compact = th.querySelector("[data-compact]")!;
@@ -283,10 +283,14 @@ describe("ValidationTable", () => {
       expect(th.querySelector("abbr")).toBeNull();
     }
     // column priority: class and network are columns only in a wide container, and fold into the event cell below it
-    for (const name of ["Class", "Network"]) expect(screen.getByRole("columnheader", { name }).className).toMatch(/hidden @min-\[1120px\]:table-cell/);
+    // (UI review 3: with the chevron column the 880 table overflowed again, so Expected folds too: the Got pill already
+    // says whether the outcome matched it)
+    for (const name of ["Class", "Network", "Expected"]) expect(screen.getByRole("columnheader", { name }).className).toMatch(/hidden @min-\[1120px\]:table-cell/);
     const fold = within(screen.getByTestId("vrow-ls-2")).getByTestId("event-fold");
     expect(fold.className).toMatch(/@min-\[1120px\]:hidden/);
-    expect(fold).toHaveTextContent("Local stop");
+    expect(fold).toHaveTextContent("Local stop · CI · expected stop");
+    const expCell = within(screen.getByTestId("vrow-ls-2")).getByText("Stop", { selector: "td" });
+    expect(expCell.className).toMatch(/(^| )hidden .*@min-\[1120px\]:table-cell/);
     // the outcome pill and the title's date never break inside
     expect(screen.getByTestId("vrow-ls-2").querySelector("[data-outcome]")!.className).toMatch(/whitespace-nowrap/);
     // the table and the cards switch on the container's width, not the viewport's

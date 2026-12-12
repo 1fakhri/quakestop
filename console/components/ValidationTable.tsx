@@ -64,8 +64,9 @@ const COLUMNS: { name: string; lines?: [string, string]; cls: string }[] = [
   { name: "Class", cls: "hidden @min-[1120px]:table-cell" },
   { name: "Network", cls: "hidden @min-[1120px]:table-cell" },
   { name: "Magnitude (M)", lines: ["Magnitude", "(M)"], cls: "text-right" },
-  { name: "Epicentre → site station (km)", lines: ["Epicentre →", "site station (km)"], cls: "text-right" },
-  { name: "Expected", cls: "" },
+  { name: "Epicentre → site station (km)", lines: ["Epicentre →", "station (km)"], cls: "text-right" },
+  // folds with Class and Network below 1120 px: the Got pill already says whether the outcome matched it
+  { name: "Expected", cls: "hidden @min-[1120px]:table-cell" },
   { name: "Got", cls: "" },
   { name: "Warning", cls: "text-right" },
   { name: "Decision → command", lines: ["Decision →", "command"], cls: "text-right" },
@@ -158,13 +159,14 @@ export function ValidationTable({ rows, stale = false }: { rows: Row[]; stale?: 
                     <span data-testid="event-fold" className="block text-micro text-ink-3 @min-[1120px]:hidden">
                       {r.class ? CLASS_LABEL[r.class] ?? r.class : "–"}
                       {r.meta?.networks ? <> · <span className="font-mono">{r.meta.networks}</span></> : null}
+                      {` · expected ${r.expected === "stop" ? "stop" : "no stop"}`}
                     </span>
                   </td>
                   <td className="hidden whitespace-nowrap px-2 text-ink-2 @min-[1120px]:table-cell">{r.class ? CLASS_LABEL[r.class] ?? r.class : "–"}</td>
                   <td className="hidden px-2 font-mono text-ink-2 @min-[1120px]:table-cell">{r.meta?.networks ?? "–"}</td>
                   <td className="px-2 text-right font-mono text-ink-2">{fmtMag(r.meta?.mag)}</td>
                   <td className="whitespace-nowrap px-2 text-right font-mono text-ink-2">{fmtDist(r.meta).replace(/ km$/, "")}</td>
-                  <td className="whitespace-nowrap px-2 text-ink-2">{r.expected === "stop" ? "Stop" : "No stop"}</td>
+                  <td className="hidden whitespace-nowrap px-2 text-ink-2 @min-[1120px]:table-cell">{r.expected === "stop" ? "Stop" : "No stop"}</td>
                   <td className="px-2 py-1">
                     <OutcomePill row={r} />
                   </td>
