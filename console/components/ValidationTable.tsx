@@ -26,7 +26,7 @@ export function OutcomePill({ row }: { row: Row }) {
   const o = OUTCOME[row.outcome];
   const I = o.icon;
   return (
-    <span data-outcome={row.outcome} className={`inline-flex min-h-5 items-center gap-1.5 rounded-full px-2 ${o.cls}`}>
+    <span data-outcome={row.outcome} className={`inline-flex min-h-5 items-center gap-1.5 whitespace-nowrap rounded-full px-2 ${o.cls}`}>
       <I size={12} weight={iconWeight(12)} className={`shrink-0 ${o.iconCls}`} aria-hidden />
       {o.label(row)}
     </span>
@@ -46,6 +46,35 @@ const fmtMag = (m: number | undefined) => (m === undefined ? "–" : m.toFixed(1
 const fmtWarn = (r: Row) => (r.result && r.result.got === "stop" && typeof r.result.warning_s === "number" ? `${r.result.warning_s.toFixed(1)} s` : "–");
 const done = (r: Row) => r.outcome !== "queued" && r.outcome !== "running";
 
+/** An event's title with its trailing date kept in one piece ("… CA · 2019-07-06" never breaks inside the date). */
+function Title({ text }: { text: string }) {
+  const m = /^(.*) · (\d{4}-\d{2}-\d{2})$/.exec(text);
+  if (!m) return <>{text}</>;
+  return (
+    <>
+      {m[1]} · <span className="whitespace-nowrap">{m[2]}</span>
+    </>
+  );
+}
+
+/**
+ * The per-event table's columns. It fits its container without scrolling sideways (final captures, defect 4: at 880 px
+ * it kept min-w-[880px] in a 741 px panel). Below a 1120 px container (the nine columns need ~1080 px), Class and Network fold into the event cell
+ * (column priority) and the long headers show their short form, with the full name as the header's accessible name
+ * and its tooltip; below 720 px the rows become cards.
+ */
+const COLUMNS: { name: string; short?: string; cls: string }[] = [
+  { name: "Event", cls: "pl-0" },
+  { name: "Class", cls: "hidden @min-[1120px]:table-cell" },
+  { name: "Network", cls: "hidden @min-[1120px]:table-cell" },
+  { name: "Magnitude (M)", short: "Mag (M)", cls: "text-right" },
+  { name: "Epicentre → site station (km)", short: "Dist (km)", cls: "text-right" },
+  { name: "Expected", cls: "" },
+  { name: "Got", cls: "" },
+  { name: "Warning", cls: "text-right" },
+  { name: "Decision → command", short: "Dec → cmd", cls: "pr-0 text-right" },
+];
+
 export function ValidationTable({ rows, stale = false }: { rows: Row[]; stale?: boolean }) {
   const router = useRouter();
   const [cls, setCls] = useState<string>("all");
@@ -58,7 +87,7 @@ export function ValidationTable({ rows, stale = false }: { rows: Row[]; stale?: 
   const filters = [{ id: "all", label: "All" }, ...CLASSES.map((c) => ({ id: c.id, label: c.label }))];
 
   return (
-    <div data-stale={stale || undefined}>
+    <div data-stale={stale || undefined} className="@container">
       <div role="group" aria-label="Filter by class" className="flex flex-wrap gap-1.5">
         {filters.map((f) => {
           const on = cls === f.id;
@@ -81,14 +110,21 @@ export function ValidationTable({ rows, stale = false }: { rows: Row[]; stale?: 
         })}
       </div>
 
-      <div className="mt-3 hidden overflow-x-auto md:block" tabIndex={0} role="region" aria-label="Validation results table (scrolls sideways)">
-        <table className="w-full min-w-[880px] border-collapse text-body">
+      <div className="mt-3 hidden overflow-x-auto @min-[720px]:block" role="region" aria-label="Validation results table">
+        <table className="w-full border-collapse text-body">
           <caption className="sr-only">Validation results per event{cls !== "all" ? `, ${CLASS_LABEL[cls]} only` : ""}</caption>
           <thead>
             <tr className="text-left">
-              {["Event", "Class", "Network", "Magnitude (M)", "Epicentre → site station (km)", "Expected", "Got", "Warning", "Decision → command"].map((h, i) => (
-                <th key={h} scope="col" className={`label-micro h-7 border-b border-hairline px-2 font-medium ${i >= 3 && i <= 4 ? "text-right" : ""} ${i >= 7 ? "text-right" : ""} ${i === 0 ? "pl-0" : ""}`}>
-                  {h}
+              {COLUMNS.map((c) => (
+                <th key={c.name} scope="col" aria-label={c.short ? c.name : undefined} className={`label-micro h-7 whitespace-nowrap border-b border-hairline px-2 font-medium ${c.cls}`}>
+                  {c.short ? (
+                    <>
+                      <abbr title={c.name} className="no-underline @min-[1120px]:hidden">{c.short}</abbr>
+                      <span className="hidden @min-[1120px]:inline">{c.name}</span>
+                    </>
+                  ) : (
+                    c.name
+                  )}
                 </th>
               ))}
             </tr>
@@ -107,25 +143,30 @@ export function ValidationTable({ rows, stale = false }: { rows: Row[]; stale?: 
                   <td className="max-w-[300px] py-1 pl-0 pr-2">
                     {href ? (
                       <Link href={href} onClick={(e) => e.stopPropagation()} className="block text-ink hover:underline hover:decoration-ink-3 hover:underline-offset-2">
-                        {titleOf(r.meta)?.title ?? r.id}
+                        <Title text={titleOf(r.meta)?.title ?? r.id} />
                       </Link>
                     ) : (
                       <span className={`block ${done(r) ? "text-ink-2" : ""}`} title={done(r) ? "No event was recorded for this replay" : undefined}>
-                        {titleOf(r.meta)?.title ?? r.id}
+                        <Title text={titleOf(r.meta)?.title ?? r.id} />
                       </span>
                     )}
                     {titleOf(r.meta) && <span className="block truncate font-mono text-micro text-ink-3">{r.id}</span>}
+                    {/* below the wide layout: the Class and Network columns, folded in here */}
+                    <span data-testid="event-fold" className="block text-micro text-ink-3 @min-[1120px]:hidden">
+                      {r.class ? CLASS_LABEL[r.class] ?? r.class : "–"}
+                      {r.meta?.networks ? <> · <span className="font-mono">{r.meta.networks}</span></> : null}
+                    </span>
                   </td>
-                  <td className="whitespace-nowrap px-2 text-ink-2">{r.class ? CLASS_LABEL[r.class] ?? r.class : "–"}</td>
-                  <td className="px-2 font-mono text-ink-2">{r.meta?.networks ?? "–"}</td>
+                  <td className="hidden whitespace-nowrap px-2 text-ink-2 @min-[1120px]:table-cell">{r.class ? CLASS_LABEL[r.class] ?? r.class : "–"}</td>
+                  <td className="hidden px-2 font-mono text-ink-2 @min-[1120px]:table-cell">{r.meta?.networks ?? "–"}</td>
                   <td className="px-2 text-right font-mono text-ink-2">{fmtMag(r.meta?.mag)}</td>
                   <td className="whitespace-nowrap px-2 text-right font-mono text-ink-2">{fmtDist(r.meta).replace(/ km$/, "")}</td>
                   <td className="whitespace-nowrap px-2 text-ink-2">{r.expected === "stop" ? "Stop" : "No stop"}</td>
-                  <td className="max-w-[280px] px-2 py-1">
+                  <td className="px-2 py-1">
                     <OutcomePill row={r} />
                   </td>
-                  <td className="px-2 text-right font-mono text-ink-2">{fmtWarn(r)}</td>
-                  <td className={`pl-2 text-right font-mono ${r.result?.decide_to_cmd_us != null ? "text-ink" : "text-ink-2"}`}>{fmtUs(r.result?.decide_to_cmd_us)}</td>
+                  <td className="whitespace-nowrap px-2 text-right font-mono text-ink-2">{fmtWarn(r)}</td>
+                  <td className={`whitespace-nowrap pl-2 text-right font-mono ${r.result?.decide_to_cmd_us != null ? "text-ink" : "text-ink-2"}`}>{fmtUs(r.result?.decide_to_cmd_us)}</td>
                 </tr>
               );
             })}
@@ -133,7 +174,7 @@ export function ValidationTable({ rows, stale = false }: { rows: Row[]; stale?: 
         </table>
       </div>
 
-      <ul className="mt-3 flex flex-col divide-y divide-divider border-t border-divider md:hidden">
+      <ul className="mt-3 flex flex-col divide-y divide-divider border-t border-divider @min-[720px]:hidden">
         {shown.map((r) => {
           const href = r.result?.review_id ? `/events/${encodeURIComponent(r.result.review_id)}` : undefined;
           const body = (

@@ -254,6 +254,34 @@ describe("ValidationTable", () => {
     expect(within(table).getAllByTestId(/^vrow-/)).toHaveLength(4);
   });
 
+  it("fits 880 px without sideways scroll (final captures, defect 4)", () => {
+    render(<ValidationTable rows={rowsOf(doneRun, undefined, CORPUS)} />);
+    const table = screen.getByRole("table");
+    // no fixed minimum width: the table follows its container
+    expect(table.className).not.toMatch(/min-w-/);
+    // short headers that never wrap; the full name is the header's accessible name and its tooltip
+    for (const name of ["Magnitude (M)", "Epicentre → site station (km)", "Decision → command"]) {
+      const th = screen.getByRole("columnheader", { name });
+      expect(th.className).toMatch(/whitespace-nowrap/);
+      expect(th.querySelector("abbr")).toHaveAttribute("title", name);
+    }
+    // column priority: class and network are columns only in a wide container, and fold into the event cell below it
+    for (const name of ["Class", "Network"]) expect(screen.getByRole("columnheader", { name }).className).toMatch(/hidden @min-\[1120px\]:table-cell/);
+    const fold = within(screen.getByTestId("vrow-ls-2")).getByTestId("event-fold");
+    expect(fold.className).toMatch(/@min-\[1120px\]:hidden/);
+    expect(fold).toHaveTextContent("Local stop");
+    // the outcome pill and the title's date never break inside
+    expect(screen.getByTestId("vrow-ls-2").querySelector("[data-outcome]")!.className).toMatch(/whitespace-nowrap/);
+    // the table and the cards switch on the container's width, not the viewport's
+    expect(table.closest("[role=region]")!.className).toMatch(/(^| )hidden( .*)? @min-\[720px\]:block/);
+  });
+
+  it("keeps an event title's date in one piece", () => {
+    render(<ValidationTable rows={rowsOf(doneRun, undefined, [{ id: "ls-1", class: "local_stop", mag: 5.4, place: "10 km W of Little Lake, CA", origin_time: "2019-07-06T00:00:00Z", networks: "CI", stations: [], duration_s: 60 }] as never)} />);
+    const date = within(screen.getByTestId("vrow-ls-1")).getByText("2019-07-06");
+    expect(date.className).toMatch(/whitespace-nowrap/);
+  });
+
   it("links each finished row to its event review", () => {
     render(<ValidationTable rows={rowsOf(doneRun, undefined, CORPUS)} />);
     const link = within(screen.getByTestId("vrow-ls-1")).getByRole("link");
