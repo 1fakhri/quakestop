@@ -14,6 +14,7 @@ import { stationColor } from "@/lib/stations";
 import { Button, Segmented, Skel } from "./ui";
 import { HistoryPill, iconWeight } from "./Status";
 import { triggerCountText } from "@/lib/network";
+import { canvasMono } from "@/lib/canvas";
 
 export interface EventTimelineProps {
   event: StoredEvent;
@@ -418,10 +419,11 @@ function TraceStrip({ st, start, from, to, color, label, quiet = false }: { st?:
       ctx.stroke();
       // a plain decimal, never an exponent: "±0.00015 m/s²"
       const amp = `±${scale < 0.01 ? String(Number(scale.toPrecision(2))) : scale.toFixed(scale < 1 ? 3 : 2)} m/s²`;
-      ctx.font = "11px var(--font-geist-mono), ui-monospace, monospace";
+      // 12 px Geist Mono, resolved from the CSS variable (a canvas font string cannot hold var(...); UI review 3, M2)
+      ctx.font = canvasMono(c, 12);
       const tw = ctx.measureText(amp).width;
       ctx.fillStyle = "rgba(21,23,26,0.85)";
-      ctx.fillRect(w - tw - 7, 1, tw + 6, 15);
+      ctx.fillRect(w - tw - 7, 1, tw + 6, 16);
       ctx.fillStyle = T.ink3;
       ctx.textAlign = "right";
       ctx.textBaseline = "top";

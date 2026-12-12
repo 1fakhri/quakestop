@@ -6,6 +6,7 @@ import type { HelloStation } from "@/lib/types";
 import { WAVE_WINDOW_S, ratioAt, sampleAt, type WaveBuffers, type WaveTrack } from "@/lib/ws";
 import { fmtRel, nsDiffS, nsToMs } from "@/lib/format";
 import { T } from "@/lib/tokens";
+import { canvasMono, placeMarkerLabel } from "@/lib/canvas";
 import { stationColor } from "@/lib/stations";
 
 export interface WaveformsProps {
@@ -178,7 +179,9 @@ function Strip(props: { waves: WaveBuffers; stationKey: string; altKey: string; 
       // amplitude scale (direct label): top-left, the oldest data, because the newest samples (and so the trigger and
       // decision markers of a live replay) arrive at the right edge; drawn last, on an opaque chip, so no marker line
       // or label ever runs over it (final captures, defect 3)
-      ctx.font = "12px var(--font-geist-mono), ui-monospace, monospace";
+      // 12/16 Geist Mono for every annotation on the strip (UI review 3, M2): resolved from the CSS variable, since a
+      // canvas font string cannot hold var(...)
+      ctx.font = canvasMono(c, 12);
       const ampText = `±${scale.toFixed(scale < 1 ? 3 : 2)} m/s²`;
       const ampW = ctx.measureText(ampText).width;
       /** the chip's right edge, px */
@@ -206,29 +209,38 @@ function Strip(props: { waves: WaveBuffers; stationKey: string; altKey: string; 
         any = true;
       }
       ctx.stroke();
-      // markers: trigger (warning), decision (critical)
-      const marker = (ms: number | undefined, c: string, label: string, top: boolean) => {
-        if (ms === undefined || ms < startMs || ms > endMs) return;
-        const x = Math.round(xOf(ms)) + 0.5;
-        ctx.strokeStyle = c;
+      // markers: trigger (warning, label at the top), decision (critical, label at the foot), so two close markers'
+      // chips sit at different heights. Each chip goes on the side of its line away from the other marker, and the
+      // lines are drawn after the chips, so a chip never hides a marker (UI review 3, M3).
+      const marks = [
+        { ms: trigMs, c: T.warning, label: "trigger", top: true },
+        { ms: decisionMs, c: T.critical, label: "decision", top: false },
+      ]
+        .filter((m): m is typeof m & { ms: number } => m.ms !== undefined && m.ms >= startMs && m.ms <= endMs)
+        .map((m) => ({ ...m, x: Math.round(xOf(m.ms)) + 0.5 }));
+      ctx.lineWidth = 1;
+      ctx.textAlign = "left";
+      for (const m of marks) {
+        const other = marks.find((o) => o !== m);
+        ctx.textBaseline = m.top ? "top" : "bottom";
+        const tw = ctx.measureText(m.label).width;
+        const lx = placeMarkerLabel(m.x, tw, w, other?.x);
+        // a top label that would run into the amplitude scale (top left) drops one line
+        const ly = m.top ? (lx - 2 < ampRight + 4 ? 19 : 2) : WAVE_H - 1;
+        ctx.fillStyle = "rgba(21,23,26,0.85)";
+        ctx.fillRect(lx - 2, m.top ? ly - 1 : ly - 16, tw + 4, 16);
+        ctx.fillStyle = T.ink2;
+        ctx.fillText(m.label, lx, m.top ? ly + 1 : ly - 2);
+      }
+      for (const m of marks) {
+        ctx.strokeStyle = m.c;
         ctx.lineWidth = 1.5;
         ctx.beginPath();
-        ctx.moveTo(x, 0);
-        ctx.lineTo(x, h);
+        ctx.moveTo(m.x, 0);
+        ctx.lineTo(m.x, h);
         ctx.stroke();
-        ctx.lineWidth = 1;
-        ctx.textBaseline = top ? "top" : "bottom";
-        const tw = ctx.measureText(label).width;
-        const lx = x + 4 + tw > w ? x - 4 - tw : x + 4;
-        // a top label that would run into the amplitude scale (top left) drops one line
-        const ly = top ? (lx - 2 < ampRight + 4 ? 19 : 3) : WAVE_H - 2;
-        ctx.fillStyle = "rgba(21,23,26,0.85)";
-        ctx.fillRect(lx - 2, top ? ly - 1 : ly - 15, tw + 4, 16);
-        ctx.fillStyle = T.ink2;
-        ctx.fillText(label, lx, ly);
-      };
-      marker(trigMs, T.warning, "trigger", true);
-      marker(decisionMs, T.critical, "decision", false);
+      }
+      ctx.lineWidth = 1;
       ctx.fillStyle = T.panel;
       ctx.fillRect(1, 1, ampW + 6, 16);
       ctx.fillStyle = T.ink3;
