@@ -59,6 +59,11 @@
  *       read, no write), then poll(POLLIN, POLLOUT, POLLRDBAND, POLLPRI) on that descriptor, each must fail; prints "noaccess uid=U stat=<errno|ok>
  *       open=<errno|ok> poll=<fail(...)|armed(...)|none>" (run 3 L1, run 4 N4-1: a stranger is
  *       refused, an admitted uid opens but cannot arm a notification).
+ *   qs_probe openloop <dev> <uid> <gid> <ms>
+ *       as uid/gid, open(dev, O_RDONLY) again and again for <ms> milliseconds (closing any descriptor
+ *       it gets); prints "openloop uid=U tries=N opened=M eacces=K other=X" (fix round 1, I1: a stranger
+ *       sending opens from FIFO 63 next to a FIFO 63 spinner must be refused, and must not leave a
+ *       station_rm pool thread at its priority).
  *   qs_probe sleep-ms <ms>                sleep that many milliseconds
  *   qs_probe tcp <ip> <port> <qs.env> <seconds> [--bad-mac | --raw-token]
  *       a statusd TCP client with the challenge-response authentication (docs/statusd-protocol.md):
@@ -672,6 +677,29 @@ static int cmd_noaccess(int argc, char **argv)
     return 0;
 }
 
+static int cmd_openloop(int argc, char **argv)
+{
+    if (argc < 6) return 2;
+    uid_t uid = (uid_t)atol(argv[3]);
+    gid_t gid = (gid_t)atol(argv[4]);
+    long ms = atol(argv[5]);
+    if (setgroups(0, NULL) == -1 || setgid(gid) == -1 || setuid(uid) == -1) { printf("FAIL drop: %s\n", strerror(errno)); return 1; }
+    struct timespec t0, t;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    long tries = 0, opened = 0, eacces = 0, other = 0;
+    for (;;) {
+        clock_gettime(CLOCK_MONOTONIC, &t);
+        if ((t.tv_sec - t0.tv_sec) * 1000L + (t.tv_nsec - t0.tv_nsec) / 1000000L >= ms) break;
+        int fd = open(argv[2], O_RDONLY);
+        tries++;
+        if (fd >= 0) { opened++; close(fd); }
+        else if (errno == EACCES) eacces++;
+        else other++;
+    }
+    printf("openloop uid=%u tries=%ld opened=%ld eacces=%ld other=%ld\n", (unsigned)uid, tries, opened, eacces, other);
+    return 0;
+}
+
 /* ------------------------------------------------------------------ tcp (statusd client) */
 static int tcp_open(const char *ip, const char *port)   /* -1 with errno set */
 {
@@ -871,6 +899,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[1], "raw")) rc = cmd_raw(argc, argv);
         else if (!strcmp(argv[1], "fill")) rc = cmd_fill(argc, argv);
         else if (!strcmp(argv[1], "noaccess")) rc = cmd_noaccess(argc, argv);
+        else if (!strcmp(argv[1], "openloop")) rc = cmd_openloop(argc, argv);
         else if (!strcmp(argv[1], "sleep-ms") && argc > 2) {   /* the target's sleep takes whole seconds */
             long ms = atol(argv[2]);
             struct timespec ts = { ms / 1000, (ms % 1000) * 1000000L };

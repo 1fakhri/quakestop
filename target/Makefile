@@ -240,6 +240,7 @@ test: $(TESTS)
 	$(OUT)/test_senders
 	$(OUT)/test_sha256
 	$(OUT)/test_det_settings
+	sh $(HERE)tests/prio_source_check.sh $(HERE).
 
 statusd-golden: $(OUT)/test_state
 	$(OUT)/test_state $(SD_STREAM)

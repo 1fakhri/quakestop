@@ -267,6 +267,19 @@ static void open_admission_every_mode(void)
     CHECK(qs_station_open_admit(0, QS_OPEN_WRITE, open, 0, &nowriter) == EACCES);
 }
 
+/* fix round 1, I1: st_open's early reject, before open_mu, is read_admit with no descriptors counted: the
+ * uid check alone. A stranger is refused; every admitted uid passes it (its caps are checked after). */
+static void early_reject_is_uid_only(void)
+{
+    const qs_rm_uids_t u = { 1003, 1007, 1002, 1001 };
+    CHECK(qs_station_read_admit(4242, NULL, 0, &u) == EACCES && qs_station_read_admit(1010, NULL, 0, &u) == EACCES);
+    CHECK(qs_station_read_admit(65534, NULL, 0, &u) == EACCES);
+    const long ok_uids[] = { 0, 1003, 1007, 1002, 1001 };
+    for (unsigned i = 0; i < sizeof ok_uids / sizeof ok_uids[0]; i++) CHECK(qs_station_read_admit(ok_uids[i], NULL, 0, &u) == 0);
+    const qs_rm_uids_t nodet = { 0, 1007, 1002, 1001 };     /* no detector uid configured: 0 is still root */
+    CHECK(qs_station_read_admit(1003, NULL, 0, &nodet) == EACCES);
+}
+
 int main(void)
 {
     TH_RUN(ring_every_reader_sees_every_packet);
@@ -281,5 +294,6 @@ int main(void)
     TH_RUN(stale_uses_monotonic_clock);
     TH_RUN(read_admission);
     TH_RUN(open_admission_every_mode);
+    TH_RUN(early_reject_is_uid_only);
     TH_DONE();
 }
