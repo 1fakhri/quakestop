@@ -23,6 +23,9 @@ def main(argv=None):
     t.add_argument("--max-events", type=int, default=150)
     f = sub.add_parser("filter-train", help="drop duplicate / validation-overlapping events from sets/train.json")
     f.add_argument("--sets-dir", default="sets")
+    d = sub.add_parser("dedupe-sets", help="list (and with --apply remove) catalogue-duplicate events in hero/validation/train")
+    d.add_argument("--sets-dir", default="sets")
+    d.add_argument("--apply", action="store_true", help="drop the losing event from its sets/*.json")
     ec = sub.add_parser("event-conf", help="(re)write <out>/<event_id>/event.conf from <out>/manifest.json")
     ec.add_argument("--out", default="out/")
     ec.add_argument("--set", default=None, help="the set file the manifest was built from (link_delay_ms)")
@@ -36,6 +39,9 @@ def main(argv=None):
     elif a.cmd == "event-conf":
         from .event_conf import write_event_confs
         print(f"event.conf written for {write_event_confs(Path(a.out), a.set)} event(s) in {a.out}")
+    elif a.cmd == "dedupe-sets":
+        from .dedupe import dedupe_sets
+        dedupe_sets(Path(a.sets_dir), apply=a.apply)
     elif a.cmd == "filter-train":
         from .select_train import filter_train_set
         filter_train_set(Path(a.sets_dir))

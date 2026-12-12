@@ -922,26 +922,6 @@
    "site_mode": "epicentral"
   },
   {
-   "event_id": "strong-scedc-14745580",
-   "class": "local",
-   "catalog": "SCEDC",
-   "catalog_id": "14745580",
-   "data_centre": "SCEDC",
-   "networks": "CI",
-   "origin_time": "2010-06-15T04:26:58.240Z",
-   "mag": 5.71,
-   "lat": 32.705,
-   "lon": -115.9113,
-   "depth_km": 8.8,
-   "site": {
-    "name": "epicentral-14745580",
-    "lat": 32.705,
-    "lon": -115.911
-   },
-   "search_radius_deg": 0.4,
-   "site_mode": "epicentral"
-  },
-  {
    "event_id": "strong-scedc-10159042",
    "class": "local",
    "catalog": "SCEDC",
@@ -977,26 +957,6 @@
     "name": "epicentral-39462536",
     "lat": 35.615,
     "lon": -117.428
-   },
-   "search_radius_deg": 0.4,
-   "site_mode": "epicentral"
-  },
-  {
-   "event_id": "strong-scedc-37088500",
-   "class": "local",
-   "catalog": "SCEDC",
-   "catalog_id": "37088500",
-   "data_centre": "SCEDC",
-   "networks": "CI",
-   "origin_time": "2012-08-26T20:57:58.200Z",
-   "mag": 5.5,
-   "lat": 33.0243,
-   "lon": -115.5495,
-   "depth_km": 9.0,
-   "site": {
-    "name": "epicentral-37088500",
-    "lat": 33.024,
-    "lon": -115.549
    },
    "search_radius_deg": 0.4,
    "site_mode": "epicentral"

@@ -9,6 +9,7 @@ from obspy.geodetics import gps2dist_azimuth, kilometers2degrees
 from obspy.taup import TauPyModel
 
 from . import label
+from .dedupe import dedupe_events, is_duplicate
 from .manifest import NoData, process_event
 
 OAKLAND = {"name": "Oakland", "lat": 37.80, "lon": -122.27}
@@ -98,17 +99,19 @@ def select_local(fetcher, heroes, log, n_rc=24, n_bay=18):
     return chosen
 
 
-def select_strong(fetcher, heroes, log, want=14, exclude=()):
+def select_strong(fetcher, heroes, log, want=14, exclude=(), exclude_events=()):
     """Stronger local events with the metro-line site placed at the epicentral region, so that enough
     cases genuinely cross MMI 4.0 (Oakland/Ridgecrest-anchored events rarely do). Kept only if the
     labelled record says "stop" (balance: the site-anchored events above supply the no_stop cases)."""
     hero_ids = {h["catalog_id"] for h in heroes if h.get("catalog_id")} | set(exclude)
+    taken = [h for h in heroes if h.get("origin_time")] + list(exclude_events)
     pools = (("SCEDC", "CI", 34.3, -117.8, 3.0), ("NCEDC", "BK,NC", 37.5, -122.0, 2.5))
     out = []
     for centre, nets, lat, lon, rad in pools:
         evs = fetcher.events(centre, starttime=UTCDateTime("2010-01-01"), endtime=UTCDateTime("2025-12-31"),
                              minmagnitude=4.3, latitude=lat, longitude=lon, maxradius=rad)
         evs = [e for e in sorted(evs, key=lambda e: -e["mag"]) if e["catalog_id"] not in hero_ids]
+        evs = [e for e in evs if not any(is_duplicate(e, t) for t in taken)]  # same quake under another id
         log(f"strong candidates {centre}: {len(evs)}")
         got = 0
         for ev in evs:
@@ -124,6 +127,10 @@ def select_strong(fetcher, heroes, log, want=14, exclude=()):
                 continue
             if label.label_record(sts[0]["acc"])["expected"] != "stop":
                 log(f"  skip {ent['event_id']} M{ent['mag']}: below MMI 4 at site station")
+                continue
+            twin = next((o for o in out if is_duplicate(ent, o)), None)
+            if twin:
+                log(f"  skip {ent['event_id']} M{ent['mag']}: duplicate of {twin['event_id']}")
                 continue
             log(f"  keep {ent['event_id']} M{ent['mag']} (stop)")
             out.append(ent)
@@ -187,10 +194,13 @@ def run_select(fetcher, sets_dir, log=print):
     (sets_dir / "hero.json").write_text(json.dumps({"set_id": "hero", "events": heroes}, indent=1))
     log("hero set written")
     local = select_local(fetcher, heroes, log)
-    strong = select_strong(fetcher, heroes, log, exclude={e["catalog_id"] for e in local})
+    strong = select_strong(fetcher, heroes, log, exclude={e["catalog_id"] for e in local}, exclude_events=local)
     local = local + strong
     tele = select_teleseisms(fetcher, log)
     gl = select_glitches(fetcher, log)
     events = [h for h in heroes if h["data_centre"] != "GEOFON"] + local + tele + gl
+    events, dups = dedupe_events(events)  # final guard: same quake under two catalogue ids
+    for k, d in dups:
+        log(f"  duplicate dropped: {d['event_id']} (same quake as {k['event_id']})")
     (sets_dir / "validation.json").write_text(json.dumps({"set_id": "validation", "events": events}, indent=1))
     log(f"validation: {len(events)} events (local {len(local) + 3}, teleseism {len(tele)}, glitch {len(gl)})")

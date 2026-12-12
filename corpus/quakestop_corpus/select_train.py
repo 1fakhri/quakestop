@@ -16,6 +16,7 @@ from obspy import UTCDateTime
 from .manifest import NoData, process_event
 from .select import _local_entry
 from .fetch import FetchError
+from .dedupe import is_duplicate
 
 REGIONS = (("SCEDC", "CI", 34.3, -117.8, 3.0), ("NCEDC", "BK,NC", 37.5, -122.0, 2.5))
 # (min mag, max mag, events per region); the strong bin is filled from whatever exists
@@ -52,10 +53,9 @@ def _reference_events(sets_dir):
     return out
 
 
-def same_event(a, b, dt_s=2.0, deg=0.1):
-    """The same earthquake listed under two catalog IDs (SCEDC lists some events twice)."""
-    return (abs(_ts(a["origin_time"]) - _ts(b["origin_time"])) <= dt_s and abs(a["lat"] - b["lat"]) <= deg
-            and abs(a["lon"] - b["lon"]) <= deg)
+def same_event(a, b):
+    """The same earthquake listed under two catalog IDs (SCEDC lists some events twice): within 2 s, 10 km, M0.3."""
+    return is_duplicate(a, b)
 
 
 PRE_S, DUR_S = 30.0, 150.0  # replay window of an event = [origin - 30 s, origin + 120 s] (manifest.window)
