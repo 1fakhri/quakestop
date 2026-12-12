@@ -17,8 +17,13 @@ export interface TargetInfo {
   retryAt?: number;
   /** client ms of the last data received */
   lastDataAt?: number;
-  /** age of the latest state line, ms */
+  /**
+   * how much later than the link's fastest delivery (last 60 s) the latest state line arrived, ms; measured by the
+   * bridge against the target-host clock offset, so it does not depend on the two clocks agreeing
+   */
   lagMs?: number;
+  /** host clock − target clock, ms (positive: the target's clock is behind) */
+  clockOffsetMs?: number;
   /** client ms when the target connected; set only once the first heartbeat (state line) has arrived */
   connectedAt?: number;
 }
@@ -169,11 +174,20 @@ function SystemPill({ kind, label, href }: { kind: StatusKind; label?: string; h
   );
 }
 
+/** The strip's lag, explained (hover): what it measures, and how far the target's clock is from this host's. */
+export function lagTitle(offsetMs: number | undefined): string {
+  const what = "Delay of the latest state line over the link's fastest in the last 60 s";
+  if (offsetMs === undefined || !Number.isFinite(offsetMs)) return what;
+  const s = Math.abs(offsetMs) / 1000;
+  const off = s < 0.5 ? "the target clock agrees with this host's" : `the target clock is ${s.toFixed(1)} s ${offsetMs > 0 ? "behind" : "ahead of"} this host`;
+  return `${what}, measured against the two clocks' offset (${off}), so a target clock that differs does not read as lag`;
+}
+
 function TargetBadge({ target, now, lost }: { target: TargetInfo; now: number; lost: boolean }) {
   const Icon = target.status === "connected" ? PlugsConnectedIcon : PlugsIcon;
   const word = lost ? "Lost" : target.status === "connected" ? "QNX" : "Connecting…";
   return (
-    <div role="status" data-testid="target" className="flex items-center gap-3 whitespace-nowrap text-body" aria-label={`QNX target ${target.addr}: ${lost ? "lost" : target.status === "connected" ? "connected" : "connecting"}`}>
+    <div role="status" data-testid="target" className="flex items-center gap-3 whitespace-nowrap text-body" aria-label={`QNX target ${target.addr}: ${lost ? "lost" : target.status === "connected" ? `connected${target.lagMs !== undefined ? `, lag ${Math.max(0, Math.round(target.lagMs))} ms` : ""}` : "connecting"}`}>
       {/* phones (M3): a dot plus "QNX" or "Lost" */}
       <span className="flex items-center gap-1.5 sm:hidden" aria-hidden>
         <span className={`h-1.5 w-1.5 rounded-full ${lost ? "bg-serious" : target.status === "connected" ? "bg-ink-2" : "border border-ink-2"}`} />
@@ -187,7 +201,7 @@ function TargetBadge({ target, now, lost }: { target: TargetInfo; now: number; l
       {target.status === "connected" && (
         <>
           {target.lagMs !== undefined && (
-            <span className="hidden items-baseline gap-1.5 md:flex" aria-hidden>
+            <span data-testid="lag" title={lagTitle(target.clockOffsetMs)} className="hidden items-baseline gap-1.5 md:flex" aria-hidden>
               <span className="text-ink-3">lag</span>
               <span className="font-mono text-ink">{`${Math.max(0, Math.round(target.lagMs))} ms`}</span>
             </span>

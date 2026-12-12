@@ -256,6 +256,32 @@ describe("WebSocket", () => {
     w2.ws.close();
   });
 
+  it("measures lag against the estimated clock offset, not the host clock (target 172 s behind)", async () => {
+    const { ws, msgs } = await open(GOOD);
+    await until(() => msgs.some((m) => m.kind === "conn" && m.status === "connected"));
+    const behindNs = (ms: number) => String(BigInt(Date.now() - 172_000 - ms) * 1_000_000n);
+    for (let i = 0; i < 5; i++) {
+      fake.send({ type: "state", t: behindNs(0), level: 0, detecting: false, stations: [], assets: [], settings_rev: i });
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    await until(() => msgs.some((m) => m.kind === "state" && m.state?.settings_rev === 4));
+    const last = msgs.filter((m) => m.kind === "state" && m.state?.settings_rev === 4).at(-1);
+    expect(last.lag_ms).toBeGreaterThanOrEqual(0);
+    expect(last.lag_ms).toBeLessThan(1_000);
+    expect(last.clock_offset_ms).toBeGreaterThan(171_000);
+    expect(last.clock_offset_ms).toBeLessThan(173_000);
+    // a line stamped 400 ms before it was sent (held up on its way) reads as ~400 ms of lag
+    fake.send({ type: "state", t: behindNs(400), level: 0, detecting: false, stations: [], assets: [], settings_rev: 5 });
+    await until(() => msgs.some((m) => m.kind === "state" && m.state?.settings_rev === 5));
+    const late = msgs.find((m) => m.kind === "state" && m.state?.settings_rev === 5);
+    expect(late.lag_ms).toBeGreaterThan(300);
+    expect(late.lag_ms).toBeLessThan(1_000);
+    // /api/state carries the same reading for a console that loads later
+    const st = await (await get("/api/state")).json();
+    expect(st.lag_ms).toBe(late.lag_ms);
+    ws.close();
+  });
+
   it("pushes run progress and a conn disconnected message", async () => {
     const { ws, msgs } = await open(GOOD);
     await post({ cmd: "validate", args: ["t"] });

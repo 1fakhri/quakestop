@@ -2,7 +2,7 @@
 import type { ConsoleState } from "./ws";
 import type { AssetView, CorpusEvent, LineStation, StatusKind } from "./types";
 import { assetStatus, SAFE_STATES } from "./status";
-import { fmtClock, fmtRel, nsToMs } from "./format";
+import { fmtClock, fmtRel } from "./format";
 import { liveClock } from "./timeline";
 import { titleOf, type EventTitle } from "./titles";
 import type { ProcsInfo } from "./procs";
@@ -28,13 +28,14 @@ export function targetInfo(s: ConsoleState, addr: string): TargetInfo {
   const c = s.conn;
   if (!c) return { addr, status: "connecting" };
   if (c.status === "connected") {
-    const tMs = nsToMs(s.state?.t);
-    const lag = tMs !== undefined && s.stateAt !== undefined ? Math.max(0, s.stateAt - tMs) : undefined;
+    // the bridge's lag, measured against its estimate of the clock offset; never Date.now() − the target's stamp,
+    // since the target's clock need not agree with the host's (final captures: ~172 s behind)
+    const lag = s.stateLagMs;
     // M4: "up" is the bridge's link to statusd, from when the bridge connected (its `since`), not from when this page
     // loaded; hidden until the first heartbeat (a state line) after this connect
     const beat = s.stateAt !== undefined && s.connSince !== undefined && s.stateAt >= s.connSince;
     const since = typeof c.since === "number" && Number.isFinite(c.since) && c.since <= (s.stateAt ?? Infinity) ? c.since : s.connSince;
-    return { addr, status: "connected", lagMs: lag, connectedAt: beat ? since : undefined };
+    return { addr, status: "connected", lagMs: lag, clockOffsetMs: lag !== undefined ? s.clockOffsetMs : undefined, connectedAt: beat ? since : undefined };
   }
   if (c.status === "disconnected" && !s.everConnected) return { addr, status: "connecting" };
   return {

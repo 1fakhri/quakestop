@@ -3,6 +3,7 @@ import { EventEmitter } from "node:events";
 import { MAX_LINE, validateStatusdCommand } from "./validate.ts";
 import type { ConnInfo, Hello, Line, Reply, StateLine, EventLine } from "./types.ts";
 import { IDENTITY_FAILED, MAX_AUTH_LINE, clientAuth, digestEqual, isReply, nonce, parseChallenge, serverProof } from "./statusd-auth.ts";
+import { ClockOffset, type LagReading } from "./clock-offset.ts";
 
 export interface StatusdClientOptions {
   addr: string; // host:port
@@ -71,6 +72,12 @@ export class StatusdClient extends EventEmitter<Events> {
   lastSeen?: number;
   /** bridge ms when the current statusd connection authenticated (the link's age: "up" on the console, M4) */
   connectedAt?: number;
+  /**
+   * The latest state line's lag over the link's fastest delivery, and the estimated host − target clock offset
+   * (clock-offset.ts). From the state lines (statusd's 10 Hz heartbeat) only; cleared on every new connection.
+   */
+  lastStateLag?: LagReading;
+  private clock = new ClockOffset();
   private _connected = false;
   private socket?: net.Socket;
   private timer?: NodeJS.Timeout;
@@ -184,6 +191,8 @@ export class StatusdClient extends EventEmitter<Events> {
       phase = "up";
       chal = undefined;
       clearTimeout(this.deadline);
+      this.clock.reset();
+      this.lastStateLag = undefined;
       this.lastSeen = Date.now();
       this.connectedAt = this.lastSeen;
       this._connected = true;
@@ -217,6 +226,7 @@ export class StatusdClient extends EventEmitter<Events> {
       const wasConnected = this._connected;
       this._connected = false;
       this.connectedAt = undefined;
+      this.lastStateLag = undefined;
       this.failPending(new Error("statusd disconnected"));
       if (this.stopped) return;
       const retry = this.nextDelay();
@@ -256,6 +266,7 @@ export class StatusdClient extends EventEmitter<Events> {
       this.lastSettings = (msg as any).settings;
       this.emit("settings", msg);
     } else if (msg.type === "state") {
+      this.lastStateLag = this.clock.observe(msg.t, this.lastSeen, performance.now());
       this.lastState = msg as StateLine;
       this.emit("state", this.lastState);
     } else if (msg.type === "event") {

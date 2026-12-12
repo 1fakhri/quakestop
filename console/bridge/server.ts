@@ -156,7 +156,15 @@ export async function startBridge(opts: BridgeOptions): Promise<Bridge> {
       log("no replay end line: the target is idle and its replay is over");
     }
   };
-  const stateMsg = () => ({ kind: "state", state: client.lastState ?? null, hello: client.lastHello ?? null, replaying });
+  // lag_ms / clock_offset_ms: the latest state line's lag over the link's fastest delivery, and the host − target
+  // clock offset it is measured against (clock-offset.ts); never the host clock minus a target stamp
+  const stateMsg = () => {
+    const lag = client.lastStateLag;
+    return {
+      kind: "state", state: client.lastState ?? null, hello: client.lastHello ?? null, replaying,
+      ...(lag ? { lag_ms: Math.round(lag.lagMs * 1000) / 1000, clock_offset_ms: Math.round(lag.offsetMs * 1000) / 1000 } : {}),
+    };
+  };
 
   client.on("conn", (c) => {
     lastConn = c;

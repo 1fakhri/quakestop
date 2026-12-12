@@ -22,6 +22,12 @@ export interface ConsoleState {
   hello: Hello | null;
   state: StateLine | null;
   stateAt?: number;
+  /**
+   * The latest state line's lag, as the bridge measured it against its estimate of the host − target clock offset
+   * (bridge/clock-offset.ts), and that offset. Never host time minus a target stamp: the clocks need not agree.
+   */
+  stateLagMs?: number;
+  clockOffsetMs?: number;
   assets: Record<string, AssetView>;
   assetOrder: string[];
   health: Record<string, number>;
@@ -301,7 +307,8 @@ export function reduce(s: ConsoleState, a: Action): ConsoleState {
             at: now,
           };
         }
-        next = { ...next, state: msg.state, stateAt: now, lastDataAt: now, assets };
+        const lag = num(msg.lag_ms);
+        next = { ...next, state: msg.state, stateAt: now, lastDataAt: now, assets, stateLagMs: lag !== undefined && lag >= 0 ? lag : undefined, clockOffsetMs: num(msg.clock_offset_ms) };
       }
       if (next.hello) next = { ...next, everConnected: true };
       return next;

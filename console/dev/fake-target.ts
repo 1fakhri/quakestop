@@ -54,7 +54,12 @@ const script: { at_ms: number; line: Record<string, any> }[] = body.map((l) => J
 
 const BOOT = randomBytes(8).toString("hex");
 let seq = 0;
-const nowNs = () => BigInt(Date.now()) * 1_000_000n + BigInt(Math.floor((performance.now() % 1) * 1e6));
+/** QS_FAKE_CLOCK_SKEW_MS=<ms>: the "target" clock runs this far behind the host (negative: ahead), as the QEMU guest's
+ *  did during the final captures (~172 s). Dev knob to check that the console's lag does not depend on the clocks. */
+const SKEW_MS = Math.round(Number(process.env.QS_FAKE_CLOCK_SKEW_MS ?? 0) || 0);
+/** the "target's" CLOCK_REALTIME, ms */
+const targetMs = () => Date.now() - SKEW_MS;
+const nowNs = () => BigInt(targetMs()) * 1_000_000n + BigInt(Math.floor((performance.now() % 1) * 1e6));
 const clients = new Set<net.Socket>();
 const authed = new Set<net.Socket>();
 const ring: Record<string, unknown>[] = []; // closed events, last 32
@@ -166,7 +171,7 @@ let lastCleanStartMs: number | undefined;
 /** A replay resets the line to the scenario's initial state (same start every run), then plays the file. */
 function startReplay(opts: { shiftMs?: number; drill?: boolean; onEnd?: Play["onEnd"] } = {}) {
   idle = initialAssets();
-  const startMs = Date.now();
+  const startMs = targetMs();
   const p: Play = { eventId: "", startNs: BigInt(startMs) * 1_000_000n, startMs, timers: [], collected: [], shiftMs: opts.shiftMs ?? 0, drill: !!opts.drill, onEnd: opts.onEnd };
   procState("replayer", { state: "running", pid: nextPid() });
   const firstTrig = script.find((x) => x.line.type === "trigger");
@@ -326,7 +331,7 @@ function startDrill(name: string) {
   const d: Drill = { name, timers: [], faulted: false };
   drill = d;
   const reuse = lastCleanStartMs !== undefined;
-  broadcast("drill", { phase: "start", name, detail: reuse ? `baseline: reused (clean replay ${Math.floor((Date.now() - lastCleanStartMs!) / 1000)} s ago)` : "baseline: clean replay first" });
+  broadcast("drill", { phase: "start", name, detail: reuse ? `baseline: reused (clean replay ${Math.floor((targetMs() - lastCleanStartMs!) / 1000)} s ago)` : "baseline: clean replay first" });
   const all = name === "all";
   const faults = new Set(all ? ["cpu_hog", "kill_forecaster", "flatline_station", "kill_asset"] : [name]);
   const firstTrig = script.find((x) => x.line.type === "trigger")!;

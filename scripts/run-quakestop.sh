@@ -3,6 +3,8 @@
 #   1. app/.env must hold QS_TOKEN (never printed; the bridge and deploy read it themselves)
 #   2. QEMU: started with scripts/qemu-run.sh if it is not running (inside WSL, as root)
 #   3. SSH to the target (ssh alias `qnx`, 127.0.0.1:2222); if it fails, says why and how to fix it
+#      then sets the target's clock from the host's if they differ by more than 1 s and QuakeStop is not running
+#      there yet (QS_CLOCK_SYNC=no skips it; the console's lag does not depend on it)
 #   4. deploy (scripts/deploy-target.sh) if the QNX build or the target config is newer than the
 #      last deploy, or the target has no supervisor yet
 #   5. on the target: sh /data/quakestop/start.sh (the supervisor starts statusd, the assets, the
@@ -106,6 +108,37 @@ ssh_fix_help() {
 EOF
 }
 
+# Belt and braces: set the target's clock from the host's. The console does not need it (the bridge measures the
+# status strip's lag against the target-host clock offset, bridge/clock-offset.ts), but the QEMU guest's clock drifts
+# from the host's (it ran ~172 s behind during the final captures), and the "replayed" times in Events, Event review
+# and Timing are the target's stamps. As root over ssh, before the supervisor starts; never while QuakeStop runs, as a
+# step would land inside a running event's timeline. toybox date (the image's) takes @UNIXTIME[.FRACTION]; the POSIX
+# MMDDhhmmCCYY.SS form is the fallback. Never fails the run. QS_CLOCK_SYNC=no skips it.
+target_clock_skew() {
+  local tgt
+  tgt=$(ssh -o BatchMode=yes -o ConnectTimeout=5 "$SSH_HOST" 'date -u +%s' 2>/dev/null) || return 1
+  case "$tgt" in ''|*[!0-9]*) return 1 ;; esac
+  printf '%s\n' $(( $(date -u +%s) - tgt ))
+}
+sync_target_clock() {
+  if [ "$(envval QS_CLOCK_SYNC yes)" = no ]; then say "clock: left as is (QS_CLOCK_SYNC=no)"; return 0; fi
+  local skew
+  skew=$(target_clock_skew) || { say "clock: could not read the target's clock; left as is" >&2; return 0; }
+  if [ "${skew#-}" -le 1 ]; then say "clock: the target is within 1 s of the host"; return 0; fi
+  local how="behind"; [ "$skew" -lt 0 ] && how="ahead of"
+  if [ -n "$(ssh -o BatchMode=yes "$SSH_HOST" 'slay -p supervisor 2>/dev/null' 2>/dev/null)" ]; then
+    say "clock: the target is ${skew#-} s $how the host; not set while QuakeStop runs (run-quakestop.sh stop, then start)"
+    return 0
+  fi
+  # the host's time is read just before each ssh, so the step is off by about one ssh round trip (< 1 s)
+  ssh -o BatchMode=yes "$SSH_HOST" "date -u @$(date -u +%s.%N | cut -c1-14)" >/dev/null 2>&1 \
+    || ssh -o BatchMode=yes "$SSH_HOST" "date -u $(date -u +%m%d%H%M%Y.%S)" >/dev/null 2>&1 \
+    || { say "clock: the target is ${skew#-} s $how the host; setting it failed (date over ssh as root); left as is" >&2; return 0; }
+  local after
+  after=$(target_clock_skew) || after="?"
+  say "clock: the target was ${skew#-} s $how the host; set from the host (now ${after#-} s apart)"
+}
+
 target_part() {
   local mode="$1" deploy="$2" start="${3:-yes}"
   command -v ssh >/dev/null 2>&1 || fail "ssh is not installed in WSL ($DIST): run, as root in WSL, bash $HERE/scripts/wsl-setup.sh (installs openssh-client and the key)"
@@ -151,6 +184,7 @@ target_part() {
     exit 1
   fi
   say "SSH: ok ($SSH_HOST, after ${waited} s)"
+  sync_target_clock
   # deploy if newer
   local build="$HERE/target/build/qnx" stamp="$HERE/target/build/qnx/.deployed"
   [ -f "$build/supervisor" ] || fail "no QNX build with a supervisor in $build: run scripts/build-target.sh qnx first"

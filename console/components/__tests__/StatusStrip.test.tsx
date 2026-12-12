@@ -32,6 +32,18 @@ describe("StatusStrip", () => {
     expect(screen.getByTestId("target")).toHaveTextContent("QNX");
   });
 
+  it("explains lag as delay over the link's fastest, and names the target clock's offset from the host (defect 1)", () => {
+    render(
+      <StatusStrip system="normal" mode="dense" now={NOW}
+        target={{ addr: "127.0.0.1:5544", status: "connected", lagMs: 2.6, clockOffsetMs: 171_998.7, connectedAt: NOW - 65_000 }} />,
+    );
+    expect(screen.getByText("3 ms")).toBeInTheDocument();
+    const lag = screen.getByTestId("lag");
+    expect(lag.getAttribute("title")).toMatch(/fastest/);
+    expect(lag.getAttribute("title")).toMatch(/target clock is 172\.0 s behind this host/);
+    expect(screen.getByTestId("target").getAttribute("aria-label")).toMatch(/lag 3 ms/);
+  });
+
   it("hides uptime until the first heartbeat", () => {
     render(<StatusStrip system="normal" now={NOW} target={{ addr: "127.0.0.1:5544", status: "connected", lagMs: 12 }} />);
     expect(screen.queryByTestId("uptime")).toBeNull();

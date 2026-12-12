@@ -132,3 +132,36 @@ describe("provisional budget (upsert by event_id, final is authoritative)", () =
     expect(budgetValues({ wave_s: 1, link_ms: 100, vote_s: 1, worst_us: 300 })).toMatchObject({ decide_to_cmd_us: 300, final: true });
   });
 });
+
+describe("status strip lag (final captures, defect 1: target clock 172 s behind the host)", () => {
+  const hello = { type: "hello", seq: 0, t: T0, version: 1, boot_id: "b1", mode: "dense", stations: [], assets: [] } as any;
+  const conn: BridgeMsg = { kind: "conn", status: "connected", since: 1 };
+  // the target stamped this state line 172 s before the host received it: its clock is behind
+  const behind = String(BigInt(Date.UTC(2026, 11, 13) - 172_000) * 1_000_000n);
+  const at = (msg: BridgeMsg, s: ConsoleState, now = Date.UTC(2026, 11, 13)) => reduce(s, { type: "msg", msg, now });
+  const open = { ...initialState, bridge: "open" as const };
+
+  it("shows the bridge's lag (measured against the clock offset), never host time minus the target's stamp", async () => {
+    const { targetInfo } = await import("../derive");
+    let s = at(conn, open);
+    s = at({ kind: "state", hello, state: { type: "state", seq: 1, t: behind, level: 0, detecting: false, stations: [], assets: [] }, lag_ms: 3.2, clock_offset_ms: 172_000.4 } as BridgeMsg, s);
+    const t = targetInfo(s, "127.0.0.1:5544");
+    expect(t.lagMs).toBe(3.2);
+    expect(t.clockOffsetMs).toBe(172_000.4);
+  });
+
+  it("shows no lag at all when the bridge sends none (an older bridge), rather than a host-clock comparison", async () => {
+    const { targetInfo } = await import("../derive");
+    let s = at(conn, open);
+    s = at({ kind: "state", hello, state: { type: "state", seq: 1, t: behind, level: 0, detecting: false, stations: [], assets: [] } } as BridgeMsg, s);
+    expect(targetInfo(s, "127.0.0.1:5544").lagMs).toBeUndefined();
+  });
+
+  it("ignores a lag that is not a finite, non-negative number", async () => {
+    const { targetInfo } = await import("../derive");
+    let s = at(conn, open);
+    s = at({ kind: "state", hello, state: { type: "state", seq: 1, t: behind, level: 0, detecting: false, stations: [], assets: [] }, lag_ms: "171170", clock_offset_ms: null } as unknown as BridgeMsg, s);
+    expect(targetInfo(s, "127.0.0.1:5544").lagMs).toBeUndefined();
+    expect(targetInfo(s, "127.0.0.1:5544").clockOffsetMs).toBeUndefined();
+  });
+});

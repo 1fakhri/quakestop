@@ -30,6 +30,7 @@ Process lines follow the shipped `procs.conf` names, but the PIDs are made up. D
 | `QS_FAKE_REJECT_SETTINGS=1` | the "detector" rejects every settings revision |
 | `QS_FAKE_SETTINGS_DEFER=1` | the "detector" holds each valid revision as if an event were open, then applies it |
 | `QS_FAKE_SETTINGS_SILENT=1` | statusd accepts a revision but the "detector" never confirms it (the pending state) |
+| `QS_FAKE_CLOCK_SKEW_MS=<ms>` | the "target" clock runs this far behind the host (negative: ahead), as the QEMU guest's did (~172 s); the status strip's lag must not change |
 
 ## Screenshot and review flows
 All of these drive the real console and bridge against the dev fake target (statusd stand-in on 127.0.0.1:5545). They expect the console running and no bridge running; each script starts and stops the bridge and the fake target itself.

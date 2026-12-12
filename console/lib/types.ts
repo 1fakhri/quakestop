@@ -168,7 +168,8 @@ export interface DrillView {
 
 export type BridgeMsg =
   | ({ kind: "conn" } & ConnInfo)
-  | { kind: "state"; state: StateLine | null; hello: Hello | null; replaying?: boolean }
+  /** lag_ms: the state line's lag over the link's fastest delivery; clock_offset_ms: host − target clock (bridge/clock-offset.ts) */
+  | { kind: "state"; state: StateLine | null; hello: Hello | null; replaying?: boolean; lag_ms?: number; clock_offset_ms?: number }
   | { kind: "drill"; drill: unknown }
   | { kind: "event"; event: StoredEvent }
   | { kind: "run"; run: unknown }
