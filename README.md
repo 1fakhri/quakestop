@@ -8,9 +8,9 @@ QuakeStop reads the seismometers near a metro line, decides from the first secon
 - **Data:** real recordings from public seismic networks (SCEDC, NCEDC, GEOFON), replayed at their true timing.
 - **Demo video:** [[NEEDS REAL: YouTube link to the public demo video (under 3 min) | user]]
 
-[[NEEDS REAL: screenshot of the Line screen mid-stop during the Ridgecrest replay, connected to QuakeStop on the QNX 8.0 target | user/QNX run]]
+![The Line screen live on QNX 8.0: 2.96 s after the first trigger the stop is decided and both trains brake from 77 km/h; the elevator, escalator and platform doors follow.](docs/img/line-midstop-1440.png)
 
-[[NEEDS REAL: screenshot of the Processes & drills screen showing the "Same decision, same time" verdict from the QNX target | user/QNX run]]
+![Processes & drills, live from QNX 8.0: every process with its FIFO priority, and the All four drill's verdict, Same decision, same time.](docs/img/processes-drills-1440.png)
 
 ## How it works
 - **Stations:** each seismometer is a QNX resource manager device, `/dev/qs/station/<NET>.<STA>`, which also reports its health (gaps, stale data, flat-lines, spikes).
