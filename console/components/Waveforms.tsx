@@ -175,18 +175,14 @@ function Strip(props: { waves: WaveBuffers; stationKey: string; altKey: string; 
       }
       flush();
       ctx.stroke();
-      // amplitude scale (direct label)
-      ctx.fillStyle = T.ink3;
+      // amplitude scale (direct label): top-left, the oldest data, because the newest samples (and so the trigger and
+      // decision markers of a live replay) arrive at the right edge; drawn last, on an opaque chip, so no marker line
+      // or label ever runs over it (final captures, defect 3)
       ctx.font = "12px var(--font-geist-mono), ui-monospace, monospace";
-      ctx.textBaseline = "top";
       const ampText = `±${scale.toFixed(scale < 1 ? 3 : 2)} m/s²`;
       const ampW = ctx.measureText(ampText).width;
-      ctx.fillStyle = "rgba(21,23,26,0.85)";
-      ctx.fillRect(w - ampW - 7, 1, ampW + 6, 16);
-      ctx.fillStyle = T.ink3;
-      ctx.textAlign = "right";
-      ctx.fillText(ampText, w - 4, 3);
-      ctx.textAlign = "left";
+      /** the chip's right edge, px */
+      const ampRight = ampW + 7;
       // STA/LTA ratio, log-ish scale 0..max(2·threshold)
       const top = WAVE_H + GAP;
       const rMax = Math.max(threshold * 2, 4);
@@ -224,8 +220,8 @@ function Strip(props: { waves: WaveBuffers; stationKey: string; altKey: string; 
         ctx.textBaseline = top ? "top" : "bottom";
         const tw = ctx.measureText(label).width;
         const lx = x + 4 + tw > w ? x - 4 - tw : x + 4;
-        // a top label that would run into the amplitude scale (top right) drops one line
-        const ly = top ? (lx + tw > w - ampW - 10 ? 17 : 3) : WAVE_H - 2;
+        // a top label that would run into the amplitude scale (top left) drops one line
+        const ly = top ? (lx - 2 < ampRight + 4 ? 19 : 3) : WAVE_H - 2;
         ctx.fillStyle = "rgba(21,23,26,0.85)";
         ctx.fillRect(lx - 2, top ? ly - 1 : ly - 15, tw + 4, 16);
         ctx.fillStyle = T.ink2;
@@ -233,6 +229,12 @@ function Strip(props: { waves: WaveBuffers; stationKey: string; altKey: string; 
       };
       marker(trigMs, T.warning, "trigger", true);
       marker(decisionMs, T.critical, "decision", false);
+      ctx.fillStyle = T.panel;
+      ctx.fillRect(1, 1, ampW + 6, 16);
+      ctx.fillStyle = T.ink3;
+      ctx.textBaseline = "top";
+      ctx.textAlign = "left";
+      ctx.fillText(ampText, 4, 3);
     };
     const schedule = () => {
       if (!raf) raf = requestAnimationFrame(draw);
