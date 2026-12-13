@@ -6,6 +6,10 @@
 //   bash scripts/run-quakestop.sh --no-deploy --smoke-secret "$TEMP/qs-shot-secret"      (Git Bash, in app/)
 //   cd console && pnpm exec tsx scripts/capture-final.ts --secret-file "$TEMP/qs-shot-secret" [--log <file.json>]
 //        [--only line,timing,event,validation,table880,processes,events] [--widths 1440,390] [--out <dir>]
+//        [--lag-minutes <m> [--lag-idle <s>]]
+// --lag-minutes: records the status strip's lag (the target badge's accessible name, so every width reads it) once a
+// second from connect, at 1440 on Line: <lag-idle> s idle (default 60), then the 1440 set with its live replay, then
+// Line until <m> minutes have passed, before the 390 set. The series goes into the log (`lag`, and `lag30` every 30 s).
 // The secret file is read once and deleted (as scripts/smoke-api.mjs does); the secret is never printed or written
 // anywhere. It buys this script's one browser context (fresh, isolated, headless chromium) its session cookie, and
 // that one context is reused for every capture: one page, resized between the 1440 and 390 sets.
@@ -348,6 +352,36 @@ try {
   await assertReal(p);
   log.hello = await p.getByTestId("strip").first().innerText();
 
+  // the strip's lag, once a second (read from the badge's accessible name, which every width carries)
+  const lagMinutes = Number(arg("--lag-minutes") ?? 0);
+  const lagSamples: { s: number; lag: string; title?: string }[] = [];
+  const t0 = Date.now();
+  let sampling = lagMinutes > 0;
+  const sampler = (async () => {
+    while (sampling) {
+      const v = await p
+        .evaluate(() => ({
+          label: document.querySelector('[data-testid="target"]')?.getAttribute("aria-label") ?? "",
+          title: document.querySelector('[data-testid="lag"]')?.getAttribute("title") ?? undefined,
+        }))
+        .catch(() => undefined);
+      const m = v && /lag (under 1 ms|[\d.]+ (?:ms|s))/.exec(v.label);
+      if (m) lagSamples.push({ s: Math.round((Date.now() - t0) / 100) / 10, lag: m[1], title: lagSamples.length % 30 === 0 ? v!.title : undefined });
+      await new Promise((r) => setTimeout(r, 1000));
+    }
+  })();
+  const stopSampling = async () => {
+    sampling = false;
+    await sampler;
+    log.lag = lagSamples;
+    log.lag30 = lagSamples.filter((x, i) => i === 0 || Math.floor(x.s / 30) > Math.floor(lagSamples[i - 1].s / 30)).map((x) => `${x.s}s ${x.lag}`);
+    saveLog();
+  };
+  if (lagMinutes > 0) {
+    await open(p, "/line");
+    await p.waitForTimeout(Number(arg("--lag-idle") ?? 60) * 1000); // idle lag before the replay
+  }
+
   let eventId = arg("--event");
   for (const w of WIDTHS) {
     await p.setViewportSize(SIZE[w]);
@@ -362,7 +396,14 @@ try {
     if (ONLY.includes("validation")) await validation(p, w);
     if (ONLY.includes("processes")) await processes(p, w, w === WIDTHS[0]);
     if (ONLY.includes("events")) await events(p, w);
+    if (sampling && w === "1440") {
+      await open(p, "/line");
+      const left = t0 + lagMinutes * 60000 - Date.now();
+      if (left > 0) await p.waitForTimeout(left);
+      await stopSampling();
+    }
   }
+  if (sampling) await stopSampling();
   if (ONLY.includes("validation") || ONLY.includes("table880")) await validationTable880(p);
   log.finished = new Date().toISOString();
   saveLog();
