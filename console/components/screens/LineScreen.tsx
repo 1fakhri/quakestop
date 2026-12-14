@@ -3,7 +3,7 @@
 // Desktop grid 2fr / 1fr: twin + waveforms | decision + budget (with the µs inset) + command summary, so the twin and
 // the budget are both in view at the decision. Phones (M10): banner -> budget with the inset -> twin -> waveforms.
 import { useCallback, useState } from "react";
-import { StopIcon } from "@phosphor-icons/react";
+import { StopIcon } from "@/components/Glyphs";
 import { useConsole, useConsoleStore } from "../ConsoleProvider";
 import { assetList, commandedCounts, corpusTitle, faultedAssets, isDevFixture, lineOf, modeOf, phaseOf } from "@/lib/derive";
 import { assetStatus, SAFE_STATES } from "@/lib/status";

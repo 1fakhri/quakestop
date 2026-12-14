@@ -3,7 +3,7 @@
 // Licence rule: our own software's timings only; never a comparison with another OS.
 import { useMemo, useState } from "react";
 import * as Popover from "@radix-ui/react-popover";
-import { CaretDownIcon, CheckIcon, DownloadSimpleIcon, WarningOctagonIcon } from "@phosphor-icons/react";
+import { CaretDownIcon, CheckIcon, DownloadSimpleIcon, WarningOctagonIcon } from "@/components/Glyphs";
 import Link from "next/link";
 import { useConsole, useConsoleStore } from "../ConsoleProvider";
 import { corpusTitle, isDevFixture, phaseOf } from "@/lib/derive";

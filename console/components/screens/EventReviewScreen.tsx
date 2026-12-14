@@ -5,7 +5,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ArrowLeftIcon, ArrowSquareOutIcon, FlaskIcon, PlayIcon, ShieldCheckIcon, WarningOctagonIcon } from "@phosphor-icons/react";
+import { ArrowLeftIcon, ArrowSquareOutIcon, FlaskIcon, PlayIcon, ShieldCheckIcon, WarningOctagonIcon } from "@/components/Glyphs";
 import { useConsole, useConsoleStore } from "../ConsoleProvider";
 import { corpusTitle, isDevFixture, phaseOf } from "@/lib/derive";
 import { finalLevel, timelineOf } from "@/lib/review";

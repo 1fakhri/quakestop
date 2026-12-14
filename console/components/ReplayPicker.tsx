@@ -2,7 +2,7 @@
 // Primary action of the Line screen: pick a recorded earthquake and replay it on the target.
 import { useEffect, useState } from "react";
 import * as Popover from "@radix-ui/react-popover";
-import { CaretRightIcon, WarningOctagonIcon } from "@phosphor-icons/react";
+import { CaretRightIcon, WarningOctagonIcon } from "@/components/Glyphs";
 import { corpusTitle } from "@/lib/derive";
 import type { CorpusEvent } from "@/lib/types";
 import { Button, Kbd } from "./ui";

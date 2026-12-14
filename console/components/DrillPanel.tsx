@@ -3,7 +3,7 @@
 // own lines show them, and the drill log. The supervisor on QNX runs and judges every drill; nothing here simulates one.
 import { useEffect, useState } from "react";
 import * as Popover from "@radix-ui/react-popover";
-import { CaretRightIcon, CheckIcon, CircleIcon, CircleNotchIcon, StopIcon, WarningIcon } from "@phosphor-icons/react";
+import { CaretRightIcon, CheckIcon, CircleIcon, CircleNotchIcon, StopIcon, WarningIcon } from "@/components/Glyphs";
 import type { DrillName, DrillView } from "@/lib/types";
 import { DRILLS, DRILL_LABEL, faultRows, fmtDeltaMs, logResult, parseDetail, progressOf, type Comparison, type FaultRow, type StepState } from "@/lib/drills";
 import { LEVEL_LABEL } from "@/lib/status";

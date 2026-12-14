@@ -1,11 +1,10 @@
 "use client";
-// Console shell: status strip on top, rail at left (bottom bar on phones), keyboard shortcuts.
+// Console shell (v2): one top bar (mark, screens, mode, state, target link), the page under it; keyboard shortcuts.
 import { useEffect, type ReactNode } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { NAV } from "@/lib/nav";
 import { corpusTitle, eventClock, isDevFixture, modeOf, systemOf, targetInfo } from "@/lib/derive";
 import { useConsole, useConsoleStore } from "./ConsoleProvider";
-import { Rail } from "./Rail";
 import { StatusStrip } from "./StatusStrip";
 import { SessionGate } from "./SessionGate";
 
@@ -60,7 +59,6 @@ export function Shell({ children }: { children: ReactNode }) {
   const evName = ev ? corpusTitle(s.live?.corpus_id, s.corpus)?.short ?? s.live?.corpus_id ?? s.live?.event_id : undefined;
   return (
     <div className="flex min-h-[100dvh]">
-      <Rail />
       <div className="flex min-w-0 flex-1 flex-col">
         <div className="sticky top-0 z-10">
           <StatusStrip
@@ -75,7 +73,7 @@ export function Shell({ children }: { children: ReactNode }) {
             devFixture={isDevFixture(s) && s.conn?.status === "connected"}
           />
         </div>
-        <main id="main" className="mx-auto w-full max-w-[1440px] flex-1 px-4 pb-20 pt-4 md:px-6 md:pb-4">
+        <main id="main" className="mx-auto w-full max-w-[1440px] flex-1 px-4 pb-10 pt-0 md:px-6">
           {children}
         </main>
       </div>

@@ -4,7 +4,7 @@
 import { useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { CaretRightIcon, CheckIcon, CircleNotchIcon, ClockIcon, WarningIcon, WarningOctagonIcon, type Icon } from "@phosphor-icons/react";
+import { CaretRightIcon, CheckIcon, CircleNotchIcon, ClockIcon, WarningIcon, WarningOctagonIcon, type Icon } from "@/components/Glyphs";
 import { CLASSES, CLASS_LABEL, filterRows, type Outcome, type Row } from "@/lib/validation";
 import { fmtUs } from "@/lib/format";
 import { titleOf } from "@/lib/titles";

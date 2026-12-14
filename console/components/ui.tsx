@@ -10,19 +10,21 @@ export function Panel({ title, titleId, meta, stamp, children, className = "", b
   children: ReactNode; className?: string; bodyClassName?: string; as?: "section" | "div"; "aria-label"?: string;
 }) {
   return (
-    <Tag className={`flex min-w-0 flex-col rounded-panel border border-hairline bg-panel ${className}`} {...rest}>
+    // v2: no slab. A section on the page surface, opened by a full-width rule; its title is a 16 px heading with the
+    // meta inline after it (no title-left / caption-right card header). design-direction.md, taste-test rulings 1-2.
+    <Tag className={`flex min-w-0 flex-col border-t border-divider ${className}`} {...rest}>
       {(title || meta || stamp) && (
-        <div className="flex min-h-10 flex-wrap items-center gap-x-3 gap-y-0.5 border-b border-divider px-4 py-2">
-          {title && <h2 id={titleId} className="text-em font-medium text-ink">{title}</h2>}
+        <div className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 pt-3.5">
+          {title && <h2 id={titleId} className="text-em font-semibold text-ink">{title}</h2>}
           {(meta || stamp) && (
-            <div className="flex min-w-0 items-center gap-3 text-body text-ink-3 sm:ml-auto">
+            <div className="flex min-w-0 flex-wrap items-baseline gap-x-3 text-body text-ink-2">
               {stamp && <StaleStamp>{stamp}</StaleStamp>}
               {meta}
             </div>
           )}
         </div>
       )}
-      <div className={`min-h-0 flex-1 p-4 ${bodyClassName}`}>{children}</div>
+      <div className={`min-h-0 flex-1 pb-4 pt-3 ${bodyClassName}`}>{children}</div>
     </Tag>
   );
 }
@@ -30,7 +32,7 @@ export function Panel({ title, titleId, meta, stamp, children, className = "", b
 /** "Last known 19:17:27" chip on a frozen panel. */
 export function StaleStamp({ children }: { children: ReactNode }) {
   return (
-    <span data-testid="stale-stamp" className="stale-hatch inline-block h-5 whitespace-nowrap leading-[18px] rounded-full border border-control-off px-2 text-body text-ink-2">
+    <span data-testid="stale-stamp" className="stale-hatch inline-block whitespace-nowrap px-1.5 text-body text-ink-2">
       {children}
     </span>
   );
@@ -47,22 +49,22 @@ export const Button = forwardRef<HTMLButtonElement, BtnProps>(function Button({ 
     variant === "primary"
       ? "border border-control-border bg-btn font-semibold text-ink hover:bg-btn-hover"
       : variant === "secondary"
-        ? "border border-control-border bg-raised font-medium text-ink hover:bg-btn"
+        ? "border border-control-border bg-transparent font-semibold text-ink hover:bg-btn"
         : "border border-transparent font-medium text-ink-2 hover:bg-white/5 hover:text-ink";
   const off = "disabled:border-control-off disabled:bg-transparent disabled:text-ink-off disabled:hover:bg-transparent";
-  const s = size === "sm" ? "h-7 px-2.5 text-body" : "h-8 px-3 text-body";
+  const s = size === "sm" ? "h-8 px-3 text-body" : "h-9 px-3.5 text-[15px]";
   return (
     <button
       ref={ref}
       type="button"
-      className={`inline-flex shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-control transition-[background-color,border-color,transform] duration-150 active:translate-y-[1px] disabled:cursor-not-allowed disabled:active:translate-y-0 ${v} ${variant === "ghost" ? "disabled:border-transparent disabled:bg-transparent disabled:text-ink-off" : off} ${s} ${className}`}
+      className={`inline-flex shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-control transition-[background-color,border-color] duration-150 disabled:cursor-not-allowed ${v} ${variant === "ghost" ? "disabled:border-transparent disabled:bg-transparent disabled:text-ink-off" : off} ${s} ${className}`}
       {...rest}
     />
   );
 });
 
 export function Kbd({ children }: { children: ReactNode }) {
-  return <kbd className="inline-grid h-[18px] min-w-[18px] place-items-center rounded-[4px] border border-control-border px-1 font-mono text-micro text-ink-2">{children}</kbd>;
+  return <kbd className="inline-grid h-[18px] min-w-[18px] place-items-center rounded-control border border-control-border px-1 text-micro text-ink-2">{children}</kbd>;
 }
 
 /** Static skeleton block (no shimmer: no idle animation). */
@@ -81,8 +83,8 @@ export function Loading({ label, title, children, className = "" }: { label: str
 }
 
 /**
- * Segmented control (Event review's time window, Validation's Chart/Table): the selected segment is a raised fill
- * with a 1 px ink-2 border (7.8:1 on the panel), so it is told apart without colour or a fill alone.
+ * Segmented control (Event review's time window, Validation's Chart/Table, filters): v2 text tabs, the selected one
+ * in ink, semibold, with a 2 px ink underline (taste test 3, ruling 3: no boxed segmented controls).
  */
 export function Segmented<T extends string | boolean>({ label, options, value, onChange, size = "sm" }: {
   label: string;
@@ -92,7 +94,7 @@ export function Segmented<T extends string | boolean>({ label, options, value, o
   size?: "sm" | "md";
 }) {
   return (
-    <div role="group" aria-label={label} className="inline-flex rounded-control border border-control-border p-0.5">
+    <div role="group" aria-label={label} className="inline-flex flex-wrap gap-x-4">
       {options.map((o) => (
         <button
           key={String(o.value)}
@@ -100,8 +102,8 @@ export function Segmented<T extends string | boolean>({ label, options, value, o
           aria-pressed={value === o.value}
           disabled={o.disabled}
           onClick={() => onChange(o.value)}
-          className={`${size === "md" ? "h-7 px-3" : "h-6 px-2.5"} rounded-[4px] border text-body transition-colors duration-150 disabled:cursor-not-allowed disabled:text-ink-off ${
-            value === o.value ? "border-ink-2 bg-raised text-ink" : "border-transparent text-ink-2 hover:text-ink"
+          className={`${size === "md" ? "h-8" : "h-7"} border-b-2 text-body transition-colors duration-150 disabled:cursor-not-allowed disabled:text-ink-off ${
+            value === o.value ? "border-ink font-semibold text-ink" : "border-transparent text-ink-2 hover:text-ink"
           }`}
         >
           {o.label}

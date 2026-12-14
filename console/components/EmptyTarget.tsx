@@ -1,7 +1,7 @@
 "use client";
 // First run / no target: calm, exact, actionable. Left-aligned, no illustration.
 import { useState } from "react";
-import { ArrowClockwiseIcon } from "@phosphor-icons/react";
+import { ArrowClockwiseIcon } from "@/components/Glyphs";
 import { CodeLine } from "./CodeLine";
 import { StatusIcon, iconWeight } from "./Status";
 import { Button } from "./ui";

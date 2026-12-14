@@ -4,7 +4,7 @@
 // text appears only for abnormal or acting states (ISA-101, M7). Stale data is shown neutral, never green (B1).
 // N4: each asset cell is centred on its station's x, like the node; a station without an asset of a kind renders
 // nothing in that row (its group's name says "no assets"); chips never truncate.
-import { DoorIcon, ElevatorIcon, EscalatorUpIcon, type Icon } from "@phosphor-icons/react";
+import { DoorIcon, ElevatorIcon, EscalatorUpIcon, type Icon } from "@/components/Glyphs";
 import type { AssetKind, AssetView, LineStation } from "@/lib/types";
 import { assetLabel, assetStatus, KIND_LABEL } from "@/lib/status";
 import { StatusIcon, STATUS_TINT, iconWeight } from "./Status";

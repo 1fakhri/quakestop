@@ -4,7 +4,7 @@
 import { useMemo } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { CaretRightIcon, WarningOctagonIcon } from "@phosphor-icons/react";
+import { CaretRightIcon, WarningOctagonIcon } from "@/components/Glyphs";
 import { useConsole, useConsoleStore } from "../ConsoleProvider";
 import { TitleText } from "../TitleText";
 import { corpusTitle, eventsCount, isDevFixture, phaseOf, type EventsCount } from "@/lib/derive";

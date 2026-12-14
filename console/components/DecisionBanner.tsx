@@ -8,7 +8,7 @@
 // grid `24px 1fr auto`: the icon in its own column aligned to the first line, never inline in the text.
 // Times: seconds after the first trigger, from lib/timeline (the same functions the timeline strip uses, N1).
 import { useEffect, useState, type ReactNode } from "react";
-import { XIcon } from "@phosphor-icons/react";
+import { XIcon } from "@/components/Glyphs";
 import type { LiveEvent, StatusKind } from "@/lib/types";
 import type { ConsoleMode } from "@/lib/derive";
 import { fmtClock, fmtRel, nsCmp, nsDiffS } from "@/lib/format";

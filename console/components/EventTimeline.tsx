@@ -3,7 +3,7 @@
 // station's trigger pick, then lanes for the detector (origin, decision), the AI forecaster (escalation only, and
 // what it changed), the commands and safe-state confirmations, and process restarts. t = 0 at the first trigger.
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ShieldIcon } from "@phosphor-icons/react";
+import { ShieldIcon } from "@/components/Glyphs";
 import type { EventWaves, HelloStation, ProcessLine, StoredEvent, WaveStation } from "@/lib/types";
 import { FORECAST_REASON, ZERO_LABEL, finalLevel, modelLabel, placeLabels, ticksOf, timelineOf, tracesExtent, type LaneMark } from "@/lib/review";
 import { LEVEL_LABEL } from "@/lib/status";

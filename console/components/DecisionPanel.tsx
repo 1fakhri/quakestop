@@ -1,7 +1,7 @@
 "use client";
 // How the line decided: the decision (mode and triggers are on the strip and the waveforms), and the fenced AI forecaster
 // ("escalation only": a label plus what it changed, or "no change").
-import { ShieldIcon } from "@phosphor-icons/react";
+import { ShieldIcon } from "@/components/Glyphs";
 import type { HelloStation, LiveEvent } from "@/lib/types";
 import { fmtRel } from "@/lib/format";
 import { LEVEL_LABEL } from "@/lib/status";

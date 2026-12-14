@@ -2,7 +2,7 @@
 // Error boundary for a console screen. The shell (status strip, rail) stays mounted around it, so the
 // target connection and its status keep working while the broken screen is replaced by this panel.
 import { useEffect } from "react";
-import { WarningOctagonIcon } from "@phosphor-icons/react";
+import { WarningOctagonIcon } from "@/components/Glyphs";
 import { Button } from "@/components/ui";
 import { iconWeight } from "@/components/Status";
 

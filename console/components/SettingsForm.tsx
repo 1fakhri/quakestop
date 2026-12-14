@@ -5,7 +5,7 @@
 // On applied it shows the settings hash the next validation run is recorded under and offers the run.
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { ArrowCounterClockwiseIcon, CheckIcon, CircleNotchIcon, ClockIcon, PlayIcon, WarningOctagonIcon } from "@phosphor-icons/react";
+import { ArrowCounterClockwiseIcon, CheckIcon, CircleNotchIcon, ClockIcon, PlayIcon, WarningOctagonIcon } from "@/components/Glyphs";
 import type { SettingsInfo } from "@/lib/types";
 import { SETTINGS_SCHEMA } from "@/bridge/validate";
 import { FIELD_LABEL, GROUPS, VETOES, fmtSetting, formFrom, patchOf, shortHash, validateForm, type FieldDef, type FormValues } from "@/lib/settings";

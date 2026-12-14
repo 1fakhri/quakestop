@@ -3,7 +3,7 @@
 // this is the empty state; dev-fixture runs show only while the dev fake target is connected, labelled as such.
 import { useEffect, useMemo, useState } from "react";
 import * as Popover from "@radix-ui/react-popover";
-import { CaretDownIcon, CheckIcon, CircleNotchIcon, PlayIcon, StopIcon, WarningOctagonIcon } from "@phosphor-icons/react";
+import { CaretDownIcon, CheckIcon, CircleNotchIcon, PlayIcon, StopIcon, WarningOctagonIcon } from "@/components/Glyphs";
 import { useConsole, useConsoleStore } from "../ConsoleProvider";
 import { isDevFixture, phaseOf } from "@/lib/derive";
 import { CLASSES, classesLabel, etaMs, fmtDuration, fmtWhen, rowsOf, setDurationMs } from "@/lib/validation";

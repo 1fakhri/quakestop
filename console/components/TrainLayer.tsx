@@ -2,7 +2,7 @@
 // Isolated rAF layer: train chips move by transform from the simulation state (pos_km + speed),
 // dead-reckoned between 10 Hz state lines. React renders the chips' content; only transforms change per frame.
 import { memo, useEffect, useRef } from "react";
-import { ArrowDownIcon, ArrowLeftIcon, ArrowRightIcon, ArrowUpIcon } from "@phosphor-icons/react";
+import { ArrowDownIcon, ArrowLeftIcon, ArrowRightIcon, ArrowUpIcon } from "@/components/Glyphs";
 import type { AssetView } from "@/lib/types";
 import { assetLabel, assetStatus } from "@/lib/status";
 import { StatusIcon, STATUS_BORDER, STATUS_TINT, iconWeight } from "./Status";

@@ -1,7 +1,7 @@
 "use client";
 // M1 (security gate 1): without a bridge session the console shows only this. The session comes from the one-time
 // link run-quakestop.sh prints (http://127.0.0.1:4310/#k=<secret>); a reload of a tab that has one keeps working.
-import { KeyIcon, WarningOctagonIcon } from "@phosphor-icons/react";
+import { KeyIcon, WarningOctagonIcon } from "@/components/Glyphs";
 import { iconWeight } from "./Status";
 import { CodeLine } from "./CodeLine";
 

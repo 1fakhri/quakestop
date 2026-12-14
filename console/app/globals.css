@@ -1,30 +1,40 @@
 @import "tailwindcss";
 
-/* Tokens: build/design-direction.md. Dark only. Color means state. */
+/* Tokens: build/design-direction.md, "Visual identity v2" (2026-12-14) and its taste-test rulings. Dark only.
+   One page surface (no slabs): sections are divided by rules; lightness steps only for what floats or is selected.
+   Colour means an abnormal or changed state, on the object; words stay in ink. */
 @theme {
   --color-*: initial;
   --color-transparent: transparent;
   /* white is used only as a low-alpha tint (hover, skeleton, selected row) and for the primary button hover.
      The palette is cleared above, so every colour a class names must be defined here (test/css-utilities.test.ts). */
   --color-white: #ffffff;
-  --color-page: #0c0d0f;
-  --color-panel: #15171a;
-  --color-raised: #1c1f23;
-  --color-hairline: rgba(255, 255, 255, 0.08);
-  --color-divider: rgba(255, 255, 255, 0.06);
-  --color-ink: #ededee;
-  --color-ink-2: #a9abb2;
-  --color-ink-3: #8e919a;
-  --color-ink-off: #5a5e67;
+  --color-page: #0f1113;
+  /* "panel" is the page surface itself (v2: no slabs) */
+  --color-panel: #0f1113;
+  --color-raised: #1c2024;
+  --color-hairline: rgba(255, 255, 255, 0.09);
+  --color-divider: rgba(255, 255, 255, 0.08);
+  --color-ink: #eceef0;
+  --color-ink-2: #c3c8cd;
+  --color-ink-3: #b4b9bf;
+  --color-ink-off: #5d636b;
   /* inputs, checkboxes, secondary buttons, segmented controls (>= 3:1, WCAG 1.4.11); panel hairlines are exempt */
-  --color-control-border: #6b6f78;
-  --color-control-off: #3a3d42;
-  --color-btn: #2a2d32;
-  --color-btn-hover: #33373d;
+  --color-control-border: #6f767e;
+  --color-control-off: #3a3f45;
+  --color-btn: #252a2f;
+  --color-btn-hover: #2d3338;
   --color-warning: #fbb315;
   --color-critical: #dc3c3d;
   --color-good: #0aac23;
-  --color-serious: #f18a59;
+  /* v2: one caution colour; "serious" (fault, stale) is the same amber as a trigger */
+  --color-serious: #fbb315;
+  /* the red annunciator fill (white text 6.4:1) and the line diagram's neutral objects */
+  --color-alarm: #b42828;
+  --color-track: #7c838b;
+  --color-platform: #3a4047;
+  --color-platform-edge: #9aa1a9;
+  --color-train: #c3c8cd;
   --color-sta-1: #338ced;
   --color-sta-2: #e76624;
   --color-sta-3: #00a888;
@@ -32,25 +42,28 @@
   --color-seg-link: #8a8d96;
   --color-seg-vote: #a9abb2;
 
-  --font-sans: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
-  --font-mono: var(--font-geist-mono), ui-monospace, "SFMono-Regular", monospace;
+  /* Barlow (transit-signage lineage, OFL) for words and numbers (tabular); JetBrains Mono only for machine-issued IDs */
+  --font-sans: "Barlow", ui-sans-serif, system-ui, sans-serif;
+  --font-cond: "Barlow Semi Condensed", "Barlow", ui-sans-serif, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "SFMono-Regular", monospace;
 
-  --text-micro: 11px;
-  --text-micro--line-height: 14px;
-  --text-micro--letter-spacing: 0.06em;
-  --text-body: 13px;
-  --text-body--line-height: 18px;
-  --text-em: 15px;
+  /* v2 scale: 13 captions/axes (the floor), 14 body, 16 section titles, 22 page titles, 32 readouts, 56 the one
+     primary readout. "micro" is no longer a tracked uppercase label: it is the 13 px caption. */
+  --text-micro: 13px;
+  --text-micro--line-height: 18px;
+  --text-body: 14px;
+  --text-body--line-height: 20px;
+  --text-em: 16px;
   --text-em--line-height: 22px;
-  --text-title: 20px;
-  --text-title--line-height: 26px;
-  --text-hero: 28px;
-  --text-hero--line-height: 32px;
-  --text-banner: 40px;
-  --text-banner--line-height: 44px;
+  --text-title: 22px;
+  --text-title--line-height: 28px;
+  --text-hero: 32px;
+  --text-hero--line-height: 36px;
+  --text-banner: 56px;
+  --text-banner--line-height: 56px;
 
-  --radius-control: 6px;
-  --radius-panel: 10px;
+  --radius-control: 2px;
+  --radius-panel: 0px;
 
   /* spring, stiffness 200 / damping 30 / mass 1 (overdamped, settles in 760 ms): use with duration 760ms */
   --ease-spring: linear(0, 0.143, 0.377, 0.578, 0.724, 0.823, 0.888, 0.93, 0.956, 0.973, 0.983, 0.989, 0.993, 0.996, 0.997, 0.998, 1);
@@ -62,8 +75,9 @@
     background: var(--color-page);
     color: var(--color-ink);
     font-family: var(--font-sans);
-    font-size: 13px;
-    line-height: 18px;
+    font-size: 14px;
+    line-height: 20px;
+    font-variant-numeric: tabular-nums;
     -webkit-font-smoothing: antialiased;
     text-rendering: optimizeLegibility;
   }
@@ -77,9 +91,11 @@
   ::selection {
     background: rgba(237, 237, 238, 0.24);
   }
+  /* machine data (IDs, process names, host:port, raw lines) set a touch smaller so it sits on Barlow's x-height */
   .font-mono {
+    font-size: 0.86em;
+    letter-spacing: -0.01em;
     font-variant-numeric: tabular-nums;
-    font-feature-settings: "zero" 0;
   }
 }
 
@@ -92,24 +108,17 @@
   background-image: repeating-linear-gradient(135deg, #a9abb2 0 3px, transparent 3px 7px);
 }
 
-/* micro labels: uppercase, tracked */
+/* v2: a caption, not a kicker: sentence case, 13 px, ink-2 (no uppercase, no tracking; taste test 1-2) */
 @utility label-micro {
-  font-size: 11px;
-  line-height: 14px;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  color: var(--color-ink-3);
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--color-ink-2);
   font-weight: 500;
 }
 
-/* 1 Hz heartbeat on a running process's dot: data (the supervisor's tick), not decoration */
-@keyframes qs-heartbeat {
-  0%, 100% { opacity: 1; }
-  12% { opacity: 0.35; }
-  30% { opacity: 1; }
-}
+/* v2: no heartbeat blink (looping motion is a template tell); kept as a no-op class for old call sites */
 .qs-heartbeat {
-  animation: qs-heartbeat 1s steps(1, end) infinite;
+  animation: none;
 }
 
 /* W1: a decision-timeline step (or a µs sample) entering when its data arrives: opacity and transform only */

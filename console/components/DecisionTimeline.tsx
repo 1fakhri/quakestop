@@ -5,7 +5,7 @@
 // nothing moves. Entry is a 200 ms opacity/transform fade (none under prefers-reduced-motion). Between events it
 // shows the last closed event as history (neutral). Phones: a 2 × 2 grid, label above value, nothing truncated;
 // the origin moves into the header line.
-import { ArrowRightIcon } from "@phosphor-icons/react";
+import { ArrowRightIcon } from "@/components/Glyphs";
 import type { DecisionTimeline as Timeline, TimelineStep } from "@/lib/timeline";
 import { StatusIcon, iconWeight } from "./Status";
 

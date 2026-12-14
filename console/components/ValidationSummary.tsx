@@ -2,7 +2,7 @@
 // Hero numbers of a validation run. Coverage comes first (B5): "Scored n / N". Every rate is over the full run,
 // with what is still unscored said in the same breath ("1 / 20 stop-labelled, 19 unscored"). Tiles read "–" until
 // the first scored result. A non-zero false stop / miss count is a result, not a live action: neutral Warning icon.
-import { WarningIcon } from "@phosphor-icons/react";
+import { WarningIcon } from "@/components/Glyphs";
 import type { ValidationRunView } from "@/lib/types";
 import { fmtUs } from "@/lib/format";
 

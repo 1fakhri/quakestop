@@ -1,7 +1,7 @@
 "use client";
 // One command or address to type elsewhere, as a code block with a copy button (the first-run treatment, screenshot 05).
 import { useState } from "react";
-import { CheckIcon, CopyIcon } from "@phosphor-icons/react";
+import { CheckIcon, CopyIcon } from "@/components/Glyphs";
 import { iconWeight } from "./Status";
 
 export function CodeLine({ code, copy = true, title, className = "" }: {
