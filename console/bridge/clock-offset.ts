@@ -39,8 +39,9 @@ export const STEP_CONFIRM_MS = 5_000;
 /** a drift rate is fitted over as little as this much floor (two buckets), so lines on a fast-drifting clock keep
  *  feeding the floor from the start instead of all reading as lag; before that the last rate (or 0) stands */
 const MIN_FIT_SPAN_MS = BUCKET_MS;
-/** no guest clock drifts by more than 5 %; a fit beyond that is clamped */
-const MAX_DRIFT = 0.05;
+/** a fit beyond this is clamped. 5 % was too tight: QEMU (TCG) on a loaded host was measured 2026-12-14 losing
+ *  2 s in 30 s (~7 %, the strip read a lag growing ~90 ms/s while lines arrived on time), so 20 % */
+const MAX_DRIFT = 0.2;
 
 export interface LagReading {
   /** ms this line arrived later than the link's fastest delivery, the target's clock offset and drift removed (≥ 0) */
