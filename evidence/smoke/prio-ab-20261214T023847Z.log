@@ -1,0 +1,182 @@
+# Detector priority A/B under four non-root FIFO 63 spinners (mock judging round 3, fix 1)
+# Target: QNX 8.0.0 in QEMU (x86_64, 2 CPUs), app build 4ad78a9 (detector md5 600746e4250140f60a6846a38af2bf9d,
+# the same file as target/build/qnx/detector), deployed with scripts/run-quakestop.sh on 2026-12-14.
+# Script: target/tests/prio_ab.sh (md5 baca2835349f6d0670d009fe2570bb84 on the target), smoke section 2's set-up
+# (det_case + hook_H): station_rm, root listeners for qs/statusd, qs/forecaster and one asset, the detector with
+# section 2's settings and -p <prio>, a true-timing 60 s replay of hero-ridgecrest-38457511, and for the spin runs
+# qs_hog -t 4 -p 63 -s 65 -U 4242 started with the replay from a FIFO 64 shell (time-limited; a FIFO 64 watchdog
+# SIGKILLs everything at 60 + 65 + 40 s; it never fired). Only the detector's -p changes between 70 and 60: station_rm
+# (68) and the replayer (67) stay in the privileged band.
+#
+# Commands, as root on the target over ssh (127.0.0.1:2222, key auth):
+#   sh /data/quakestop/start.sh stop
+#   nohup sh /tmp/ab_driver2.sh &          # the driver below; output /tmp/qs_prio_ab2/ab.out (copied verbatim after it)
+#   sh /data/quakestop/start.sh start      # afterwards; procs.conf (detector -p 70) was never changed
+#
+# Reading the numbers:
+#   onset_to_decision_ms   first trigger -> decision (wall clock at the decision minus the first pick's sample time)
+#   decision_to_cmd_us     decision -> the stop command pulse sent to the asset
+#   hb_late (exit line)    the detector's own count of heartbeat timer wake-ups more than 60 ms apart. Its timer's
+#                          pulses queue while it is starved and are then sent in a burst, so one long starvation
+#                          counts once (hb_late=1 in the spin60 runs, hb_sent the same as spin70)
+#   hb_max_gap_ms (asset)  the longest time the asset listener went without a detector heartbeat (the real assets'
+#                          watchdog trips at 200 ms and restricts the asset)
+#   pulse_fail ~40         heartbeats in the last ~2 s after the asset listener's timer ended (it ends 3 s after the
+#                          replay and the spinners, before the detector is stopped); not a fault
+# Result: detector at 70: level-2 stop 2960-2963 ms after the first trigger, clean and under the spinners, commands
+# 6-38 us later, heartbeat gap <= 52.8 ms. Detector at 60 under the same spinners: no event, no decision and no
+# command in the 70 s it ran; no heartbeat reached the asset for 65.0 s (the spinners' whole run), in both runs.
+#
+# An earlier pass (02:31-02:39 UTC, same script before its listener fix) gave the same decisions: clean 2960 / 2961 ms,
+# spinners at 70: 2960 / 2960 ms, at 60: no event and no decision (both runs); its listener summaries were lost to a
+# SIGTERM, which is why the listeners now end on their own timers.
+#
+# ---- /tmp/ab_driver2.sh
+#!/bin/sh
+# prio_ab driver: QuakeStop stopped (sh /data/quakestop/start.sh stop); three cases, twice, in the order a, b, c
+O=/tmp/qs_prio_ab2
+rm -rf $O; mkdir -p $O
+{
+echo "prio_ab driver start $(date -u +%Y-%m-%dT%H:%M:%SZ) on $(uname -a)"
+pidin info | head -4
+echo "detector: $(ls -l /data/quakestop/bin/detector)"
+echo "procs.conf detector line: $(grep '^proc name=detector' /data/quakestop/procs.conf)"
+for r in 1 2; do
+  for c in "clean70-$r 70 0" "spin70-$r 70 65" "spin60-$r 60 65"; do
+    echo
+    echo "\$ sh /data/quakestop/tests/prio_ab.sh $c $O"
+    sh /data/quakestop/tests/prio_ab.sh $c $O
+  done
+done
+echo
+echo "prio_ab driver end $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+} >$O/ab.out 2>&1
+touch $O/done
+# ---- /tmp/qs_prio_ab2/ab.out (verbatim)
+prio_ab driver start 2026-12-14T02:38:47Z on QNX quakestop 8.0.0 2026/10/30-09:10:05EDT x86pc x86_64
+CPU:X86_64 Release:8.0.0  FreeMem:1870MB/2047MB BootTime:Dec 14 02:28:38 UTC 2026
+Processes: 24, Threads: 119
+Processor1: 721582 Intel 686 F6M183S1 2639MHz FPU 
+Processor2: 721582 Intel 686 F6M183S1 2639MHz FPU 
+detector: -rwxr-xr-x  1 root root 67320 2026-12-14 02:28 /data/quakestop/bin/detector
+procs.conf detector line: proc name=detector    role=detector   path=/data/quakestop/bin/detector   prio=70 uid=0 args=-c /data/quakestop/run/settings.conf -a T1,T2,E-CEN,X-CEN,D-CEN -p 70 -u 1002 -w 1001 -f 1007 -U 1003 -G 1002 {stations}
+
+$ sh /data/quakestop/tests/prio_ab.sh clean70-1 70 0 /tmp/qs_prio_ab2
+== clean70-1: detector -p 70, spinners 0 s (replay 60 s, rc 0; replay + spinners ended 60 s after the replay started)
+detector: start hb_ms=50 prio=70 settings=ok uid=1003 gid=1002 svc_uid=1002 writer_uid=1001 fc_uid=1007 mode=dense k=2 window_s=3.0 sta_s=0.20 lta_s=10.0 trig=5.0 detrig=2.0 mmi_slow=3.0 mmi_stop=4.0 spike_veto=0 glitch_veto=1 stations=CI.LRL,CI.SRT,CI.WBM assets=probe
+detector: decision ev=2 level=2 prev=0 mode=vote fallback=0 ai=0 est_mmi=6.26 station=CI.SRT pd_cm=0.3751 tau_c_s=1.84 picks=0x7 healthy=0x7 k=2 n=3 onset_to_decision_ms=2963 decision_to_cmd_us=38 assets=1 rev=0
+detector: exit events=2 decisions=1 esc_accepted=0 esc_rejected=0 spike_vetoes=0 glitch_vetoes=0 hb_sent=1322 hb_late=0 hb_withheld=0 pulse_fail=43 pulse_dropped=0 tick_gone=0 statusd_dropped=0 outq_dropped=0 log_dropped=0
+detector: note kind=fallback ev=0 reason=0 a=0 b=3 text="dense mode restored: 3 healthy >= k=2"
+detector: note kind=event_end ev=1 reason=0 a=0 b=0 text="event 1 closed at level 0: no consensus"
+detector: note kind=fallback ev=2 reason=0 a=1 b=0 text="dense -> on-site fallback: 0 healthy < k=2"
+detector: note kind=event_end ev=2 reason=0 a=2 b=0 text="event 2 closed at level 2: quiet"
+detector threads 20 s in (pid tid name prio state):
+ 5333020   1 data/quakestop/bin/detector   70f SIGWAITINFO                                
+ 5333020   2 data/quakestop/bin/detector   64f CONDVAR        (0x163cbf9d20)              
+ 5333020   3 data/quakestop/bin/detector   64f CONDVAR        (0x32913ea060)              
+ 5333020   4 data/quakestop/bin/detector   64f CONDVAR        (0x32913ec160)              
+ 5333020   5 data/quakestop/bin/detector   64f NANOSLEEP                                  
+ 5333020   6 data/quakestop/bin/detector   70f RECEIVE        1                           
+ 5333020   7 data/quakestop/bin/detector   70f RECEIVE        2                           
+statusd listener: st_dec=1 st_max_level=2 st_lat_ms=2963 st_mode=0 st_fallback=0
+asset listener:   hb=1279 hb_max_gap_ms=52.8 dec_pulses=1 dec_max=2
+
+$ sh /data/quakestop/tests/prio_ab.sh spin70-1 70 65 /tmp/qs_prio_ab2
+== spin70-1: detector -p 70, spinners 65 s (replay 60 s, rc 0; replay + spinners ended 65 s after the replay started)
+qs_hog: start threads=4 prio=63 sched=FIFO seconds=65 pid=5713953 uid=4242
+qs_hog: end threads=4 elapsed_ms=65000 iterations=27515312
+detector: start hb_ms=50 prio=70 settings=ok uid=1003 gid=1002 svc_uid=1002 writer_uid=1001 fc_uid=1007 mode=dense k=2 window_s=3.0 sta_s=0.20 lta_s=10.0 trig=5.0 detrig=2.0 mmi_slow=3.0 mmi_stop=4.0 spike_veto=0 glitch_veto=1 stations=CI.LRL,CI.SRT,CI.WBM assets=probe
+detector: decision ev=2 level=2 prev=0 mode=vote fallback=0 ai=0 est_mmi=6.26 station=CI.SRT pd_cm=0.3751 tau_c_s=1.84 picks=0x7 healthy=0x7 k=2 n=3 onset_to_decision_ms=2961 decision_to_cmd_us=16 assets=1 rev=0
+detector: exit events=2 decisions=1 esc_accepted=0 esc_rejected=0 spike_vetoes=0 glitch_vetoes=0 hb_sent=1420 hb_late=0 hb_withheld=0 pulse_fail=41 pulse_dropped=0 tick_gone=0 statusd_dropped=0 outq_dropped=0 log_dropped=0
+detector: note kind=fallback ev=0 reason=0 a=0 b=3 text="dense mode restored: 3 healthy >= k=2"
+detector: note kind=event_end ev=1 reason=0 a=0 b=0 text="event 1 closed at level 0: no consensus"
+detector: note kind=fallback ev=2 reason=0 a=1 b=0 text="dense -> on-site fallback: 0 healthy < k=2"
+detector: note kind=event_end ev=2 reason=0 a=2 b=0 text="event 2 closed at level 2: quiet"
+detector threads 20 s in (pid tid name prio state):
+ 5656604   1 data/quakestop/bin/detector   70f SIGWAITINFO                                
+ 5656604   2 data/quakestop/bin/detector   64f CONDVAR        (0x363ddcdd20)              
+ 5656604   3 data/quakestop/bin/detector   64f CONDVAR        (0x4ee813e060)              
+ 5656604   4 data/quakestop/bin/detector   64f CONDVAR        (0x4ee8140160)              
+ 5656604   5 data/quakestop/bin/detector   64f NANOSLEEP                                  
+ 5656604   6 data/quakestop/bin/detector   70f RECEIVE        1                           
+ 5656604   7 data/quakestop/bin/detector   70f RECEIVE        2                           
+statusd listener: st_dec=1 st_max_level=2 st_lat_ms=2961 st_mode=0 st_fallback=0
+asset listener:   hb=1379 hb_max_gap_ms=51.3 dec_pulses=1 dec_max=2
+
+$ sh /data/quakestop/tests/prio_ab.sh spin60-1 60 65 /tmp/qs_prio_ab2
+== spin60-1: detector -p 60, spinners 65 s (replay 60 s, rc 0; replay + spinners ended 65 s after the replay started)
+qs_hog: start threads=4 prio=63 sched=FIFO seconds=65 pid=6098975 uid=4242
+qs_hog: end threads=4 elapsed_ms=65000 iterations=27670544
+detector: start hb_ms=50 prio=60 settings=ok uid=1003 gid=1002 svc_uid=1002 writer_uid=1001 fc_uid=1007 mode=dense k=2 window_s=3.0 sta_s=0.20 lta_s=10.0 trig=5.0 detrig=2.0 mmi_slow=3.0 mmi_stop=4.0 spike_veto=0 glitch_veto=1 stations=CI.LRL,CI.SRT,CI.WBM assets=probe
+detector: exit events=0 decisions=0 esc_accepted=0 esc_rejected=0 spike_vetoes=0 glitch_vetoes=0 hb_sent=1420 hb_late=1 hb_withheld=0 pulse_fail=41 pulse_dropped=0 tick_gone=0 statusd_dropped=0 outq_dropped=0 log_dropped=0
+detector threads 20 s in (pid tid name prio state):
+ 6041626   1 data/quakestop/bin/detector   60f READY                                      
+ 6041626   2 data/quakestop/bin/detector   60f CONDVAR        (0x2afdd2ed20)              
+ 6041626   3 data/quakestop/bin/detector   60f CONDVAR        (0x49ddd0b060)              
+ 6041626   4 data/quakestop/bin/detector   60f CONDVAR        (0x49ddd0d160)              
+ 6041626   5 data/quakestop/bin/detector   60f READY                                      
+ 6041626   6 data/quakestop/bin/detector   60f READY                                      
+ 6041626   7 data/quakestop/bin/detector   60f READY                                      
+statusd listener: st_dec=0 st_max_level=-1 st_lat_ms=-1 st_mode=-1 st_fallback=-1
+asset listener:   hb=1379 hb_max_gap_ms=65009.7 dec_pulses=0 dec_max=-1
+
+$ sh /data/quakestop/tests/prio_ab.sh clean70-2 70 0 /tmp/qs_prio_ab2
+== clean70-2: detector -p 70, spinners 0 s (replay 60 s, rc 0; replay + spinners ended 60 s after the replay started)
+detector: start hb_ms=50 prio=70 settings=ok uid=1003 gid=1002 svc_uid=1002 writer_uid=1001 fc_uid=1007 mode=dense k=2 window_s=3.0 sta_s=0.20 lta_s=10.0 trig=5.0 detrig=2.0 mmi_slow=3.0 mmi_stop=4.0 spike_veto=0 glitch_veto=1 stations=CI.LRL,CI.SRT,CI.WBM assets=probe
+detector: decision ev=2 level=2 prev=0 mode=vote fallback=0 ai=0 est_mmi=6.26 station=CI.SRT pd_cm=0.3751 tau_c_s=1.84 picks=0x7 healthy=0x7 k=2 n=3 onset_to_decision_ms=2960 decision_to_cmd_us=9 assets=1 rev=0
+detector: exit events=2 decisions=1 esc_accepted=0 esc_rejected=0 spike_vetoes=0 glitch_vetoes=0 hb_sent=1322 hb_late=0 hb_withheld=0 pulse_fail=42 pulse_dropped=0 tick_gone=0 statusd_dropped=0 outq_dropped=0 log_dropped=0
+detector: note kind=fallback ev=0 reason=0 a=0 b=3 text="dense mode restored: 3 healthy >= k=2"
+detector: note kind=event_end ev=1 reason=0 a=0 b=0 text="event 1 closed at level 0: no consensus"
+detector: note kind=fallback ev=2 reason=0 a=1 b=0 text="dense -> on-site fallback: 0 healthy < k=2"
+detector: note kind=event_end ev=2 reason=0 a=2 b=0 text="event 2 closed at level 2: quiet"
+detector threads 20 s in (pid tid name prio state):
+ 6373403   1 data/quakestop/bin/detector   70f SIGWAITINFO                                
+ 6373403   2 data/quakestop/bin/detector   64f CONDVAR        (0x36be200d20)              
+ 6373403   3 data/quakestop/bin/detector   64f CONDVAR        (0x2a6742e060)              
+ 6373403   4 data/quakestop/bin/detector   64f CONDVAR        (0x2a67430160)              
+ 6373403   5 data/quakestop/bin/detector   64f NANOSLEEP                                  
+ 6373403   6 data/quakestop/bin/detector   70f RECEIVE        1                           
+ 6373403   7 data/quakestop/bin/detector   70f RECEIVE        2                           
+statusd listener: st_dec=1 st_max_level=2 st_lat_ms=2960 st_mode=0 st_fallback=0
+asset listener:   hb=1280 hb_max_gap_ms=52.8 dec_pulses=1 dec_max=2
+
+$ sh /data/quakestop/tests/prio_ab.sh spin70-2 70 65 /tmp/qs_prio_ab2
+== spin70-2: detector -p 70, spinners 65 s (replay 60 s, rc 0; replay + spinners ended 65 s after the replay started)
+qs_hog: start threads=4 prio=63 sched=FIFO seconds=65 pid=6836256 uid=4242
+qs_hog: end threads=4 elapsed_ms=65000 iterations=25491584
+detector: start hb_ms=50 prio=70 settings=ok uid=1003 gid=1002 svc_uid=1002 writer_uid=1001 fc_uid=1007 mode=dense k=2 window_s=3.0 sta_s=0.20 lta_s=10.0 trig=5.0 detrig=2.0 mmi_slow=3.0 mmi_stop=4.0 spike_veto=0 glitch_veto=1 stations=CI.LRL,CI.SRT,CI.WBM assets=probe
+detector: decision ev=2 level=2 prev=0 mode=vote fallback=0 ai=0 est_mmi=6.26 station=CI.SRT pd_cm=0.3751 tau_c_s=1.84 picks=0x7 healthy=0x7 k=2 n=3 onset_to_decision_ms=2960 decision_to_cmd_us=6 assets=1 rev=0
+detector: exit events=2 decisions=1 esc_accepted=0 esc_rejected=0 spike_vetoes=0 glitch_vetoes=0 hb_sent=1420 hb_late=0 hb_withheld=0 pulse_fail=40 pulse_dropped=0 tick_gone=0 statusd_dropped=0 outq_dropped=0 log_dropped=0
+detector: note kind=fallback ev=0 reason=0 a=0 b=3 text="dense mode restored: 3 healthy >= k=2"
+detector: note kind=event_end ev=1 reason=0 a=0 b=0 text="event 1 closed at level 0: no consensus"
+detector: note kind=fallback ev=2 reason=0 a=1 b=0 text="dense -> on-site fallback: 0 healthy < k=2"
+detector: note kind=event_end ev=2 reason=0 a=2 b=0 text="event 2 closed at level 2: quiet"
+detector threads 20 s in (pid tid name prio state):
+ 6778907   1 data/quakestop/bin/detector   70f SIGWAITINFO                                
+ 6778907   2 data/quakestop/bin/detector   64f CONDVAR        (0x4ac8a09d20)              
+ 6778907   3 data/quakestop/bin/detector   64f CONDVAR        (0x15da947060)              
+ 6778907   4 data/quakestop/bin/detector   64f CONDVAR        (0x15da949160)              
+ 6778907   5 data/quakestop/bin/detector   64f NANOSLEEP                                  
+ 6778907   6 data/quakestop/bin/detector   70f RECEIVE        1                           
+ 6778907   7 data/quakestop/bin/detector   70f RECEIVE        2                           
+statusd listener: st_dec=1 st_max_level=2 st_lat_ms=2960 st_mode=0 st_fallback=0
+asset listener:   hb=1380 hb_max_gap_ms=52.3 dec_pulses=1 dec_max=2
+
+$ sh /data/quakestop/tests/prio_ab.sh spin60-2 60 65 /tmp/qs_prio_ab2
+== spin60-2: detector -p 60, spinners 65 s (replay 60 s, rc 0; replay + spinners ended 65 s after the replay started)
+qs_hog: start threads=4 prio=63 sched=FIFO seconds=65 pid=7184415 uid=4242
+qs_hog: end threads=4 elapsed_ms=65000 iterations=27689984
+detector: start hb_ms=50 prio=60 settings=ok uid=1003 gid=1002 svc_uid=1002 writer_uid=1001 fc_uid=1007 mode=dense k=2 window_s=3.0 sta_s=0.20 lta_s=10.0 trig=5.0 detrig=2.0 mmi_slow=3.0 mmi_stop=4.0 spike_veto=0 glitch_veto=1 stations=CI.LRL,CI.SRT,CI.WBM assets=probe
+detector: exit events=0 decisions=0 esc_accepted=0 esc_rejected=0 spike_vetoes=0 glitch_vetoes=0 hb_sent=1420 hb_late=1 hb_withheld=0 pulse_fail=40 pulse_dropped=0 tick_gone=0 statusd_dropped=0 outq_dropped=0 log_dropped=0
+detector threads 20 s in (pid tid name prio state):
+ 7127066   1 data/quakestop/bin/detector   60f READY                                      
+ 7127066   2 data/quakestop/bin/detector   60f CONDVAR        (0x18982f4d20)              
+ 7127066   3 data/quakestop/bin/detector   60f CONDVAR        (0x439f7f6060)              
+ 7127066   4 data/quakestop/bin/detector   60f CONDVAR        (0x439f7f8160)              
+ 7127066   5 data/quakestop/bin/detector   60f READY                                      
+ 7127066   6 data/quakestop/bin/detector   60f READY                                      
+ 7127066   7 data/quakestop/bin/detector   60f READY                                      
+statusd listener: st_dec=0 st_max_level=-1 st_lat_ms=-1 st_mode=-1 st_fallback=-1
+asset listener:   hb=1379 hb_max_gap_ms=65007.9 dec_pulses=0 dec_max=-1
+
+prio_ab driver end 2026-12-14T02:46:07Z
