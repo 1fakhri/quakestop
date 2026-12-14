@@ -15,7 +15,7 @@ export function Panel({ title, titleId, meta, stamp, children, className = "", b
     <Tag className={`flex min-w-0 flex-col border-t border-divider ${className}`} {...rest}>
       {(title || meta || stamp) && (
         <div className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 pt-3.5">
-          {title && <h2 id={titleId} className="text-em font-semibold text-ink">{title}</h2>}
+          {title && <h2 id={titleId} className="text-[19px] font-semibold leading-6 text-ink">{title}</h2>}
           {(meta || stamp) && (
             <div className="flex min-w-0 flex-wrap items-baseline gap-x-3 text-body text-ink-2">
               {stamp && <StaleStamp>{stamp}</StaleStamp>}

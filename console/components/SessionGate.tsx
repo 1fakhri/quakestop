@@ -1,17 +1,17 @@
 "use client";
 // M1 (security gate 1): without a bridge session the console shows only this. The session comes from the one-time
 // link run-quakestop.sh prints (http://127.0.0.1:4310/#k=<secret>); a reload of a tab that has one keeps working.
-import { KeyIcon, WarningOctagonIcon } from "@/components/Glyphs";
+import { KeyIcon, Mark, WarningOctagonIcon } from "@/components/Glyphs";
 import { iconWeight } from "./Status";
 import { CodeLine } from "./CodeLine";
 
 export function SessionGate({ state, consolePort }: { state: "needs_link" | "link_used"; consolePort: number }) {
   return (
     <main id="main" className="mx-auto flex min-h-[100dvh] w-full max-w-[680px] flex-col justify-center px-6 py-16">
-      <section data-testid="session-gate" data-state={state} aria-labelledby="gate-title" className={`rounded-panel border bg-panel p-6 ${state === "link_used" ? "border-serious/50" : "border-hairline"}`}>
+      <section data-testid="session-gate" data-state={state} aria-labelledby="gate-title" className="bg-raised p-6 md:p-8">
         <p className="mb-4 flex items-center gap-2">
-          <span aria-hidden className="grid h-7 w-7 place-items-center rounded-control border border-control-border font-mono text-micro font-semibold text-ink">QS</span>
-          <span className="text-body font-medium text-ink">QuakeStop</span>
+          <Mark className="text-ink" />
+          <span className="text-[18px] font-semibold text-ink">QuakeStop</span>
         </p>
         {state === "link_used" ? (
           <p className="label-micro flex items-center gap-1.5">

@@ -34,9 +34,8 @@ export function FirstRun({ what }: { what?: string }) {
 export function EmptyTarget({ statusdAddr, bridgeAddr, bridgeUp, authFailed, onCheckAgain, what }: EmptyTargetProps & { what?: string }) {
   const [checking, setChecking] = useState(false);
   return (
-    <section aria-labelledby="empty-title" className="max-w-[680px] rounded-panel border border-hairline bg-panel p-6">
-      <p className="label-micro">First run</p>
-      <h2 id="empty-title" className="mt-2 text-title font-medium text-ink">No QNX target connected</h2>
+    <section aria-labelledby="empty-title" className="max-w-[720px] border-t border-divider pt-5">
+      <h2 id="empty-title" className="text-title font-semibold text-ink">No QNX target connected</h2>
       <p className="mt-2 max-w-[60ch] text-em text-ink-2">
         The console only shows what the QNX target reports. Start the target and this screen fills in on its own.
         {what && <> {what}</>}
@@ -62,7 +61,7 @@ export function EmptyTarget({ statusdAddr, bridgeAddr, bridgeUp, authFailed, onC
           <ArrowClockwiseIcon size={14} weight={iconWeight(14)} aria-hidden />
           {checking ? "Checking…" : "Check again"}
         </Button>
-        <span className="text-body text-ink-3">The console also retries on its own every few seconds.</span>
+        <span className="text-body text-ink-2">The console also retries on its own every few seconds.</span>
       </div>
     </section>
   );
@@ -71,7 +70,7 @@ export function EmptyTarget({ statusdAddr, bridgeAddr, bridgeUp, authFailed, onC
 function Step({ n, title, detail, command, status }: { n: number; title: string; detail: string; command: string; status: { kind: "normal" | "safe" | "fault"; text: string } }) {
   return (
     <li className="grid grid-cols-[24px_1fr] gap-x-3 py-4">
-      <span className="font-mono text-body text-ink-3">{n}</span>
+      <span className="text-body font-semibold text-ink-2">{n}</span>
       <div className="min-w-0">
         <p className="text-body font-medium text-ink">{title}</p>
         <p className="mt-0.5 text-body text-ink-2">{detail}</p>

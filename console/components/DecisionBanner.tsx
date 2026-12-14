@@ -192,7 +192,7 @@ function Band({ status, children, action, onClose, testId, role, raised = false,
       className={`grid grid-cols-[24px_1fr_auto] items-start gap-x-3 px-4 py-4 transition-opacity duration-150 ease-out md:gap-x-4 md:px-6 md:py-5 ${status === "decision" ? "bg-alarm text-white" : "bg-raised"}`}
       style={style}
     >
-      <span className="flex h-7 items-center md:h-14" aria-hidden>
+      <span className="flex h-7 items-center md:mt-[25px]" aria-hidden>
         <StatusIcon kind={status} size={22} className={status === "decision" ? "!text-white" : status === "safe" ? "!text-ink" : undefined} />
       </span>
       <div className="min-w-0 self-center">{children}</div>

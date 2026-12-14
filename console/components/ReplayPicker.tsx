@@ -92,7 +92,7 @@ export function ReplayPicker({ corpus, loaded, error: loadError, onRetry, disabl
           avoidCollisions
           collisionPadding={padding}
           aria-labelledby="replay-title"
-          className="z-50 w-[min(480px,calc(100vw-24px))] rounded-panel border border-control-border bg-raised"
+          className="z-50 w-[min(480px,calc(100vw-24px))] rounded-control border border-control-border bg-raised shadow-[0_8px_24px_rgba(0,0,0,0.45)]"
         >
           <div className="flex items-center gap-2 border-b border-divider px-4 py-3">
             <p id="replay-title" className="text-body font-medium text-ink">Replay a recorded earthquake</p>
@@ -163,7 +163,7 @@ function Group({ title, items, busy, onPick }: { title: string; items: CorpusEve
             >
               <div className="min-w-0 flex-1">
                 <p className="text-body font-medium text-ink">{describe(e) || "Recorded event"}</p>
-                <p className="truncate text-[12px] leading-4 text-ink-3">
+                <p className="truncate text-micro text-ink-2">
                   {(() => {
                     const t = corpusTitle(e.id, [e]);
                     return t?.site && !t.siteInTitle ? <>site: {t.site} · </> : null;

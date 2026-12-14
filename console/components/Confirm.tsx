@@ -36,7 +36,7 @@ export function ConfirmBar({ question, consequence, detail, verb, busyVerb, busy
     <div data-testid={testId} role="group" aria-label="Confirm" className="flex flex-col gap-3">
       <div>
         <p className="text-em font-medium text-ink">{question}</p>
-        {detail && <p className="font-mono text-[12px] leading-4 text-ink-3">{detail}</p>}
+        {detail && <p className="font-mono text-micro text-ink-2">{detail}</p>}
         {consequence && (
           <p data-testid="confirm-consequence" className="mt-1 text-body text-ink-2">
             {consequence}
@@ -95,7 +95,7 @@ export function ConfirmButton({ children, question, consequence, confirmLabel, o
           avoidCollisions
           collisionPadding={padding}
           aria-label={`Confirm: ${confirmLabel}`}
-          className="z-50 w-[min(400px,calc(100vw-24px))] rounded-panel border border-control-border bg-raised p-4"
+          className="z-50 w-[min(400px,calc(100vw-24px))] rounded-control border border-control-border bg-raised p-4 shadow-[0_8px_24px_rgba(0,0,0,0.45)]"
         >
           <ConfirmBar
             testId={testId ? `${testId}-confirm` : undefined}

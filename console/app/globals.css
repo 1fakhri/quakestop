@@ -51,12 +51,12 @@
      primary readout. "micro" is no longer a tracked uppercase label: it is the 13 px caption. */
   --text-micro: 13px;
   --text-micro--line-height: 18px;
-  --text-body: 14px;
-  --text-body--line-height: 20px;
-  --text-em: 16px;
-  --text-em--line-height: 22px;
-  --text-title: 22px;
-  --text-title--line-height: 28px;
+  --text-body: 15px;
+  --text-body--line-height: 22px;
+  --text-em: 17px;
+  --text-em--line-height: 24px;
+  --text-title: 28px;
+  --text-title--line-height: 34px;
   --text-hero: 32px;
   --text-hero--line-height: 36px;
   --text-banner: 56px;

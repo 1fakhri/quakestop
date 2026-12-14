@@ -11,8 +11,7 @@ export default async function ConsoleLayout({ children }: { children: React.Reac
   if (cfg.error) {
     return (
       <main className="mx-auto max-w-[680px] px-6 py-16">
-        <p className="label-micro">Configuration</p>
-        <h1 className="mt-2 text-title font-medium text-ink">The console cannot start</h1>
+        <h1 className="text-title font-semibold text-ink">The console cannot start</h1>
         <p className="mt-2 text-em text-ink-2">{cfg.error}. Run <code className="font-mono text-ink">./run-quakestop.sh</code>: it generates the token in <code className="font-mono text-ink">app/.env</code> when it is missing.</p>
       </main>
     );
