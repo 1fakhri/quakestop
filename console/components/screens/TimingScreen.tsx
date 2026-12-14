@@ -3,7 +3,7 @@
 // Licence rule: our own software's timings only; never a comparison with another OS.
 import { useMemo, useState } from "react";
 import * as Popover from "@radix-ui/react-popover";
-import { CaretDownIcon, CheckIcon, DownloadSimpleIcon, WarningOctagonIcon } from "@/components/Glyphs";
+import { CaretDownIcon, CheckIcon } from "@/components/Glyphs";
 import Link from "next/link";
 import { useConsole, useConsoleStore } from "../ConsoleProvider";
 import { corpusTitle, isDevFixture, phaseOf } from "@/lib/derive";
@@ -16,7 +16,7 @@ import { Distribution } from "../Distribution";
 import { PriorityMap } from "../PriorityMap";
 import { Button, Loading, Panel, Skel } from "../ui";
 import { FirstRun } from "../EmptyTarget";
-import { iconWeight } from "../Status";
+import { StatusIcon, iconWeight } from "../Status";
 import { usePopoverPadding } from "../Confirm";
 
 export const LICENCE_COPY = "Measured on our software in QEMU. No comparison with other operating systems.";
@@ -71,29 +71,29 @@ export function TimingScreen() {
   const bridgeDown = s.bridge !== "open" && !s.eventsLoaded;
   // M28: a history error belongs to the Budget panel; the priority map is live data and stays as it is
   const loadError = s.eventsError && (
-    <div role="alert" className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-control border border-serious/50 bg-serious/16 px-3 py-2.5">
-      <WarningOctagonIcon size={16} weight={iconWeight(16)} className="shrink-0 text-serious" aria-hidden />
-      <p className="min-w-0 flex-1 text-body text-ink">
-        Couldn’t load timings from the bridge <span className="font-mono text-ink-2">({s.eventsError})</span>.
+    // v2: no tinted slab; the fault glyph and the words carry it, the retry sits beside them
+    <div role="alert" className="flex flex-wrap items-center gap-x-3 gap-y-2">
+      <StatusIcon kind="fault" size={16} />
+      <p className="min-w-0 flex-1 text-[15px] leading-[22px] text-ink">
+        Couldn’t load timings from the bridge <span className="text-ink-2">({s.eventsError})</span>.
         {s.events.length > 0 && <span className="text-ink-2"> Showing what was loaded before.</span>}
       </p>
-      <Button size="sm" className="border-ink-3!" onClick={() => store.retryHistory()}>
+      <Button size="sm" onClick={() => store.retryHistory()}>
         Try again
       </Button>
     </div>
   );
 
   return (
-    <div className="flex flex-col gap-4">
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+    <div className="flex flex-col gap-6">
+      <div className="flex flex-wrap items-end gap-x-4 gap-y-3">
         <div className="min-w-0">
-          <h1 className="text-title font-medium text-ink">Timing</h1>
-          <p data-testid="timing-subtitle" className="text-body text-ink-2">{dev ? FIXTURE_COPY : LICENCE_COPY}</p>
+          <h1 className="text-[26px] font-semibold leading-8 tracking-[-0.01em] text-ink md:text-[28px] md:leading-[34px]">Timing</h1>
+          <p data-testid="timing-subtitle" className="text-[15px] leading-[22px] text-ink-2">{dev ? FIXTURE_COPY : LICENCE_COPY}</p>
         </div>
         <div className="flex w-full min-w-0 items-center gap-2 sm:ml-auto sm:w-auto">
           {events.length > 0 && <EventSelect events={events} corpus={s.corpus} selected={sel} onSelect={setSelId} />}
           <Button variant="primary" onClick={exportCsv} disabled={events.length === 0}>
-            <DownloadSimpleIcon size={14} weight={iconWeight(14)} aria-hidden />
             Export timing (CSV)
           </Button>
         </div>
@@ -106,7 +106,7 @@ export function TimingScreen() {
       ) : bridgeDown ? (
         <Panel title="Timing budget">
           <p className="text-em text-ink">The bridge is not reachable.</p>
-          <p className="mt-1 text-body text-ink-2">
+          <p className="mt-1 text-[15px] leading-[22px] text-ink-2">
             Timings are stored by the bridge on this machine. Start it with <code className="font-mono text-ink">pnpm bridge</code>; the console reconnects on its own.
           </p>
         </Panel>
@@ -114,7 +114,7 @@ export function TimingScreen() {
         <>
           <Panel
             title={sel ? <>Budget · {eventTitle(sel, s.corpus)}</> : "Budget"}
-            meta={sel ? <span className="font-mono">{sel.corpus_id && corpusTitle(sel.corpus_id, s.corpus) ? `${sel.corpus_id} · ` : ""}{fmtWhen(sel)}</span> : undefined}
+            meta={sel ? <span>{sel.corpus_id && corpusTitle(sel.corpus_id, s.corpus) ? <><span className="font-mono text-ink">{sel.corpus_id}</span> · </> : ""}{fmtWhen(sel)}</span> : undefined}
           >
             {loadError && <div className={sel ? "mb-4" : ""}>{loadError}</div>}
             {sel ? (
@@ -122,33 +122,35 @@ export function TimingScreen() {
             ) : loadError ? null : (
               <div className="py-2">
                 <p className="text-em text-ink">No closed events yet.</p>
-                <p className="mt-1 text-body text-ink-2">
+                <p className="mt-1 text-[15px] leading-[22px] text-ink-2">
                   Replay a recorded earthquake on the <Link href="/line" className="text-ink underline decoration-ink-3 underline-offset-2 hover:decoration-ink">Line</Link> screen; its budget lands here when the event closes.
                 </p>
               </div>
             )}
           </Panel>
 
-          <div className="grid grid-cols-1 gap-4 lg:grid-cols-[3fr_2fr]">
-            <Panel title="Decision → command across runs" meta={<span><span className="font-mono">{stats.n}</span> samples · <span className="font-mono">{stats.events}</span> {stats.events === 1 ? "event" : "events"}</span>}>
-              <dl className={`mb-4 grid gap-4 ${stats.n >= 100 ? "grid-cols-3" : "grid-cols-2"}`}>
+          {/* two sections on the one surface, each opened by its rule; the across-runs numbers are a sentence-sized
+              ledger, not a second hero: the screen's one big number is the selected event's decision → command above */}
+          <div className="grid grid-cols-1 gap-x-12 gap-y-6 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
+            <Panel title="Decision → command across runs" meta={<span>{stats.n} samples · {stats.events} {stats.events === 1 ? "event" : "events"}</span>}>
+              <dl className="mb-3 flex flex-wrap gap-x-8 gap-y-1">
                 {(stats.n >= 100
                   ? ([["Median", stats.median], ["p99", stats.p99], ["Worst", stats.worst]] as const)
                   : ([["Median", stats.median], [`Max of ${stats.n}`, stats.worst]] as const)
                 ).map(([k, v]) => (
-                  <div key={k}>
-                    <dt className="label-micro" data-testid={`stat-${k.split(" ")[0].toLowerCase()}`}>{k}</dt>
-                    <dd className="mt-1 font-mono text-hero text-ink">{fmtUs(v)}</dd>
+                  <div key={k} className="flex items-baseline gap-2">
+                    <dt className="text-[15px] text-ink-2" data-testid={`stat-${k.split(" ")[0].toLowerCase()}`}>{k}</dt>
+                    <dd className="text-[20px] font-semibold leading-7 text-ink">{fmtUs(v)}</dd>
                   </div>
                 ))}
               </dl>
               <Distribution samples={samples} selected={sel?.id} median={stats.median} p99={stats.p99} worst={stats.worst} />
-              <p className="mt-2 text-body text-ink-2">
-                From the decision in <span className="font-mono">detector</span> to the command pulse received by each asset controller.
-                {stats.n < 100 && stats.n > 0 && <> p99 appears from 100 samples.</>} {sel && <>Selected event in white, the others dimmed.</>}
+              <p className="mt-2 text-[14px] leading-5 text-ink-2">
+                From the decision in <span className="font-mono text-ink">detector</span> to the command pulse received by each asset controller.
+                {stats.n < 100 && stats.n > 0 && <> p99 appears from 100 samples.</>} {sel && <>The selected event’s samples are drawn larger and in white.</>}
               </p>
             </Panel>
-            <Panel title="QNX priority map" meta="from statusd process lines" stamp={phase === "stale" ? <>Last known <span className="font-mono">{fmtClock(s.lastDataAt)}</span></> : undefined}>
+            <Panel title="QNX priority map" meta="scheduling priority, from statusd process lines" stamp={phase === "stale" ? <>Last known {fmtClock(s.lastDataAt)}</> : undefined}>
               <PriorityMap processes={processes} procs={config.procs} stale={phase === "stale"} />
             </Panel>
           </div>
@@ -185,17 +187,17 @@ function EventSelect({ events, corpus, selected, onSelect }: { events: StoredEve
                       onSelect(e.id);
                       setOpen(false);
                     }}
-                    className="flex w-full items-center gap-3 border-l-2 border-transparent py-2 pl-3.5 pr-4 text-left hover:border-ink focus-visible:border-ink focus-visible:outline-offset-[-2px]"
+                    className="flex w-full items-center gap-3 py-2 pl-3.5 pr-4 text-left hover:bg-white/5 focus-visible:bg-white/5 focus-visible:outline-offset-[-2px]"
                   >
                     <span className="grid w-3.5 shrink-0 place-items-center text-ink" aria-hidden>
                       {sel && <CheckIcon size={14} weight={iconWeight(14)} />}
                     </span>
                     <div className="min-w-0 flex-1">
-                      <p className="text-body text-ink">{eventTitle(e, corpus)}</p>
-                      <p className="truncate font-mono text-[12px] leading-4 text-ink-2">{fmtWhen(e)} · {e.corpus_id ?? e.id}</p>
+                      <p className="text-[15px] text-ink">{eventTitle(e, corpus)}</p>
+                      <p className="truncate text-micro text-ink-2">{fmtWhen(e)} · <span className="font-mono">{e.corpus_id ?? e.id}</span></p>
                     </div>
                     <span className="shrink-0 text-right text-body text-ink-2">
-                      worst <span className="font-mono">{b ? fmtUs(b.decide_to_cmd_us) : "–"}</span>
+                      worst <span className="text-ink">{b ? fmtUs(b.decide_to_cmd_us) : "–"}</span>
                     </span>
                   </button>
                 </li>
@@ -210,11 +212,11 @@ function EventSelect({ events, corpus, selected, onSelect }: { events: StoredEve
 
 function TimingSkeleton() {
   return (
-    <Loading label="Loading timings" title="Timing" className="flex flex-col gap-4">
-      <Skel className="h-[420px] rounded-panel" />
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-[3fr_2fr]">
-        <Skel className="h-[340px] rounded-panel" />
-        <Skel className="h-[340px] rounded-panel" />
+    <Loading label="Loading timings" title="Timing" className="flex flex-col gap-6">
+      <Skel className="h-[420px]" />
+      <div className="grid grid-cols-1 gap-x-12 gap-y-6 lg:grid-cols-[3fr_2fr]">
+        <Skel className="h-[340px]" />
+        <Skel className="h-[340px]" />
       </div>
     </Loading>
   );

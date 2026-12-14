@@ -6,28 +6,21 @@ import type { ProcessLine } from "@/lib/types";
 import type { ProcsInfo } from "@/lib/procs";
 import { procRow, roleLabel, sortProcs, type ProcRow } from "@/lib/drills";
 import { fmtAgo, fmtLocalFull, nsToMs } from "@/lib/format";
-import { ProcStatePill } from "./ProcState";
+import { CautionMark, ProcStatePill } from "./ProcState";
 import { Skel } from "./ui";
 
-function StatePill({ row, stale }: { row: ProcRow; stale?: boolean }) {
+function StateCell({ row, stale, table = false }: { row: ProcRow; stale?: boolean; table?: boolean }) {
   return (
     <span className="flex flex-col items-start gap-0.5">
-      <ProcStatePill kind={row.kind} label={row.label} stale={stale} />
-      {row.detail && !stale && <span data-testid={`proc-detail-${row.p.name}`} className="pl-2 text-[12px] leading-4 text-ink-2">{row.detail}</span>}
+      <span className={`inline-flex items-center gap-x-1.5 ${table ? "whitespace-nowrap" : "flex-wrap"}`}>
+        <ProcStatePill kind={row.kind} label={row.label} stale={stale} />
+        {/* extra state words as words, not chips: a restart storm is abnormal (amber), "optional" is a note */}
+        {row.tags.map((t) => (
+          <span key={t} className={t.startsWith("restart storm") ? "whitespace-nowrap font-semibold text-warning" : "text-ink-2"}>· {t}</span>
+        ))}
+      </span>
+      {row.detail && !stale && <span data-testid={`proc-detail-${row.p.name}`} className={`text-[14px] leading-5 text-ink-2 ${table ? "min-w-[340px] max-w-[460px]" : ""}`}>{row.detail}</span>}
     </span>
-  );
-}
-
-function Tags({ row }: { row: ProcRow }) {
-  if (row.tags.length === 0) return null;
-  return (
-    <>
-      {row.tags.map((t) => (
-        <span key={t} className={`ml-1.5 inline-flex h-5 items-center rounded-full border px-2 text-[12px] ${t.startsWith("restart storm") ? "border-serious/50 text-ink" : "border-control-border text-ink-2"}`}>
-          {t}
-        </span>
-      ))}
-    </>
   );
 }
 
@@ -40,11 +33,23 @@ function lastRestartShort(p: ProcessLine, now: number): string {
   return Number.isFinite(ms) && ms >= 3_600_000 ? `${Math.floor(ms / 3_600_000)} h ago` : lastRestart(p, now);
 }
 const lastRestartTitle = (p: ProcessLine) => (p.last_restart ? fmtLocalFull(nsToMs(p.last_restart)) : undefined);
-// Priority and policy share a column ("64 FIFO", as on the phone cards and in QNX's pidin): with a column each, the
-// 9-digit QNX PIDs and three headers ran into the next cells at 1440 and the state column had no room left.
+// Priority and policy share a column ("64 FIFO", as on the phone cards and in QNX's pidin). The restart count and its
+// age share one too ("1 restart · 8 h ago"): a restarted process is the one abnormal thing a row can say at rest.
 const HEAD: { label: string; aria?: string }[] = [
-  { label: "Process" }, { label: "PID" }, { label: "Priority", aria: "Priority and policy" }, { label: "State" }, { label: "Restarts" }, { label: "Last restart" },
+  { label: "Process" }, { label: "PID" }, { label: "Priority", aria: "Priority and policy" }, { label: "State" }, { label: "Restarts" },
 ];
+
+/** "1 restart · 43 min ago" with a caution diamond, or a quiet 0 */
+function Restarts({ p, now }: { p: ProcessLine; now: number }) {
+  if (p.restarts <= 0) return <span className="text-ink-2">0</span>;
+  return (
+    <span className="inline-flex items-center gap-1.5 whitespace-nowrap font-semibold text-ink" title={lastRestartTitle(p)}>
+      <CautionMark />
+      {p.restarts} {p.restarts === 1 ? "restart" : "restarts"}
+      {p.last_restart ? <span className="font-normal text-ink-2">· {lastRestartShort(p, now)}</span> : null}
+    </span>
+  );
+}
 
 export function ProcessTable({ processes, procs, loading = false, stale = false, assetStates = {} }: {
   processes: ProcessLine[]; procs?: ProcsInfo; loading?: boolean; stale?: boolean;
@@ -83,82 +88,67 @@ export function ProcessTable({ processes, procs, loading = false, stale = false,
   });
   return (
     <div data-stale={stale || undefined}>
-      <ul aria-label="Processes" className="flex flex-col divide-y divide-divider text-body sm:hidden">
+      <ul aria-label="Processes" className="flex flex-col divide-y divide-divider border-t border-divider text-[15px] leading-[22px] sm:hidden">
         {rows.map((row) => {
           const p = row.p;
+          const role = roleLabel(p.name, row.conf);
           return (
-            <li key={p.name} className="flex flex-col gap-1 py-2.5">
+            <li key={p.name} className="flex flex-col gap-0.5 py-2.5">
               <div className="flex items-baseline gap-2">
-                <span className="min-w-0 truncate font-mono text-ink">{p.name}</span>
-                <span className="ml-auto font-mono text-ink">
-                  {p.prio} <span className="text-[12px] text-ink-2">{p.policy}</span>
-                </span>
+                <span className="truncate font-mono font-medium text-ink">{p.name}</span>
+                {role && role !== p.name && <span className="min-w-0 truncate text-[14px] text-ink-2">{role}</span>}
+                <span className="ml-auto shrink-0 pl-2 text-ink">{p.prio} {p.policy}</span>
               </div>
-              <div className="flex flex-wrap items-center gap-y-1">
-                <StatePill row={row} stale={stale} />
-                <Tags row={row} />
-              </div>
+              <StateCell row={row} stale={stale} />
               {/* breaks only between its " · " parts (a wrapped line starts with "·"), never inside "last restart 43 min ago" */}
-              <p className="text-ink-2">
-                {roleLabel(p.name, row.conf) ?? "process"}{" "}
-                <span className="whitespace-nowrap">· pid <span className="font-mono text-ink-2">{p.pid || "–"}</span></span>{" "}
-                <span className="whitespace-nowrap">· restarts <span className="font-mono text-ink-2">{p.restarts}</span></span>
-                {p.last_restart ? <>{" "}<span className="whitespace-nowrap">· last restart <span className="font-mono text-ink-2" title={lastRestartTitle(p)}>{lastRestart(p, now)}</span></span></> : null}
+              <p className="text-[14px] leading-5 text-ink-2">
+                <span className="whitespace-nowrap">pid <span className="font-mono text-ink">{p.pid || "–"}</span></span>{" "}
+                <span className={`whitespace-nowrap ${p.restarts > 0 ? "font-semibold text-ink" : ""}`}>· {p.restarts > 0 && <CautionMark className="mr-1 inline" />}restarts {p.restarts}</span>
+                {p.last_restart ? <>{" "}<span className="whitespace-nowrap">· last restart <span title={lastRestartTitle(p)}>{lastRestartShort(p, now)}</span></span></> : null}
               </p>
             </li>
           );
         })}
       </ul>
-      <table className="hidden w-full table-fixed border-collapse text-body sm:table">
-        {/* widths from the content, measured at 1440 (live re-capture): "asset controller D-CEN" 126.5 px, a 9-digit PID
-            70.3, "64 FIFO" 54.7, the RESTARTS and LAST RESTART headers 59.1 and 84.1, plus padding. The state column takes
-            the rest: 224 px of the 696 px table at 1440 (N20: at least 220). */}
-        <colgroup>
-          <col className="w-[136px]" />
-          <col className="w-[88px]" />
-          <col className="w-[74px]" />
-          <col />
-          <col className="w-[76px]" />
-          <col className="w-[98px]" />
-        </colgroup>
-        <caption className="sr-only">QNX processes from the supervisor, by scheduling priority</caption>
-        <thead>
-          <tr className="text-left">
-            {HEAD.map((h, i) => (
-              <th key={h.label} scope="col" aria-label={h.aria} className={`label-micro h-7 whitespace-nowrap border-b border-hairline font-medium ${i === 0 ? "pr-2" : i === 5 ? "pl-3" : "px-2"} ${[1, 4, 5].includes(i) ? "text-right" : ""}`}>
-                {h.label}
-              </th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((row) => {
-            const p = row.p;
-            const role = roleLabel(p.name, row.conf);
-            return (
-              <tr key={p.name} className="border-b border-divider">
-                <td className="py-1.5 pr-2">
-                  <span className="block truncate font-mono text-ink">{p.name}</span>
-                  {/* wraps rather than cutting, should a role ever outgrow the column */}
-                  {role && <span className="block text-[12px] leading-4 text-ink-2">{role}</span>}
-                </td>
-                <td className="whitespace-nowrap px-2 text-right font-mono text-ink-2">{p.pid || "–"}</td>
-                <td className="whitespace-nowrap px-2 font-mono">
-                  <span className="text-ink">{p.prio}</span> <span className="text-[12px] text-ink-2">{p.policy}</span>
-                </td>
-                <td className="px-2 py-1.5">
-                  <div className="flex flex-wrap items-center gap-y-1">
-                    <StatePill row={row} stale={stale} />
-                    <Tags row={row} />
-                  </div>
-                </td>
-                <td className={`px-2 text-right font-mono ${p.restarts > 0 ? "text-ink" : "text-ink-2"}`}>{p.restarts}</td>
-                <td className="whitespace-nowrap pl-3 text-right font-mono text-ink-2" title={lastRestartTitle(p)}>{lastRestartShort(p, now)}</td>
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
+      {/* columns take their content's width (w-px + nowrap) and the spare width falls after the last column, so no
+          column carries a dead gap; below lg the region scrolls on its own rather than the page */}
+      <div className="hidden overflow-x-auto sm:block">
+        <table className="w-full border-collapse text-[16px] leading-[22px]">
+          <caption className="sr-only">QNX processes from the supervisor, by scheduling priority</caption>
+          <thead>
+            <tr className="text-left">
+              {HEAD.map((h, i) => (
+                <th key={h.label} scope="col" aria-label={h.aria} className={`h-8 whitespace-nowrap pb-2 align-bottom text-[14px] font-medium text-ink-2 ${i < 4 ? "w-px pr-10" : ""} ${i === 1 ? "text-right" : ""}`}>
+                  {h.label}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((row) => {
+              const p = row.p;
+              const role = roleLabel(p.name, row.conf);
+              return (
+                <tr key={p.name} className="border-t border-divider align-baseline">
+                  <td className="whitespace-nowrap py-2.5 pr-10">
+                    <span className="font-mono font-medium text-ink">{p.name}</span>
+                    {/* the role only where it adds something to the name ("asset controller T2", not "detector detector") */}
+                    {role && role !== p.name && <span className="ml-2.5 text-[14px] text-ink-2">{role}</span>}
+                  </td>
+                  <td className="whitespace-nowrap pr-10 text-right font-mono text-ink">{p.pid || "–"}</td>
+                  <td className="whitespace-nowrap pr-10 text-ink">{p.prio} {p.policy}</td>
+                  <td className="py-2.5 pr-10">
+                    <StateCell row={row} stale={stale} table />
+                  </td>
+                  <td className="whitespace-nowrap">
+                    <Restarts p={p} now={now} />
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
     </div>
   );
 }

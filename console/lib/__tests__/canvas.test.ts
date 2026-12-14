@@ -3,13 +3,13 @@
 import { describe, it, expect, afterEach } from "vitest";
 import { canvasMono, placeMarkerLabel } from "../canvas";
 
-afterEach(() => document.documentElement.style.removeProperty("--font-geist-mono"));
+afterEach(() => document.documentElement.style.removeProperty("--font-mono"));
 
 describe("canvasMono", () => {
-  it("resolves the Geist Mono family from its CSS variable into a font string a canvas accepts", () => {
-    document.documentElement.style.setProperty("--font-geist-mono", "'GeistMono', 'GeistMono Fallback'");
+  it("resolves the mono family from its CSS variable into a font string a canvas accepts (v2: --font-mono)", () => {
+    document.documentElement.style.setProperty("--font-mono", "\"JetBrains Mono\", ui-monospace, monospace");
     const f = canvasMono(document.documentElement, 12);
-    expect(f).toBe("12px 'GeistMono', 'GeistMono Fallback', ui-monospace, monospace");
+    expect(f).toBe("12px \"JetBrains Mono\", ui-monospace, monospace");
     expect(f).not.toMatch(/var\(/);
   });
   it("falls back to the system monospace without the variable", () => {

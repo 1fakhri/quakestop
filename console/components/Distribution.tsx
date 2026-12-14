@@ -1,6 +1,7 @@
 "use client";
 // Decision -> command across runs (our path only): every sample as a dot on a µs axis,
 // median / worst (p99 from 100 samples) direct-labeled. The selected event's samples in primary ink, the rest dimmed.
+// No colour: nothing here is abnormal. No boxes behind labels.
 import { useEffect, useRef, useState } from "react";
 import type { D2cSample } from "@/lib/timing";
 import { fmtUs } from "@/lib/format";
@@ -15,8 +16,13 @@ export interface DistributionProps {
   worst?: number;
 }
 
-const H = 170;
-const PAD = { l: 8, r: 8, top: 56, axis: 22 };
+const H = 196;
+/** top: room for up to three stacked marker labels (18 px apart); axis: tick marks and 14 px labels under the band */
+const PAD = { l: 1, r: 1, top: 64, axis: 28 };
+/** v2 type: Barlow (numbers are not machine data), axis and marker labels 14 px ink-2 (taste test 5, ruling 7) */
+const FONT = "var(--font-sans)";
+/** Barlow at 14 px with tabular figures: average advance per character, px */
+const CH = 7.1;
 
 
 /**
@@ -65,13 +71,13 @@ export function Distribution(props: DistributionProps) {
 
 function Chart({ samples, selected, median, p99, worst, W }: DistributionProps & { W: number }) {
   if (samples.length === 0) {
-    return <p className="text-body text-ink-2">No decision → command samples yet. Each closed event adds one per commanded asset.</p>;
+    return <p className="text-[15px] leading-[22px] text-ink-2">No decision → command samples yet. Each closed event adds one per commanded asset.</p>;
   }
   // the same 0-1000 µs scale as the budget inset above it (N13), widened in the same round steps beyond it
   const max = insetScale(Math.max(worst ?? 0, ...samples.map((x) => x.us)));
   const x = (us: number) => PAD.l + (us / max) * (W - PAD.l - PAD.r);
   const bandTop = PAD.top;
-  const bandH = H - PAD.top - PAD.axis - 6;
+  const bandH = H - PAD.top - PAD.axis - 8;
   const mid = bandTop + bandH / 2;
   const ticks = W < 420 ? [0, max / 2, max] : [0, max / 4, max / 2, (3 * max) / 4, max];
   const ys = beeswarm(samples, x, 3, bandH - 4);
@@ -81,38 +87,39 @@ function Chart({ samples, selected, median, p99, worst, W }: DistributionProps &
   const worstLabel = showP99 ? "worst" : `max of ${samples.length}`;
   const markers: [string, number | undefined, boolean, number][] =
     showP99 && p99 === worst
-      ? [["p99 = worst", worst, true, 14], ["median", median, false, 30]]
+      ? [["p99 = worst", worst, true, 16], ["median", median, false, 34]]
       : showP99
-        ? [["worst", worst, true, 14], ["p99", p99, false, 30], ["median", median, false, 46]]
-        : [[worstLabel, worst, true, 14], ["median", median, false, 30]];
+        ? [["worst", worst, true, 16], ["p99", p99, false, 34], ["median", median, false, 52]]
+        : [[worstLabel, worst, true, 16], ["median", median, false, 34]];
+  const base = H - PAD.axis;
   return (
     <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} className="block" role="img" aria-label={`Decision to command, ${samples.length} samples: median ${fmtUs(median)}, ${showP99 ? `p99 ${fmtUs(p99)}, ` : ""}${worstLabel} ${fmtUs(worst)}`}>
       {ticks.map((t) => (
         <g key={t}>
-          <line x1={x(t)} x2={x(t)} y1={bandTop - 4} y2={H - PAD.axis} stroke={T.divider} />
-          <text x={x(t)} y={H - 6} fill={T.ink2} fontSize={12} fontFamily="var(--font-geist-mono)" textAnchor={t === 0 ? "start" : t === max ? "end" : "middle"}>
+          <line x1={x(t)} x2={x(t)} y1={bandTop - 4} y2={base} stroke={T.divider} />
+          <line x1={x(t)} x2={x(t)} y1={base} y2={base + 5} stroke={T.track} />
+          <text x={x(t)} y={H - 4} fill={T.ink2} fontSize={14} fontFamily={FONT} style={{ fontVariantNumeric: "tabular-nums" }} textAnchor={t === 0 ? "start" : t === max ? "end" : "middle"}>
             {t === max ? `${Math.round(t)} µs` : Math.round(t)}
           </text>
         </g>
       ))}
+      <line x1={x(0)} x2={x(max)} y1={base} y2={base} stroke={T.track} />
       {samples.map((s, i) => {
         const sel = anySel && s.event_id === selected;
         return (
           <circle key={`${s.event_id}-${s.asset}-${i}`} data-selected={sel || undefined} cx={x(s.us)} cy={mid + ys[i]} r={sel ? 3.5 : 3}
-            fill={sel ? T.ink : T.ink2} fillOpacity={sel || !anySel ? 1 : 0.3} />
+            fill={sel ? T.ink : T.ink2} fillOpacity={sel || !anySel ? 1 : 0.45} />
         );
       })}
       {markers.map(([label, v, strong, ty]) => {
         if (v === undefined) return null;
         const text = `${label} ${fmtUs(v)}`;
-        const tw = text.length * 7.3;
-        const anchor = x(v) > W - 100 ? "end" : x(v) < 100 ? "start" : "middle";
-        const lx = anchor === "end" ? x(v) - tw : anchor === "start" ? x(v) : x(v) - tw / 2;
+        const tw = text.length * CH;
+        const anchor = x(v) > W - tw / 2 - 4 ? "end" : x(v) < tw / 2 + 4 ? "start" : "middle";
         return (
           <g key={label}>
-            <line x1={x(v)} x2={x(v)} y1={ty + 4} y2={bandTop + bandH} stroke={strong ? T.ink : T.ink2} strokeWidth={strong ? 1.5 : 1} strokeDasharray={strong ? undefined : "3 3"} />
-            <rect x={lx - 3} y={ty - 11} width={tw + 6} height={16} rx={3} fill={T.panel} />
-            <text x={x(v)} y={ty + 1} fill={strong ? T.ink : T.ink2} fontSize={12} fontFamily="var(--font-geist-mono)" textAnchor={anchor}>
+            <line x1={x(v)} x2={x(v)} y1={ty + 5} y2={bandTop + bandH} stroke={strong ? T.ink : T.ink2} strokeWidth={strong ? 1.5 : 1} strokeDasharray={strong ? undefined : "3 3"} />
+            <text x={x(v)} y={ty} fill={strong ? T.ink : T.ink2} fontSize={14} fontWeight={strong ? 600 : 400} fontFamily={FONT} style={{ fontVariantNumeric: "tabular-nums" }} textAnchor={anchor}>
               {text}
             </text>
           </g>

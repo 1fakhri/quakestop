@@ -73,7 +73,7 @@ export function Shell({ children }: { children: ReactNode }) {
             devFixture={isDevFixture(s) && s.conn?.status === "connected"}
           />
         </div>
-        <main id="main" className="mx-auto w-full max-w-[1440px] flex-1 px-4 pb-10 pt-0 md:px-6">
+        <main id="main" className="mx-auto w-full max-w-[1440px] flex-1 px-4 pb-10 pt-6 md:px-6 md:pt-7">
           {children}
         </main>
       </div>

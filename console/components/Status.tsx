@@ -20,7 +20,7 @@ export const STATUS_TEXT: Record<StatusKind, string> = {
   normal: "text-ink-2",
   detecting: "text-warning",
   decision: "text-[#ff7a72]",
-  safe: "text-[#3fd15a]",
+  safe: "text-ink",
   fault: "text-serious",
   degraded: "text-serious",
   unknown: "text-ink-2",

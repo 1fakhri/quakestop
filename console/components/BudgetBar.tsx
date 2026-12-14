@@ -288,7 +288,7 @@ function ZoomInset({ budget, total, lg = false, source }: { budget: BudgetValues
         <line x1="99.7" y1="0" x2="0" y2="20" stroke="#8e919a" strokeWidth="1" vectorEffect="non-scaling-stroke" />
         <line x1="100" y1="0" x2="100" y2="20" stroke="#8e919a" strokeWidth="1" vectorEffect="non-scaling-stroke" />
       </svg>
-      <div data-testid="zoom-inset" data-source={source} className={`bg-raised ${lg ? "p-4 md:p-5" : "p-3"}`}>
+      <div data-testid="zoom-inset" data-source={source} className={`border-b border-divider ${lg ? "pb-4 pt-3" : "pb-3 pt-2"}`}>
         <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
           <span className="text-body">
             <span className="font-medium text-ink">Decision → command</span> <span data-testid="inset-title-source" className="text-ink-2">· {caption}</span>

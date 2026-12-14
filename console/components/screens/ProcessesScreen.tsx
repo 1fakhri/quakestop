@@ -1,13 +1,14 @@
 "use client";
-// Processes & drills. Primary action: Run drill. Left: the supervisor's process table, straight from QNX via statusd.
-// Right: the selected drill (progress while it runs; then "same decision, same time": the clean baseline vs the drilled
-// replay of the same recording) and the drill log. At phone width drills are read-only.
+// Processes & drills. Primary action: Run drill. One column (v2): the selected drill first (progress while it runs;
+// then its verdict as the section heading, "same decision, same time": the clean baseline vs the drilled replay of the
+// same recording), then the supervisor's process table, straight from QNX via statusd, then the drill log.
+// At phone width drills are read-only.
 import { useEffect, useMemo, useState } from "react";
 import { useConsole, useConsoleStore } from "../ConsoleProvider";
 import { isDevFixture, phaseOf } from "@/lib/derive";
 import { DRILL_LABEL, compareRuns, sortProcs } from "@/lib/drills";
 import { DEFAULT_DRILL_DURATION_S, DEFAULT_DRILL_EVENT, type ProcsInfo } from "@/lib/procs";
-import { fmtClock } from "@/lib/format";
+import { fmtClock, fmtLocalFull } from "@/lib/format";
 import { fmtWhen } from "@/lib/validation";
 import type { DrillView, StoredEvent } from "@/lib/types";
 import { ProcessTable } from "../ProcessTable";
@@ -97,13 +98,13 @@ export function ProcessesScreen({ procs }: { procs: ProcsInfo }) {
       <DrillPicker blocked={blocked} drillEvent={drillEvent} durationS={procs.drill_duration_s ?? DEFAULT_DRILL_DURATION_S} onRun={(name) => store.command("drill", [name])} />
     </div>
   );
-  const readOnlyNote = <p className="text-body text-ink-2 md:hidden">Drills run from the laptop console. This view is read-only.</p>;
+  const readOnlyNote = <p className="text-[15px] text-ink-2 md:hidden">Drills run from the laptop console. This view is read-only.</p>;
 
   const header = (
-    <div className="flex flex-wrap items-start gap-x-4 gap-y-2">
+    <div className="flex flex-wrap items-end gap-x-4 gap-y-2">
       <div className="min-w-0">
-        <h1 className="text-title font-medium text-ink">Processes & drills</h1>
-        <p className="text-body text-ink-2">
+        <h1 className="text-[26px] font-semibold leading-8 tracking-[-0.01em] text-ink md:text-[28px] md:leading-[34px]">Processes & drills</h1>
+        <p className="text-[15px] leading-[22px] text-ink-2">
           {dev
             ? "Dev fixture · the process table and drills come from the fake target, not QNX."
             : "Straight from QNX: the supervisor’s process table, and the fault drills it runs and judges on the target."}
@@ -124,97 +125,111 @@ export function ProcessesScreen({ procs }: { procs: ProcsInfo }) {
   }
 
   return (
-    <div className="flex flex-col gap-4">
+    <div className="flex flex-col gap-6">
       {header}
-      {/* side by side from xl: the process table needs ~476 px for its content columns plus the state column, which a
-          1024 px window's 11fr share (~470 px) cannot give it; below xl the drill comes first, as on a phone */}
-      <div className="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,11fr)_minmax(0,9fr)]">
-        <Panel
-          title="Processes"
-          stamp={phase === "stale" ? <>Last known <span className="font-mono">{fmtClock(s.lastDataAt)}</span></> : undefined}
-          meta={
-            phase === "stale" ? undefined : processes.length > 0 ? (
-              <span><span className="font-mono">{processes.length}</span> processes · supervisor <span aria-hidden>→</span> statusd</span>
-            ) : undefined
-          }
-        >
-          <ProcessTable processes={processes} procs={procs} loading={tableLoading} stale={phase === "stale"} assetStates={Object.fromEntries(Object.values(s.assets).map((a) => [a.id, a.state]))} />
-          <p className="mt-3 text-body text-ink-2">
-            Roles and restart policy from the shipped <span className="font-mono">{procs.source}</span>; priorities, PIDs and states are what the target reports.
-          </p>
-          {processes.length > 0 && (
-            <p data-testid="proc-dot-note" className="mt-1 flex items-start gap-1.5 text-body text-ink-2">
-              <span aria-hidden className="mt-[6px] h-1.5 w-1.5 shrink-0 rounded-full bg-ink-2" />
-              {phase === "stale"
-                ? "Target link down: states are the last the supervisor reported."
-                : "The dot ticks while the target link is live. Each state is the supervisor’s last report, sent on every change, not a per-process heartbeat."}
-            </p>
-          )}
+      {/* one column (taste test 2, ruling 6): the latest drill across the top, the process table full width under it */}
+      {!s.drillsLoaded ? (
+        <Panel title="Drills">
+          <div role="status" aria-busy="true" aria-label="Loading drills" className="flex flex-col gap-2">
+            <Skel className="h-8 w-1/3" />
+            <Skel className="h-24 w-full" />
+          </div>
         </Panel>
+      ) : !sel ? (
+        <EmptyDrills drillEvent={drillEvent} heroText={hero ? [hero.mag !== undefined ? `M${hero.mag.toFixed(1)}` : "", hero.site ?? "", hero.origin_time?.slice(0, 4) ?? ""].filter(Boolean).join(" · ") : undefined} picker={picker} readOnlyNote={readOnlyNote} dev={dev} error={s.drillsError} />
+      ) : (
+        <SelectedDrill drill={sel} latest={sel.id === drills[0]?.id} nowT={s.state?.t} onStop={() => void store.command("stop")} readOnlyNote={readOnlyNote} />
+      )}
 
-        <div className="order-first flex min-w-0 flex-col gap-4 xl:order-none">
-          {!s.drillsLoaded ? (
-            <Panel title="Drills">
-              <div role="status" aria-busy="true" aria-label="Loading drills" className="flex flex-col gap-2">
-                <Skel className="h-6 w-2/3" />
-                <Skel className="h-24 w-full" />
-              </div>
-            </Panel>
-          ) : !sel ? (
-            <EmptyDrills drillEvent={drillEvent} heroText={hero ? [hero.mag !== undefined ? `M${hero.mag.toFixed(1)}` : "", hero.site ?? "", hero.origin_time?.slice(0, 4) ?? ""].filter(Boolean).join(" · ") : undefined} picker={picker} readOnlyNote={readOnlyNote} dev={dev} error={s.drillsError} />
-          ) : (
-            <>
-              <SelectedDrill drill={sel} nowT={s.state?.t} onStop={() => void store.command("stop")} />
-              {readOnlyNote}
-              <Panel title="Drill log" meta={<span><span className="font-mono">{drills.length}</span> {drills.length === 1 ? "drill" : "drills"} · the supervisor’s verdicts, newest first</span>}>
-                <DrillLog drills={drills} selected={sel.id} onSelect={setSelId} compare={compare} />
-              </Panel>
-            </>
-          )}
-        </div>
-      </div>
+      <Panel
+        title="Processes"
+        stamp={phase === "stale" ? <>Last known {fmtClock(s.lastDataAt)}</> : undefined}
+        meta={
+          phase === "stale" ? undefined : processes.length > 0 ? (
+            <span>
+              {processes.length} processes from the supervisor
+              {s.lastDataAt !== undefined && <> · <ReportAge at={s.lastDataAt} /></>}
+            </span>
+          ) : undefined
+        }
+      >
+        <ProcessTable processes={processes} procs={procs} loading={tableLoading} stale={phase === "stale"} assetStates={Object.fromEntries(Object.values(s.assets).map((a) => [a.id, a.state]))} />
+        <p data-testid="proc-dot-note" className="mt-3 max-w-[96ch] text-[14px] leading-5 text-ink-2">
+          {phase === "stale" ? "Target link down: states are the last the supervisor reported. " : null}
+          Roles and restart policy from the shipped <span className="font-mono text-ink">{procs.source}</span>; priorities, PIDs and states are what the target reports. Each state is the supervisor’s last report, sent on every change, not a per-process heartbeat.
+        </p>
+      </Panel>
+
+      {sel && (
+        <Panel title="Drill log" meta={<span>{drills.length} {drills.length === 1 ? "drill" : "drills"} · the supervisor’s verdicts, newest first</span>}>
+          <DrillLog drills={drills} selected={sel.id} onSelect={setSelId} compare={compare} />
+        </Panel>
+      )}
     </div>
   );
 }
 
-function SelectedDrill({ drill: d, nowT, onStop }: { drill: DrillView; nowT?: string; onStop: () => void }) {
+/**
+ * "last report 0.4 s ago": the age of the target's last line, as a number (v2 replaces the 1 Hz heartbeat dot, a
+ * looping-motion tell). Ticks on its own so the table does not re-render.
+ */
+function ReportAge({ at }: { at: number }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const id = setInterval(() => setNow(Date.now()), 500);
+    return () => clearInterval(id);
+  }, []);
+  const s = Math.max(0, now - at) / 1000;
+  const txt = s < 10 ? `${s.toFixed(1)} s` : s < 120 ? `${Math.round(s)} s` : `${Math.round(s / 60)} min`;
+  return <span title="Time since the target’s last line reached the console">last report {txt} ago</span>;
+}
+
+function SelectedDrill({ drill: d, latest, nowT, onStop, readOnlyNote }: { drill: DrillView; latest: boolean; nowT?: string; onStop: () => void; readOnlyNote: React.ReactNode }) {
   const link = d.link && "baseline_id" in d.link ? d.link : undefined;
   const base = useEventRecord(d.status === "running" ? undefined : link?.baseline_id);
   const run = useEventRecord(d.status === "running" ? undefined : link?.drilled_id);
+  const name = DRILL_LABEL[d.name] ?? d.name;
+  const meta = (
+    <>
+      {latest ? "Latest drill" : "Drill"}: {d.name === "all" ? "all four faults in one replay" : name.toLowerCase()} · <span title={fmtLocalFull(d.started_at ?? d.ended_at)}>{fmtWhen(d.started_at ?? d.ended_at)}</span>
+      {d.status !== "running" && <> · target verdict {d.status === "lost" ? "none" : d.status}</>}
+    </>
+  );
+  // the verdict is the section heading (SameDecisionCompare's h2); the section opens with a full-width rule
   return (
-    <Panel
-      title={`${DRILL_LABEL[d.name] ?? d.name} drill`}
-      meta={
-        <span className="flex flex-wrap items-center gap-2">
-          <span className="font-mono">{fmtWhen(d.started_at ?? d.ended_at)}</span>
-        </span>
-      }
-    >
-      <div className="flex flex-col gap-4">
-        {d.status === "running" ? (
-          <DrillProgress drill={d} nowT={nowT} onStop={onStop} />
-        ) : (
-          <SameDecisionCompare drill={d} base={base.ev} run={run.ev} loading={base.loading || run.loading} />
-        )}
-        <FaultList drill={d} />
-      </div>
-    </Panel>
+    <section aria-label={`${name} drill`} className="flex flex-col gap-4 border-t border-divider pt-4">
+      {d.status === "running" ? (
+        <>
+          <div>
+            <h2 className="text-[24px] font-semibold leading-[30px] text-ink">Drill running</h2>
+            <p className="text-[15px] leading-[22px] text-ink-2">{meta}</p>
+          </div>
+          <div className="grid grid-cols-1 gap-x-14 gap-y-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.3fr)]">
+            <DrillProgress drill={d} nowT={nowT} onStop={onStop} />
+            <FaultList drill={d} />
+          </div>
+        </>
+      ) : (
+        <SameDecisionCompare drill={d} base={base.ev} run={run.ev} loading={base.loading || run.loading} meta={meta} aside={<FaultList drill={d} />} />
+      )}
+      {readOnlyNote}
+    </section>
   );
 }
 
 function EmptyDrills({ drillEvent, heroText, picker, readOnlyNote, dev, error }: { drillEvent: string; heroText?: string; picker: React.ReactNode; readOnlyNote: React.ReactNode; dev: boolean; error?: string }) {
   return (
-    <section data-testid="drills-empty" aria-labelledby="dempty" className="rounded-panel border border-hairline bg-panel p-6">
-      <h2 id="dempty" className="text-title font-medium text-ink">No drill run yet</h2>
-      <p className="mt-2 max-w-[62ch] text-em text-ink-2">
+    <section data-testid="drills-empty" aria-labelledby="dempty" className="border-t border-divider pt-4">
+      <h2 id="dempty" className="text-[24px] font-semibold leading-[30px] text-ink">No drill run yet</h2>
+      <p className="mt-2 max-w-[72ch] text-em text-ink-2">
         A drill replays <span className="font-mono text-ink">{drillEvent}</span>
         {heroText ? <> ({heroText})</> : null} on the {dev ? "dev fake target" : "QNX target"} with one fault injected: a CPU hog, a killed forecaster, a flat-lined station or a killed asset controller.
       </p>
-      <p className="mt-2 max-w-[62ch] text-body text-ink-2">
+      <p className="mt-2 max-w-[72ch] text-[15px] leading-[22px] text-ink-2">
         It runs a clean baseline replay of the same recording first (or reuses a recent one). The supervisor passes the drill when the decision is the same level within ±20 ms of the baseline, every asset reaches its safe state, and every killed process is restarted.
       </p>
-      {error && <p className="mt-2 text-body text-ink-2">Couldn’t load earlier drills from the bridge ({error}).</p>}
-      <div className="mt-5 flex flex-wrap items-center gap-3">
+      {error && <p className="mt-2 text-[15px] text-ink-2">Couldn’t load earlier drills from the bridge ({error}).</p>}
+      <div className="mt-4 flex flex-wrap items-center gap-3">
         {picker}
         {readOnlyNote}
       </div>
@@ -224,16 +239,14 @@ function EmptyDrills({ drillEvent, heroText, picker, readOnlyNote, dev, error }:
 
 function ProcessesSkeleton() {
   return (
-    <Loading label="Loading processes and drills" title="Processes & drills" className="flex flex-col gap-4">
-      <Skel className="h-[44px] w-[320px]" />
-      <div className="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,11fr)_minmax(0,9fr)]">
-        <div className="flex flex-col gap-2 rounded-panel border border-hairline bg-panel p-4">
-          {Array.from({ length: 10 }, (_, i) => <Skel key={i} className="h-7 w-full" />)}
-        </div>
-        <div className="flex flex-col gap-4">
-          <Skel className="h-[260px] w-full rounded-panel" />
-          <Skel className="h-[160px] w-full rounded-panel" />
-        </div>
+    <Loading label="Loading processes and drills" title="Processes & drills" className="flex flex-col gap-6">
+      <Skel className="h-[56px] w-[420px] max-w-full" />
+      <div className="flex flex-col gap-3 border-t border-divider pt-4">
+        <Skel className="h-8 w-1/3" />
+        <Skel className="h-[180px] w-full" />
+      </div>
+      <div className="flex flex-col gap-2 border-t border-divider pt-4">
+        {Array.from({ length: 10 }, (_, i) => <Skel key={i} className="h-8 w-full" />)}
       </div>
     </Loading>
   );

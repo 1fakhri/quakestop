@@ -3,7 +3,7 @@
 // own lines show them, and the drill log. The supervisor on QNX runs and judges every drill; nothing here simulates one.
 import { useEffect, useState } from "react";
 import * as Popover from "@radix-ui/react-popover";
-import { CaretRightIcon, CheckIcon, CircleIcon, CircleNotchIcon, StopIcon, WarningIcon } from "@/components/Glyphs";
+import { CaretDownIcon, CheckIcon, CircleIcon, CircleNotchIcon, StopIcon, WarningIcon } from "@/components/Glyphs";
 import type { DrillName, DrillView } from "@/lib/types";
 import { DRILLS, DRILL_LABEL, faultRows, fmtDeltaMs, logResult, parseDetail, progressOf, type Comparison, type FaultRow, type StepState } from "@/lib/drills";
 import { LEVEL_LABEL } from "@/lib/status";
@@ -68,17 +68,18 @@ export function DrillPicker({ blocked, drillEvent, durationS, onRun }: { blocked
         <Popover.Trigger asChild>
           <Button variant="primary" disabled={!!blocked} aria-keyshortcuts="D" aria-describedby={blocked ? "drill-why" : undefined}>
             Run drill
-            <CaretRightIcon size={12} weight={iconWeight(12)} aria-hidden />
+            {/* a menu button: the one place a caret belongs (taste test 2, ruling 4) */}
+            <CaretDownIcon size={14} weight={iconWeight(14)} aria-hidden />
           </Button>
         </Popover.Trigger>
         <Popover.Portal>
           <Popover.Content align="end" sideOffset={8} avoidCollisions collisionPadding={padding} aria-labelledby="drill-title" className="z-50 w-[min(480px,calc(100vw-24px))] rounded-panel border border-control-border bg-raised">
             <div className="flex items-center gap-2 border-b border-divider px-4 py-3">
-              <p id="drill-title" className="text-body font-medium text-ink">Run a fault drill</p>
+              <p id="drill-title" className="text-[15px] font-semibold text-ink">Run a fault drill</p>
               <span className="ml-auto hidden items-center gap-1 text-body text-ink-2 sm:flex"><Kbd>D</Kbd> opens · <Kbd>Esc</Kbd> closes</span>
             </div>
             <p className="px-4 pt-3 text-body text-ink-2">
-              Replays <span className="font-mono text-ink">{drillEvent}</span> with the fault, after a clean baseline replay of it (reused when the last clean one is recent). Each replay runs <span className="font-mono text-ink">{durationS} s</span>.
+              Replays <span className="font-mono text-ink">{drillEvent}</span> with the fault, after a clean baseline replay of it (reused when the last clean one is recent). Each replay runs <span className="text-ink">{durationS} s</span>.
             </p>
             {armed ? (
               <div className="px-4 py-3">
@@ -101,13 +102,13 @@ export function DrillPicker({ blocked, drillEvent, durationS, onRun }: { blocked
                     type="button"
                     onClick={() => setArmed(d.id)}
                     disabled={busy !== null}
-                    className="flex w-full items-start gap-3 border-l-2 border-transparent py-2 pl-3.5 pr-4 text-left hover:border-ink focus-visible:border-ink focus-visible:outline-offset-[-2px] disabled:text-ink-off"
+                    className="flex w-full items-start gap-3 px-4 py-2 text-left hover:bg-white/5 focus-visible:bg-white/5 focus-visible:outline-offset-[-2px] disabled:text-ink-off"
                   >
                     <span className="min-w-0 flex-1">
-                      <span className="block text-body font-medium text-ink">{d.label}</span>
+                      <span className="block text-[15px] font-semibold text-ink">{d.label}</span>
                       <span className="block text-body text-ink-2">{d.fault}</span>
                     </span>
-                    <span className="shrink-0 font-mono text-[12px] leading-4 text-ink-2">{busy === d.id ? "Starting…" : d.id}</span>
+                    <span className="shrink-0 pt-0.5 font-mono text-micro text-ink-2">{busy === d.id ? "Starting…" : d.id}</span>
                   </button>
                 </li>
               ))}
@@ -154,10 +155,10 @@ export function DrillProgress({ drill: d, nowT, onStop, readOnly }: { drill: Dri
   return (
     <section data-testid="drill-progress" aria-label="Drill in progress" className="flex flex-col gap-3">
       <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-        <p className="flex items-center gap-2 text-em font-medium text-ink">
+        <p className="flex items-center gap-2 text-em font-semibold text-ink">
           <CircleNotchIcon size={16} weight={iconWeight(16)} className="shrink-0 text-ink-2" aria-hidden />
           {p.now}
-          {p.elapsedS !== undefined && <span className="font-mono text-ink-2">· {Math.floor(p.elapsedS)} s</span>}
+          {p.elapsedS !== undefined && <span className="font-normal text-ink-2">· {Math.floor(p.elapsedS)} s</span>}
         </p>
         {!readOnly && onStop && (
           // read-only at phone width, like the picker
@@ -173,7 +174,7 @@ export function DrillProgress({ drill: d, nowT, onStop, readOnly }: { drill: Dri
         {d.start_detail ? capital(d.start_detail) : "Baseline: not stated by the target"}
         {p.corpusId && <> · replaying <span className="font-mono text-ink">{p.corpusId}</span></>}
       </p>
-      <ol className="flex flex-col gap-1.5 text-body">
+      <ol className="flex flex-col gap-1.5 text-[15px]">
         {steps.map((s) => (
           <li key={s.label} className="flex items-center gap-2">
             <StepMark state={s.state} />
@@ -192,19 +193,20 @@ export function FaultList({ drill: d }: { drill: DrillView }) {
   const rows: FaultRow[] = faultRows(d);
   return (
     <div>
-      <p className="label-micro mb-1.5">{d.name === "all" ? "Faults · four in one replay" : "Fault"}</p>
-      <ul data-testid="drill-faults" className="flex flex-col divide-y divide-divider border-y border-divider text-body">
+      <h3 className="text-[15px] font-semibold text-ink">{d.name === "all" ? "Faults injected · four in one replay" : "Fault injected"}</h3>
+      <ul data-testid="drill-faults" className="mt-2 flex flex-col divide-y divide-divider border-y border-divider text-[15px] leading-[22px]">
         {rows.map((r) => (
-          <li key={r.fault} data-state={r.state} data-status={FAULT_KIND[r.state]} className="flex items-start gap-2 py-1.5">
+          <li key={r.fault} data-state={r.state} data-status={FAULT_KIND[r.state]} className="grid grid-cols-[16px_minmax(0,9.5rem)_minmax(0,1fr)] items-start gap-x-2.5 py-2">
             {r.state === "seen" ? (
-              <CheckIcon size={14} weight={iconWeight(14)} className="mt-0.5 shrink-0 text-ink-2" aria-label="injected as planned" />
+              // a check states a verified result: the fault shows in the target's own lines
+              <CheckIcon size={14} weight={iconWeight(14)} className="mt-1 text-ink-2" aria-label="injected as planned" />
             ) : r.state === "failed" ? (
-              <StatusIcon kind="fault" size={14} className="mt-0.5" />
+              <StatusIcon kind="fault" size={14} className="mt-1" />
             ) : (
-              <span aria-hidden className="w-3.5 shrink-0" />
+              <span aria-hidden />
             )}
-            <span className="w-[112px] shrink-0 text-ink sm:w-[136px]">{DRILL_LABEL[r.fault]}</span>
-            <span className={`min-w-0 ${r.state === "failed" ? "text-ink" : "text-ink-2"}`}>
+            <span className="text-ink">{DRILL_LABEL[r.fault]}</span>
+            <span className={`min-w-0 ${r.state === "failed" ? "font-semibold text-warning" : "text-ink-2"}`}>
               {r.state === "failed" ? <>failed: <span className="font-mono">{r.text}</span></> : r.text}
             </span>
           </li>
@@ -216,7 +218,7 @@ export function FaultList({ drill: d }: { drill: DrillView }) {
 
 export function DrillLog({ drills, selected, onSelect, compare }: { drills: DrillView[]; selected?: string; onSelect: (id: string) => void; compare?: (d: DrillView) => Comparison | undefined }) {
   return (
-    <ul className="-mx-4 flex flex-col">
+    <ul className="-mx-2 flex flex-col">
       {drills.map((d) => {
         const r = logResult(d, compare?.(d));
         return (
@@ -225,7 +227,7 @@ export function DrillLog({ drills, selected, onSelect, compare }: { drills: Dril
               type="button"
               onClick={() => onSelect(d.id)}
               aria-current={d.id === selected ? "true" : undefined}
-              className={`relative flex w-full items-start gap-3 px-4 py-2 text-left hover:bg-white/5 focus-visible:bg-white/5 ${d.id === selected ? "before:absolute before:inset-y-1.5 before:left-1 before:w-0.5 before:rounded-full before:bg-ink" : ""}`}
+              className={`flex w-full items-start gap-3 rounded-control px-2 py-2 text-left focus-visible:outline-offset-[-2px] ${d.id === selected ? "bg-raised" : "hover:bg-white/5"}`}
             >
               <span className="mt-0.5 w-3.5 shrink-0">
                 {/* history: neutral marks (M17); the words carry the result */}
@@ -239,9 +241,9 @@ export function DrillLog({ drills, selected, onSelect, compare }: { drills: Dril
               </span>
               <span className="min-w-0 flex-1">
                 <span className="flex flex-wrap items-baseline gap-x-2">
-                  <span className="text-body font-medium text-ink">{DRILL_LABEL[d.name] ?? d.name}</span>
-                  <span className="text-body text-ink-2">{r.label}</span>
-                  <span className="ml-auto font-mono text-body text-ink-2" title={fmtLocalFull(d.started_at ?? d.ended_at)}>{fmtWhen(d.started_at ?? d.ended_at)}</span>
+                  <span className="text-[15px] font-semibold text-ink">{DRILL_LABEL[d.name] ?? d.name}</span>
+                  <span className="text-[15px] text-ink">{r.label}</span>
+                  <span className="ml-auto text-body text-ink-2" title={fmtLocalFull(d.started_at ?? d.ended_at)}>{fmtWhen(d.started_at ?? d.ended_at)}</span>
                 </span>
                 <DetailCells detail={d.detail} fallback={d.lost_reason ?? d.start_detail} />
               </span>
@@ -270,7 +272,7 @@ function DetailCells({ detail, fallback }: { detail?: string; fallback?: string 
     <span data-testid="drill-detail" className="flex flex-wrap gap-x-3 text-body text-ink-2">
       {cells.map((c) => (
         <span key={c.k} className="whitespace-nowrap">
-          {c.k} <span className="font-mono text-ink">{c.v}</span>
+          {c.k} <span className="text-ink">{c.v}</span>
         </span>
       ))}
       {det.reason && <span className="text-ink">{det.reason}</span>}

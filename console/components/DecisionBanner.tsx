@@ -174,7 +174,7 @@ export function DecisionBanner(props: DecisionBannerProps) {
   else body = <Summary {...props} prefix={prefix} />;
 
   return (
-    <section aria-label="Line status" data-testid="line-status" className="-mx-4 md:-mx-6">
+    <section aria-label="Line status" data-testid="line-status" className="-mx-4 -mt-6 md:-mx-6 md:-mt-7">
       {body}
     </section>
   );

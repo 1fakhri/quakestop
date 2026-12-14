@@ -31,6 +31,7 @@
   --color-serious: #fbb315;
   /* the red annunciator fill (white text 6.4:1) and the line diagram's neutral objects */
   --color-alarm: #b42828;
+  --color-black: #000000;
   --color-track: #7c838b;
   --color-platform: #4a5158;
   --color-platform-edge: #9aa1a9;

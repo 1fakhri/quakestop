@@ -192,36 +192,36 @@ describe("ProcessTable", () => {
   it("shows priority and policy together, as the phone cards and QNX's pidin do, in a column named for both", () => {
     render(<ProcessTable procs={qnxProcs} processes={QNX} />);
     const table = screen.getByRole("table");
-    expect(within(table).getAllByRole("columnheader").map((h) => h.textContent)).toEqual(["Process", "PID", "Priority", "State", "Restarts", "Last restart"]);
+    // v2: the restart count and its age share one column ("1 restart · 43 min ago")
+    expect(within(table).getAllByRole("columnheader").map((h) => h.textContent)).toEqual(["Process", "PID", "Priority", "State", "Restarts"]);
     expect(within(table).getByRole("columnheader", { name: "Priority and policy" })).toBeInTheDocument();
     const row = within(table).getByText("asset-D-CEN").closest("tr")!;
     expect(row).toHaveTextContent("65 FIFO");
   });
-  it("sizes the columns for their content, leaving the state column its 220 px in the 696 px table at 1440", () => {
+  it("sizes the columns to their content (no dead gap between them): every column but the last shrinks to fit", () => {
     const { container } = render(<ProcessTable procs={qnxProcs} processes={QNX} />);
-    const px = [...container.querySelectorAll("table col")].map((c) => Number(/w-\[(\d+)px\]/.exec(c.className)?.[1] ?? NaN));
-    // Process: "asset controller D-CEN" 126.5 px + 8; PID: 9 digits 70.3 px + 16; Priority: "64 FIFO" 54.7 + 16;
-    // State: the rest; Restarts: its header 59.1 + 16; Last restart: its header 84.1 + 12 (measured at 1440)
-    expect(px[0]).toBeGreaterThanOrEqual(135);
-    expect(px[1]).toBeGreaterThanOrEqual(87);
-    expect(px[2]).toBeGreaterThanOrEqual(71);
-    expect(Number.isNaN(px[3])).toBe(true);
-    expect(px[4]).toBeGreaterThanOrEqual(76);
-    expect(px[5]).toBeGreaterThanOrEqual(97);
-    expect(696 - (px[0] + px[1] + px[2] + px[4] + px[5])).toBeGreaterThanOrEqual(220);
+    const heads = [...container.querySelectorAll("table thead th")];
+    for (const h of heads.slice(0, 4)) expect(h.className).toMatch(/\bw-px\b/);
+    expect(heads[4].className).not.toMatch(/\bw-px\b/);
+    // no running-state dot and no heartbeat: the state is a word
+    expect(container.querySelector(".qs-heartbeat")).toBeNull();
+    expect(container.querySelector("table .rounded-full")).toBeNull();
   });
-  it("never cuts a role, and keeps the last restart on one line (hours as \"2 h ago\", the full time on hover)", () => {
+  it("never cuts a role, and marks a restarted process on one line (hours as \"2 h ago\", the full time on hover)", () => {
     render(<ProcessTable procs={qnxProcs} processes={QNX} />);
     const table = screen.getByRole("table");
     const role = within(table).getByText("asset controller D-CEN");
     expect(role.className).not.toMatch(/truncate/);
     const t2 = within(table).getByText("asset-T2").closest("tr")!;
-    const last = t2.querySelector("td:last-child")!;
-    expect(last).toHaveTextContent(/^43 min ago$/);
+    const last = t2.querySelector("td:last-child > span")!;
+    expect(last).toHaveTextContent(/^1 restart· 43 min ago$/);
     expect(last.className).toMatch(/whitespace-nowrap/);
-    const fc = within(table).getByText("forecaster").closest("tr")!.querySelector("td:last-child")!;
-    expect(fc).toHaveTextContent(/^2 h ago$/);
+    expect(last.querySelector("svg")).not.toBeNull();
+    const fc = within(table).getByText("forecaster").closest("tr")!.querySelector("td:last-child > span")!;
+    expect(fc).toHaveTextContent(/2 h ago$/);
     expect(fc.getAttribute("title")).toMatch(/local/);
+    // a process that never restarted is a quiet 0
+    expect(within(table).getByText("asset-D-CEN").closest("tr")!.querySelector("td:last-child")).toHaveTextContent(/^0$/);
   });
   it("phone cards break their meta line only between its \" · \" parts", () => {
     render(<ProcessTable procs={qnxProcs} processes={QNX} />);
@@ -229,7 +229,7 @@ describe("ProcessTable", () => {
     const card = within(list).getByText("asset-T2").closest("li")!;
     const whole = [...card.querySelectorAll("p span.whitespace-nowrap")].map((s) => s.textContent);
     expect(whole).toContain("· last restart 43 min ago");
-    expect(whole).toContain("· pid 135278618");
+    expect(whole).toContain("pid 135278618");
   });
 
   it("shows a skeleton while the table loads", () => {
