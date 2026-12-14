@@ -113,8 +113,13 @@ function TrainLayerImpl({ trains, geometry, stale = false, compact = false }: Tr
         // which side of the track the words go: between the two tracks (the upper/left track's train below/right of it)
         const lane = fwd ? geometry.laneFwd : geometry.laneBack;
         const otherLane = fwd ? geometry.laneBack : geometry.laneFwd;
-        // horizontal: the words go between the two tracks; vertical (phones): outside, away from the other track
-        const towardOther = horiz ? otherLane > lane : otherLane < lane;
+        // vertical (phones): the words go outside, away from the other track
+        const towardOther = otherLane < lane;
+        // horizontal: the words sit on the train's own track, behind it (the stop bar is ahead), so two trains passing
+        // never stack their words; near the start of its run they go ahead instead, clear of the track's end label
+        const frac = (t.pos_km ?? 0) / Math.max(0.1, geometry.lengthKm);
+        const behind = fwd ? frac > 0.14 : frac < 0.86;
+        const leftOfBody = fwd ? behind : !behind;
         return (
           <div
             key={t.id}
@@ -143,10 +148,10 @@ function TrainLayerImpl({ trains, geometry, stale = false, compact = false }: Tr
               />
             )}
             <span
-              className={`absolute flex whitespace-nowrap text-[15px] leading-[18px] ${horiz ? "items-baseline gap-1.5" : "flex-col"}`}
+              className={`absolute flex whitespace-nowrap text-[15px] leading-[18px] ${horiz ? "items-baseline gap-1.5 bg-page px-1.5" : "flex-col"}`}
               style={
                 horiz
-                  ? { left: "50%", transform: "translateX(-50%)", ...(towardOther ? { top: h + 6 } : { bottom: h + 6 }) }
+                  ? { top: "50%", transform: "translateY(-50%)", ...(leftOfBody ? { right: w + (fwd ? 8 : 20) } : { left: w + (fwd ? 20 : 8) }) }
                   : { top: 0, ...(towardOther ? { left: w + 8 } : { right: w + 8, alignItems: "flex-end" }) }
               }
             >
