@@ -2,3 +2,5 @@
 .run/
 # scripts/stage-review.ts build output
 .next-review/
+# dev server on side ports (QS_NEXT_DIST_DIR=.next-dev)
+.next-dev/

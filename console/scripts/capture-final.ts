@@ -6,7 +6,7 @@
 //   bash scripts/run-quakestop.sh --no-deploy --smoke-secret "$TEMP/qs-shot-secret"      (Git Bash, in app/)
 //   cd console && pnpm exec tsx scripts/capture-final.ts --secret-file "$TEMP/qs-shot-secret" [--log <file.json>]
 //        [--only line,timing,event,validation,table880,processes,events] [--widths 1440,390] [--out <dir>]
-//        [--lag-minutes <m> [--lag-idle <s>]]
+//        [--lag-minutes <m> [--lag-idle <s>]] [--dpr <n>]
 // --lag-minutes: records the status strip's lag (the target badge's accessible name, so every width reads it) once a
 // second from connect, at 1440 on Line: <lag-idle> s idle (default 60), then the 1440 set with its live replay, then
 // Line until <m> minutes have passed, before the 390 set. The series goes into the log (`lag`, and `lag30` every 30 s).
@@ -342,7 +342,8 @@ async function events(p: Page, w: string) {
 // ---------------------------------------------------------------- run
 const browser = await chromium.launch({ headless: true });
 try {
-  const ctx = await browser.newContext({ viewport: SIZE["1440"], deviceScaleFactor: 1 });
+  // --dpr (default 2): v2 type is Barlow, whose 1 px decimal point reads as a comma at 1x in a screenshot
+  const ctx = await browser.newContext({ viewport: SIZE["1440"], deviceScaleFactor: Number(arg("--dpr") ?? 2) });
   const p = await ctx.newPage();
   await p.goto(`${BASE}/line#k=${secret}`);
   secret = "";
