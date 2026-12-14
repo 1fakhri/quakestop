@@ -32,12 +32,20 @@ function lastRestartShort(p: ProcessLine, now: number): string {
   const ms = now - (nsToMs(p.last_restart) ?? NaN);
   return Number.isFinite(ms) && ms >= 3_600_000 ? `${Math.floor(ms / 3_600_000)} h ago` : lastRestart(p, now);
 }
+/** a process that is not running has no PID: "–", never the last one it had (UI review 5, #30) */
+const pidOf = (p: ProcessLine) => (p.pid && !p.missing && (p.state === "running" || p.state === "stalled") ? String(p.pid) : "–");
 const lastRestartTitle = (p: ProcessLine) => (p.last_restart ? fmtLocalFull(nsToMs(p.last_restart)) : undefined);
 // Priority and policy share a column ("64 FIFO", as on the phone cards and in QNX's pidin). The restart count and its
 // age share one too ("1 restart · 8 h ago"): a restarted process is the one abnormal thing a row can say at rest.
 const HEAD: { label: string; aria?: string }[] = [
   { label: "Process" }, { label: "PID" }, { label: "Priority", aria: "Priority and policy" }, { label: "State" }, { label: "Restarts" },
 ];
+
+/**
+ * Column widths: the table reads across the page instead of ending half way (UI review 5, #30). The name, PID and
+ * priority get room for their content, State takes the spare width, Restarts a fixed column at the end.
+ */
+const COL_W = ["w-[30%] pr-10", "w-[9%] pr-10", "w-[12%] pr-10", "pr-10", "w-[20%]"];
 
 /** "1 restart · 43 min ago" with a caution diamond, or a quiet 0 */
 function Restarts({ p, now }: { p: ProcessLine; now: number }) {
@@ -102,7 +110,7 @@ export function ProcessTable({ processes, procs, loading = false, stale = false,
               <StateCell row={row} stale={stale} />
               {/* breaks only between its " · " parts (a wrapped line starts with "·"), never inside "last restart 43 min ago" */}
               <p className="text-[14px] leading-5 text-ink-2">
-                <span className="whitespace-nowrap">pid <span className="font-mono text-ink">{p.pid || "–"}</span></span>{" "}
+                <span className="whitespace-nowrap">pid <span className="font-mono text-ink">{pidOf(p)}</span></span>{" "}
                 <span className={`whitespace-nowrap ${p.restarts > 0 ? "font-semibold text-ink" : ""}`}>· {p.restarts > 0 && <CautionMark className="mr-1 inline" />}restarts {p.restarts}</span>
                 {p.last_restart ? <>{" "}<span className="whitespace-nowrap">· last restart <span title={lastRestartTitle(p)}>{lastRestartShort(p, now)}</span></span></> : null}
               </p>
@@ -110,15 +118,15 @@ export function ProcessTable({ processes, procs, loading = false, stale = false,
           );
         })}
       </ul>
-      {/* columns take their content's width (w-px + nowrap) and the spare width falls after the last column, so no
-          column carries a dead gap; below lg the region scrolls on its own rather than the page */}
+      {/* fixed shares for the identifying columns (COL_W); State takes the spare width, so the table reads
+          across the page instead of ending half way (UI review 5, #30); below lg the region scrolls on its own */}
       <div className="hidden overflow-x-auto sm:block">
         <table className="w-full border-collapse text-[16px] leading-[22px]">
           <caption className="sr-only">QNX processes from the supervisor, by scheduling priority</caption>
           <thead>
             <tr className="text-left">
               {HEAD.map((h, i) => (
-                <th key={h.label} scope="col" aria-label={h.aria} className={`h-8 whitespace-nowrap pb-2 align-bottom text-[14px] font-medium text-ink-2 ${i < 4 ? "w-px pr-10" : ""} ${i === 1 ? "text-right" : ""}`}>
+                <th key={h.label} scope="col" aria-label={h.aria} className={`h-8 whitespace-nowrap pb-2 align-bottom text-[14px] font-medium text-ink-2 ${COL_W[i]} ${i === 1 ? "text-right" : ""}`}>
                   {h.label}
                 </th>
               ))}
@@ -135,7 +143,7 @@ export function ProcessTable({ processes, procs, loading = false, stale = false,
                     {/* the role only where it adds something to the name ("asset controller T2", not "detector detector") */}
                     {role && role !== p.name && <span className="ml-2.5 text-[14px] text-ink-2">{role}</span>}
                   </td>
-                  <td className="whitespace-nowrap pr-10 text-right font-mono text-ink">{p.pid || "–"}</td>
+                  <td className="whitespace-nowrap pr-10 text-right font-mono text-ink">{pidOf(p)}</td>
                   <td className="whitespace-nowrap pr-10 text-ink">{p.prio} {p.policy}</td>
                   <td className="py-2.5 pr-10">
                     <StateCell row={row} stale={stale} table />

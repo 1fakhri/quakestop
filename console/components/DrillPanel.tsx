@@ -3,7 +3,7 @@
 // own lines show them, and the drill log. The supervisor on QNX runs and judges every drill; nothing here simulates one.
 import { useEffect, useState } from "react";
 import * as Popover from "@radix-ui/react-popover";
-import { CaretDownIcon, CheckIcon, CircleIcon, CircleNotchIcon, StopIcon, WarningIcon } from "@/components/Glyphs";
+import { CaretDownIcon, CheckIcon, CircleIcon, CircleNotchIcon, WarningIcon } from "@/components/Glyphs";
 import type { DrillName, DrillView } from "@/lib/types";
 import { DRILLS, DRILL_LABEL, faultRows, fmtDeltaMs, logResult, parseDetail, progressOf, type Comparison, type FaultRow, type StepState } from "@/lib/drills";
 import { LEVEL_LABEL } from "@/lib/status";
@@ -164,7 +164,6 @@ export function DrillProgress({ drill: d, nowT, onStop, readOnly }: { drill: Dri
           // read-only at phone width, like the picker
           <span className="hidden md:ml-auto md:block">
             <ConfirmButton testId="stop-drill" question="Stop the drill?" consequence="It ends without a verdict; assets that took a command stay in their safe state until reset on the target." confirmLabel="Stop drill" onConfirm={onStop}>
-              <StopIcon size={12} weight={iconWeight(12)} aria-hidden />
               Stop drill
             </ConfirmButton>
           </span>
@@ -187,6 +186,12 @@ export function DrillProgress({ drill: d, nowT, onStop, readOnly }: { drill: Dri
   );
 }
 
+/** "forecaster restarted, 0 → 1": a "0 → 1" never breaks inside (UI review 5, #31) */
+export function NoBreakArrows({ text }: { text: string }) {
+  const parts = text.split(/(\S+ → \S+)/);
+  return <>{parts.map((x, i) => (i % 2 === 1 ? <span key={i} className="whitespace-nowrap">{x}</span> : x))}</>;
+}
+
 // "seen" = injected as planned: a neutral check in ink-2, never green (M25)
 const FAULT_KIND = { scheduled: "normal", seen: "normal", inferred: "normal", failed: "fault", "not-seen": "normal" } as const;
 export function FaultList({ drill: d }: { drill: DrillView }) {
@@ -207,7 +212,7 @@ export function FaultList({ drill: d }: { drill: DrillView }) {
             )}
             <span className="text-ink">{DRILL_LABEL[r.fault]}</span>
             <span className={`min-w-0 ${r.state === "failed" ? "font-semibold text-warning" : "text-ink-2"}`}>
-              {r.state === "failed" ? <>failed: <span className="font-mono">{r.text}</span></> : r.text}
+              {r.state === "failed" ? <>failed: <span className="font-mono">{r.text}</span></> : <NoBreakArrows text={r.text} />}
             </span>
           </li>
         ))}
@@ -243,7 +248,7 @@ export function DrillLog({ drills, selected, onSelect, compare }: { drills: Dril
                 <span className="flex flex-wrap items-baseline gap-x-2">
                   <span className="text-[15px] font-semibold text-ink">{DRILL_LABEL[d.name] ?? d.name}</span>
                   <span className="text-[15px] text-ink">{r.label}</span>
-                  <span className="ml-auto text-body text-ink-2" title={fmtLocalFull(d.started_at ?? d.ended_at)}>{fmtWhen(d.started_at ?? d.ended_at)}</span>
+                  <span className="ml-auto whitespace-nowrap text-body text-ink-2" title={fmtLocalFull(d.started_at ?? d.ended_at)}>{fmtWhen(d.started_at ?? d.ended_at)}</span>
                 </span>
                 <DetailCells detail={d.detail} fallback={d.lost_reason ?? d.start_detail} />
               </span>

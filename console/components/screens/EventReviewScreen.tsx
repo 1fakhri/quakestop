@@ -5,7 +5,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ArrowLeftIcon, ArrowSquareOutIcon, FlaskIcon, PlayIcon, WarningOctagonIcon } from "@/components/Glyphs";
+import { ArrowLeftIcon, ArrowSquareOutIcon, FlaskIcon, WarningOctagonIcon } from "@/components/Glyphs";
 import { CautionDiamond } from "../ValidationTable";
 import { useConsole, useConsoleStore } from "../ConsoleProvider";
 import { corpusTitle, isDevFixture, phaseOf } from "@/lib/derive";
@@ -208,10 +208,14 @@ function Review({ ev, waves, onRetryWaves, phase, onReplay }: {
       <div className="flex flex-wrap items-start gap-x-4 gap-y-3">
         <div className="min-w-0">
           <h1 className="text-[28px] font-semibold leading-[34px] tracking-[-0.01em] text-ink"><TitleText text={title?.title ?? ev.corpus_id ?? (ev.source === "live" ? "Live event" : "Recorded event")} /></h1>
-          <p className="mt-0.5 break-all font-mono text-[14px] leading-5 text-ink-2">{ev.corpus_id ? `${ev.corpus_id} · ${ev.id}` : ev.id}</p>
+          {/* IDs, dates and date-times never break inside (UI review 5, #31) */}
+          <p className="mt-0.5 font-mono text-[14px] leading-5 text-ink-2">
+            {ev.corpus_id && <><span className="whitespace-nowrap">{ev.corpus_id} ·</span> </>}
+            <span className="whitespace-nowrap">{ev.id}</span>
+          </p>
           <p className="mt-1 text-body text-ink-2">
-            {sub.length > 0 && <>{sub.join(" · ")} · </>}
-            {origin} {fmtStarted(ev.started_at)}
+            {sub.map((x, i) => <span key={i}><span className="whitespace-nowrap">{x} ·</span> </span>)}
+            <span className="whitespace-nowrap">{origin} {fmtStarted(ev.started_at)}</span>
           </p>
           <div data-seeded-slot className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1">
             {levelPill}
@@ -244,7 +248,6 @@ function Review({ ev, waves, onRetryWaves, phase, onReplay }: {
             onArmedChange={setArmed}
             onConfirm={doReplay}
           >
-            <PlayIcon size={14} weight={iconWeight(14)} aria-hidden />
             Replay this event
           </ConfirmButton>
           {blocked && !armed && <p id="replay-why" className="text-body text-ink-2">{blocked}</p>}
@@ -322,7 +325,7 @@ function Review({ ev, waves, onRetryWaves, phase, onReplay }: {
             )}
           </Panel>
           {net && (
-            <Panel title="Seismic network" meta={<span>site → station distances</span>}>
+            <Panel title="Seismic network" meta={<span>distances from the {w?.site ? `${w.site} site` : "site"}</span>}>
               <Network net={net} site={w?.site} windowS={windowS} mode={s.hello?.mode} />
             </Panel>
           )}
@@ -376,8 +379,9 @@ function Citation({ ev, waves }: { ev: StoredEvent; waves: Load<EventWaves> }) {
           ) : (
             <span className="text-ink">{w?.data_centre ?? "FDSN"}</span>
           )}
+          {/* one distance set here, from the epicentre; Seismic network has the set from the site (UI review 5, #29) */}
           <span className="text-ink-2">
-            epicentre → station{" "}
+            from the epicentre{" "}
             {cites.map((c, i) => (
               <span key={c.station} className="whitespace-nowrap">
                 {i > 0 && " · "}

@@ -41,27 +41,30 @@ export function WarningByDistance({ run, corpus, titleId }: { run: ValidationRun
     );
   }
 
+  // UI review 5, #16 / ruling 12: the lead is about 300 px tall, so the chart and its statement sit side by side
+  // (the plot left, the headline, its sub and the view switch in a 300 px column right); stacked under 900 px.
   return (
-    <div>
-      <div className="flex flex-wrap items-start gap-x-6 gap-y-2">
-        <div className="min-w-0 flex-1 basis-[420px]">
-          <p data-testid="warn-headline" className="text-[17px] font-semibold leading-6 text-ink">{head.text}.</p>
-          {head.sub && <p data-testid="warn-sub" className="mt-0.5 text-[15px] leading-[22px] text-ink-2">{head.sub}.</p>}
-        </div>
+    <div className="grid grid-cols-1 gap-x-6 gap-y-3 min-[900px]:grid-cols-[minmax(0,1fr)_300px]">
+      <div className="min-w-0 min-[900px]:order-2">
         <Segmented label="View" size="md" value={view} onChange={setView} options={[{ value: "chart", label: "Chart" }, { value: "table", label: "Table" }]} />
+        <p data-testid="warn-headline" className="mt-2 text-[17px] font-semibold leading-6 text-ink">{head.text}.</p>
+        {head.sub && <p data-testid="warn-sub" className="mt-1 text-[14px] leading-5 text-ink-2">{head.sub}.</p>}
+        <p className="mt-2 text-[14px] leading-5 text-ink-2">Distance: epicentre to the site’s station.</p>
       </div>
-      {view === "chart" ? <Chart points={points} corpus={corpus} titleId={titleId} edgeKm={head.edgeKm} /> : <Table points={points} corpus={corpus} />}
+      <div className="min-w-0 min-[900px]:order-1">
+        {view === "chart" ? <Chart points={points} corpus={corpus} titleId={titleId} edgeKm={head.edgeKm} /> : <Table points={points} corpus={corpus} />}
+      </div>
     </div>
   );
 }
 
-/** The chart's key, under the axis: what the distance is, the shaded zone (never labelled on the data), the two marks. */
+/** The chart's key, under the axis: the shaded zone (never labelled on the data) and the two marks; 14 px. */
 function Caption() {
   return (
-    <p className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-[14px] leading-5 text-ink-2">
-      <span>Distance: epicentre to the site’s station</span>
+    <p data-testid="warn-key" className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-[14px] leading-5 text-ink-2">
       <span className="inline-flex items-center gap-1.5">
-        <span aria-hidden className="inline-block h-3 w-4" style={{ background: ZONE }} />
+        {/* 12 × 12 with a 1 px ink-2 outline, so the 9 % fill reads at legend size (UI review 5, #27) */}
+        <span aria-hidden className="inline-block h-3 w-3 shrink-0 border border-ink-2" style={{ background: ZONE }} />
         blind zone: the stop came after strong shaking began
       </span>
       <span className="inline-flex items-center gap-1.5">
@@ -126,8 +129,11 @@ function Chart({ points, corpus, titleId, edgeKm }: { points: WarnPoint[]; corpu
     e.preventDefault();
   };
   const narrow = W < 480;
-  const H = narrow ? 260 : 300;
-  const xs = niceTicks(0, Math.max(...points.map((p) => p.dist_km)) * 1.05, narrow ? 4 : 6);
+  // ≈ 300 px lead (ruling 12): the plot 210 px on desktop; one x-domain at every width (UI review 5, #27), a phone
+  // labels every other tick of it
+  const H = narrow ? 240 : 182;
+  const xs = niceTicks(0, Math.max(...points.map((p) => p.dist_km)) * 1.05, 6);
+  const xLabelled = (i: number) => !narrow || xs.ticks.length <= 5 || i % 2 === 0 || i === xs.ticks.length - 1;
   const ys = niceTicks(Math.min(-1, ...points.map((p) => p.warning_s)), Math.max(1, ...points.map((p) => p.warning_s)), 5);
   const x = (km: number) => PAD.l + ((km - xs.lo) / (xs.hi - xs.lo)) * (W - PAD.l - PAD.r);
   const y = (s: number) => PAD.t + ((ys.hi - s) / (ys.hi - ys.lo)) * (H - PAD.t - PAD.b);
@@ -140,7 +146,7 @@ function Chart({ points, corpus, titleId, edgeKm }: { points: WarnPoint[]; corpu
     `${name(p, corpus)}: ${p.dist_km.toFixed(1)} km from the epicentre to the site station, warning ${fmtWarn(p.warning_s, 2)}${p.site_mode === "epicentral" ? ", site at the epicentre" : ", fixed site"}${p.review_id ? "" : ", no event review recorded"}`;
   return (
     <>
-    <div ref={host} className="relative mt-4" data-testid="warn-chart">
+    <div ref={host} className="relative" data-testid="warn-chart">
       <svg width={W} height={H} role="img" aria-label={`Warning time against distance, ${points.length} stops. Arrow keys move between them; the table view lists every value.`} className="block">
         {/* blind zone: warning <= 0 */}
         <rect x={PAD.l} y={y0} width={W - PAD.l - PAD.r} height={Math.max(0, H - PAD.b - y0)} fill={ZONE} />
@@ -154,6 +160,7 @@ function Chart({ points, corpus, titleId, edgeKm }: { points: WarnPoint[]; corpu
         ))}
         {xs.ticks.map((t, i) => {
           const last = i === xs.ticks.length - 1;
+          if (!xLabelled(i) || (narrow && !last && i === xs.ticks.length - 2 && xs.ticks.length % 2 === 0)) return null;
           return (
             <text key={`x${t}`} x={last ? W - PAD.r : x(t)} y={H - PAD.b + 20} textAnchor={last ? "end" : i === 0 ? "start" : "middle"} fontSize="14" fill={INK2}>
               {last ? `${t} km` : t}
@@ -238,7 +245,7 @@ function Chart({ points, corpus, titleId, edgeKm }: { points: WarnPoint[]; corpu
 function Table({ points, corpus }: { points: WarnPoint[]; corpus: CorpusEvent[] }) {
   return (
     // N17: no max height: every row shows, nothing to scroll into (and no keyboard trap)
-    <div className="mt-4 overflow-x-auto">
+    <div className="overflow-x-auto">
       <table className="w-full border-collapse text-[16px] leading-[22px]" data-testid="warn-table">
         <caption className="sr-only">Warning time and distance per stop</caption>
         <thead>

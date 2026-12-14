@@ -113,7 +113,7 @@ export function SettingsScreen({ policy }: { policy: PolicyInfo }) {
         </Panel>
         <div className="flex min-w-0 flex-col gap-6">
           <Panel title="Stations and mode">
-            <dl className="grid grid-cols-[88px_1fr] gap-x-3 gap-y-2 text-[15px] leading-[22px]">
+            <dl className="grid max-w-[420px] grid-cols-[88px_1fr] gap-x-3 gap-y-2 text-[15px] leading-[22px]">
               <dt className="text-ink-2">Mode</dt>
               <dd className="text-ink">{s.hello?.mode ? MODE_LABEL[s.hello.mode] : "–"}</dd>
               <dt className="text-ink-2">Stations</dt>
@@ -156,11 +156,12 @@ function AssetPolicies({ policy, assets }: { policy: PolicyInfo; assets: HelloAs
             const n = g.kind === "protection" ? undefined : count(g.kind);
             return (
               <section key={g.kind} aria-label={g.title} className={gi > 0 ? "mt-4 border-t border-divider pt-3" : ""}>
-                <div className="flex items-baseline justify-between gap-2">
+                <div className="flex max-w-[420px] items-baseline justify-between gap-2">
                   <h3 className="text-[16px] font-semibold leading-[22px] text-ink">{g.title}</h3>
                   {n !== undefined && <span className="text-[14px] text-ink-2">{n} on this line</span>}
                 </div>
-                <dl className="mt-1.5 grid grid-cols-[1fr_auto] gap-x-3 gap-y-1 text-[15px] leading-[22px]">
+                {/* capped at 420 px so a label and its value read as a pair (UI review 5, #26) */}
+                <dl className="mt-1.5 grid max-w-[420px] grid-cols-[1fr_auto] gap-x-3 gap-y-1 text-[15px] leading-[22px]">
                   {g.rows.map((r) => (
                     <div key={r.key} className="contents">
                       <dt className="text-ink-2" title={r.key}>{r.label}</dt>

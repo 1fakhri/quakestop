@@ -4,7 +4,7 @@
 // scored carries the fault glyph and its reason. The event's title is the visible name; its corpus ID is in the row's
 // title attribute (taste test 5, ruling 4). Numbers are Barlow tabular. Phones (a container under 720 px) get rows as
 // stacked items instead of a sideways-scrolling table.
-import { useMemo, useState } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { CaretRightIcon, WarningOctagonIcon } from "@/components/Glyphs";
@@ -99,7 +99,7 @@ const COLUMNS: { name: string; lines?: [string, string]; cls: string }[] = [
   { name: "Opens event review", cls: "w-8 pr-2.5" },
 ];
 
-export function ValidationTable({ rows, stale = false }: { rows: Row[]; stale?: boolean }) {
+export function ValidationTable({ rows, stale = false, title }: { rows: Row[]; stale?: boolean; /** the section heading, set on one line with the class filter */ title?: ReactNode }) {
   const router = useRouter();
   const [cls, setCls] = useState<string>("all");
   const counts = useMemo(() => {
@@ -112,13 +112,18 @@ export function ValidationTable({ rows, stale = false }: { rows: Row[]; stale?: 
 
   return (
     <div data-stale={stale || undefined} className="@container">
-      <Segmented
-        label="Filter by class"
-        size="md"
-        value={cls}
-        onChange={setCls}
-        options={filters.map((f) => ({ value: f.id, label: `${f.label} ${counts[f.id] ?? 0}`, disabled: f.id !== "all" && !counts[f.id] }))}
-      />
+      {/* the heading and the class filter on one line (UI review 5, #16: the rows start higher) */}
+      <div className="flex flex-wrap items-baseline gap-x-6 gap-y-1 pt-2">
+        {title}
+        <Segmented
+          label="Filter by class"
+          size="md"
+          value={cls}
+          onChange={setCls}
+          options={filters.map((f) => ({ value: f.id, label: `${f.label} ${counts[f.id] ?? 0}`, disabled: f.id !== "all" && !counts[f.id] }))}
+        />
+        <span className="text-[14px] leading-5 text-ink-2 @min-[1120px]:ml-auto">select a row to open its review</span>
+      </div>
 
       <div className="mt-2 hidden @min-[720px]:block" role="region" aria-label="Validation results table">
         <table className="w-full border-collapse text-[16px] leading-[22px]">
@@ -154,9 +159,10 @@ export function ValidationTable({ rows, stale = false }: { rows: Row[]; stale?: 
                   data-testid={`vrow-${r.id}`}
                   title={r.id}
                   onClick={href ? () => router.push(href) : undefined}
-                  className={`border-t border-divider ${flag ? "bg-raised" : ""} ${href ? "cursor-pointer hover:bg-white/[0.04] focus-within:bg-white/[0.04]" : ""} ${r.outcome === "queued" ? "text-ink-2" : ""}`}
+                  data-flag={flag || undefined}
+                  className={`border-t border-divider ${href ? "cursor-pointer hover:bg-white/[0.04] focus-within:bg-white/[0.04]" : ""} ${r.outcome === "queued" ? "text-ink-2" : ""}`}
                 >
-                  <td className="py-2.5 pl-2.5 pr-2.5">
+                  <td className="h-[48px] py-2 pl-2.5 pr-2.5">
                     {href ? (
                       <Link href={href} onClick={(e) => e.stopPropagation()} className="block text-ink hover:underline hover:decoration-ink-2 hover:underline-offset-2">
                         <EventTitle r={r} />
@@ -179,7 +185,7 @@ export function ValidationTable({ rows, stale = false }: { rows: Row[]; stale?: 
                   <td className="px-2.5 text-right text-ink">{fmtMag(r.meta?.mag)}</td>
                   <td className="whitespace-nowrap px-2.5 text-right text-ink">{fmtDist(r.meta).replace(/ km$/, "")}</td>
                   <td className="hidden whitespace-nowrap px-2.5 text-ink @min-[1120px]:table-cell">{r.expected === "stop" ? "Stop" : "No stop"}</td>
-                  <td className="px-2.5 py-2.5">
+                  <td className="px-2.5">
                     <OutcomePill row={r} />
                   </td>
                   <td className={`whitespace-nowrap px-2.5 text-right ${fmtWarn(r) === "–" ? "text-ink-2" : "text-ink"}`}>{fmtWarn(r)}</td>
@@ -219,7 +225,7 @@ export function ValidationTable({ rows, stale = false }: { rows: Row[]; stale?: 
             </>
           );
           return (
-            <li key={r.id} data-testid={`vcard-${r.id}`} title={r.id} className={`-mx-2.5 border-t border-divider px-2.5 ${flagged(r) ? "bg-raised" : ""}`}>
+            <li key={r.id} data-testid={`vcard-${r.id}`} data-flag={flagged(r) || undefined} title={r.id} className="-mx-2.5 border-t border-divider px-2.5">
               {href ? (
                 <Link href={href} className="flex items-center gap-3 py-3">
                   {body}

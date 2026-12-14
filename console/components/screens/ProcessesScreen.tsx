@@ -191,7 +191,7 @@ function SelectedDrill({ drill: d, latest, nowT, onStop, readOnlyNote }: { drill
   const name = DRILL_LABEL[d.name] ?? d.name;
   const meta = (
     <>
-      {latest ? "Latest drill" : "Drill"}: {d.name === "all" ? "all four faults in one replay" : name.toLowerCase()} · <span title={fmtLocalFull(d.started_at ?? d.ended_at)}>{fmtWhen(d.started_at ?? d.ended_at)}</span>
+      {latest ? "Latest drill" : "Drill"}: {d.name === "all" ? "all four faults in one replay" : name.toLowerCase()} · <span className="whitespace-nowrap" title={fmtLocalFull(d.started_at ?? d.ended_at)}>{fmtWhen(d.started_at ?? d.ended_at)}</span>
       {d.status !== "running" && <> · target verdict {d.status === "lost" ? "none" : d.status}</>}
     </>
   );

@@ -1,13 +1,14 @@
 "use client";
-// One timeline for an event. First the sequence itself, read left to right on one ruled row: origin → first trigger →
-// decision → commands out → all safe, each with its real time (v2: a ruled sequence, not cards). Then the recording's Z
+// One timeline for an event. First the sequence itself as one sentence at body size: origin → first trigger →
+// decision → commands out → all safe, each with its real time (ruling 13 after UI review 5: no five-cell strip; the
+// markers on the shared time axis carry the steps). Then the recording's Z
 // waveforms per station (from the corpus via the bridge), drawn neutral with each station's trigger pick as a short
 // amber mark and the decision as the red line, then lanes for the detector (origin, decision), the AI forecaster (escalation only, and
 // what it changed), the commands and safe-state confirmations, and process restarts. t = 0 at the first trigger.
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { EventWaves, HelloStation, ProcessLine, StoredEvent, WaveStation } from "@/lib/types";
 import { FORECAST_REASON, ZERO_LABEL, finalLevel, modelLabel, placeLabels, ticksOf, timelineOf, tracesExtent, type LaneMark } from "@/lib/review";
-import { LEVEL_LABEL } from "@/lib/status";
+import { LEVEL_LABEL, noActionReason } from "@/lib/status";
 import { fmtRel, fmtUs } from "@/lib/format";
 import { ns } from "@/lib/ws";
 import { T } from "@/lib/tokens";
@@ -92,27 +93,28 @@ export function EventTimeline({ event, waves, wavesStatus, onRetryWaves, station
   const lastSafe = safeTimes.length ? Math.max(...safeTimes) : undefined;
   const worstD2c = Math.max(...m.commands.map((c) => c.d2c ?? -1));
   const vote = event.vote && typeof event.vote.k === "number" && typeof event.vote.n === "number" ? `${event.vote.k} of ${event.vote.n}` : undefined;
-  const steps: Step[] = [
-    { key: "origin", label: "Origin", value: m.origin !== undefined ? fmtRel(m.origin) : "–", detail: m.origin !== undefined ? "catalogue origin" : "not in the event record" },
-    { key: "trigger", label: "First trigger", value: m.picks.length > 0 ? fmtRel(0) : "–", detail: m.picks.length > 0 ? triggerCountText(m.picks) : "no station triggered" },
-    {
-      key: "decision",
-      label: "Decision",
-      value: m.decision?.rel !== undefined ? fmtRel(m.decision.rel) : "–",
-      detail: m.decision ? `${LEVEL_LABEL[m.decision.level]}${m.decision.mode === "vote" ? ` · vote${vote ? ` ${vote}` : ""}` : m.decision.mode === "onsite" ? " · on-site" : ""}` : "none: below the slow threshold",
-    },
-    {
-      key: "commands",
-      label: "Commands out",
-      value: cmdTimes.length > 0 ? fmtRel(Math.min(...cmdTimes)) : "–",
-      detail: cmdTimes.length > 0 ? `${cmdTimes.length} ${cmdTimes.length === 1 ? "asset" : "assets"}${worstD2c >= 0 ? `, all within ${fmtUs(worstD2c).replace(" ", "\u00a0")}` : ""}` : "none sent",
-    },
-    m.commands.length === 0
-      ? { key: "safe", label: "All safe", value: "–", detail: "nothing to confirm" }
-      : unconfirmed === 0 && lastSafe !== undefined
-        ? { key: "safe", label: "All safe", value: fmtRel(lastSafe, 1), detail: `${m.commands.length} of ${m.commands.length} confirmed` }
-        : { key: "safe", label: "All safe", value: `${m.commands.length - unconfirmed} of ${m.commands.length}`, detail: "confirmed safe", caution: true },
-  ];
+  const firstPick = [...m.picks].sort((a, b) => a.rel - b.rel)[0];
+  // one sentence, each step's time on the event's axis (2 decimals everywhere, UI review 5 #29)
+  const steps: Step[] = [];
+  if (m.origin !== undefined) steps.push({ key: "origin", text: "Origin", value: fmtRel(m.origin) });
+  steps.push(firstPick ? { key: "trigger", text: "first trigger", value: fmtRel(0), after: `(${firstPick.station})` } : { key: "trigger", text: "no station triggered" });
+  if (m.decision) {
+    const how = m.decision.mode === "vote" ? (vote ? `by ${vote}` : "by vote") : m.decision.mode === "onsite" ? "on-site" : undefined;
+    steps.push({ key: "decision", text: `${LEVEL_LABEL[m.decision.level].toLowerCase()} decided`, value: m.decision.rel !== undefined ? fmtRel(m.decision.rel) : undefined, after: how });
+  } else if (firstPick) {
+    const why = noActionReason(event);
+    steps.push({ key: "decision", text: `no decision${why ? ` · ${why}` : ""}` });
+  }
+  if (cmdTimes.length > 0) {
+    steps.push(worstD2c >= 0 ? { key: "commands", text: "commands out within", value: fmtUs(worstD2c) } : { key: "commands", text: "commands out", value: fmtRel(Math.min(...cmdTimes)) });
+  }
+  if (m.commands.length > 0) {
+    steps.push(
+      unconfirmed === 0 && lastSafe !== undefined
+        ? { key: "safe", text: `${m.commands.length} of ${m.commands.length} safe by`, value: fmtRel(lastSafe) }
+        : { key: "safe", text: `${m.commands.length - unconfirmed} of ${m.commands.length} safe`, after: `(${unconfirmed} not confirmed)`, caution: true },
+    );
+  }
 
   return (
     <div>
@@ -205,19 +207,39 @@ export function EventTimeline({ event, waves, wavesStatus, onRetryWaves, station
 
         <div className="mt-3 flex flex-col divide-y divide-divider border-y border-divider">
           <Lane title="Detector">
-            <div className="relative h-7">
+            {/* two label rows, so no label crosses another mark: the decision above, the first trigger and the origin
+                below; each bar spans only its own row (UI review 5, #29: the amber tick is labelled "first trigger") */}
+            <div className="relative h-12">
               {(() => {
-                const marks: LaneMark[] = [];
+                const top: LaneMark[] = [];
+                const bottom: LaneMark[] = [];
                 if (m.decision && inWin(m.decision.rel))
-                  marks.push({ key: "decision", testId: "mark-decision", at: x(m.decision.rel), tone: "critical", label: `${LEVEL_LABEL[m.decision.level]} · ${fmtRel(m.decision.rel)}` });
-                if (m.picks.length > 0 && inWin(0)) marks.push({ key: "trig", at: x(0), tone: "warning", label: triggerCountText(m.picks) });
-                if (inWin(m.origin)) marks.push({ key: "origin", at: x(m.origin), tone: "muted", label: "origin" });
-                // without a decision the lane says so in words (right-aligned, clear of the trigger bar); bar labels go to the sentence
-                const side = m.decision ? placeLabels(marks, plotW) : Object.fromEntries(marks.map((mk) => [mk.key, "none" as const]));
-                return marks.map((mk) => <Mark key={mk.key} testId={mk.testId} at={mk.at} label={mk.label} tone={mk.tone} side={side[mk.key]} />);
+                  top.push({ key: "decision", testId: "mark-decision", at: x(m.decision.rel), tone: "critical", label: `${LEVEL_LABEL[m.decision.level]} decided ${fmtRel(m.decision.rel)}` });
+                if (m.picks.length > 0 && inWin(0)) bottom.push({ key: "trig", testId: "mark-trigger", at: x(0), tone: "warning", label: "first trigger" });
+                if (inWin(m.origin)) bottom.push({ key: "origin", testId: "mark-origin", at: x(m.origin), tone: "muted", label: "origin" });
+                // the origin's label goes in whichever row has room for it (bottom first)
+                const originMk = bottom.find((mk) => mk.key === "origin");
+                const trig = bottom.filter((mk) => mk.key !== "origin");
+                let sideTop = placeLabels(top, plotW);
+                let sideBottom = placeLabels(bottom, plotW);
+                if (originMk && sideBottom.origin === "none") {
+                  const up = placeLabels([...top, originMk], plotW);
+                  if (up.origin !== "none") {
+                    sideTop = up;
+                    sideBottom = placeLabels(trig, plotW);
+                    bottom.splice(bottom.indexOf(originMk), 1);
+                    top.push(originMk);
+                  }
+                }
+                return (
+                  <>
+                    {top.map((mk) => <Mark key={mk.key} testId={mk.testId} at={mk.at} label={mk.label} tone={mk.tone} side={sideTop[mk.key]} row="top" />)}
+                    {bottom.map((mk) => <Mark key={mk.key} testId={mk.testId} at={mk.at} label={mk.label} tone={mk.tone} side={sideBottom[mk.key]} row="bottom" />)}
+                  </>
+                );
               })()}
               {!m.decision && !narrow && (
-                <span className="relative z-[1] flex h-full items-center justify-end">
+                <span className="absolute inset-x-0 top-0 z-[1] flex h-6 items-center justify-end">
                   <span data-testid="detector-sentence" className="rounded-[3px] bg-panel pl-1 text-body text-ink-2">
                     {m.picks.length > 0 ? `${triggerCountText(m.picks)}; ` : ""}no level: the detector did not reach slow or stop.
                   </span>
@@ -326,40 +348,51 @@ export function EventTimeline({ event, waves, wavesStatus, onRetryWaves, station
         </div>
       </div>
 
-      <p data-testid="timeline-legend" className="mt-2 text-body text-ink-2">
-        <span className="mr-4 inline-flex items-center gap-1.5"><span aria-hidden className="inline-block h-3 w-0 border-l border-dashed border-ink-2" />origin</span>
-        <span className="mr-4 inline-flex items-center gap-1.5"><span aria-hidden className="inline-block h-3 w-[2px] bg-warning" />trigger pick</span>
-        <span className="mr-4 inline-flex items-center gap-1.5"><span aria-hidden className="inline-block h-3 w-[2px] bg-critical" />decision</span>
-        <span className="mr-4 inline-flex items-center gap-1.5"><span aria-hidden className="inline-block h-4 w-[2px] bg-ink" />first command</span>
-        <span className="mr-4 inline-flex items-center gap-1.5"><span aria-hidden className="inline-block h-2.5 w-[2px] bg-ink-2" />safe state confirmed</span>
-        {restarts.length > 0 && <span className="inline-flex items-center gap-1.5"><span aria-hidden className="inline-block h-3 w-[2px] bg-serious" />process restart</span>}
+      {/* each glyph in its own 8 × 14 box, every item centred on one line (UI review 5, #29: the first glyph was
+          clipped and "first command" sat on a higher baseline) */}
+      <p data-testid="timeline-legend" className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 pl-1 text-body text-ink-2">
+        <LegendItem label="origin"><span className="h-full border-l border-dashed border-ink-2" /></LegendItem>
+        <LegendItem label="trigger pick, first trigger"><span className="h-full w-[2px] bg-warning" /></LegendItem>
+        <LegendItem label="decision"><span className="h-full w-[2px] bg-critical" /></LegendItem>
+        <LegendItem label="first command"><span className="h-full w-[2px] bg-ink" /></LegendItem>
+        <LegendItem label="safe state confirmed"><span className="h-2.5 w-[2px] self-center bg-ink-2" /></LegendItem>
+        {restarts.length > 0 && <LegendItem label="process restart"><span className="h-full w-[2px] bg-serious" /></LegendItem>}
       </p>
     </div>
   );
 }
 
-interface Step { key: string; label: string; value: string; detail: string; caution?: boolean }
+function LegendItem({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <span className="inline-flex items-center gap-1.5 leading-[22px]">
+      <span aria-hidden className="inline-flex h-3.5 w-2 shrink-0 justify-center">{children}</span>
+      {label}
+    </span>
+  );
+}
+
+interface Step { key: string; text: string; value?: string; after?: string; caution?: boolean }
 
 /**
- * The event as a sequence on one ruled row (phones: one ruled column), each step its own time on the event's axis.
- * No cards, no numbered circles: the order is the order of time, and a rule divides each step from the next.
+ * The event as one sentence at body size, steps joined by arrows in the order of time (ruling 13 after UI review 5;
+ * no cells). Each step is kept whole, so a line breaks only at an arrow.
  */
 function Sequence({ steps }: { steps: Step[] }) {
   return (
-    <ol data-testid="event-sequence" aria-label="Event sequence" className="grid grid-cols-1 border-y border-divider sm:grid-cols-5">
+    <p data-testid="event-sequence" aria-label="Event sequence" className="border-y border-divider py-2.5 text-body text-ink-2">
       {steps.map((st, i) => (
-        <li key={st.key} className={`min-w-0 py-3 sm:pr-4 ${i > 0 ? "border-t border-divider sm:border-l sm:border-t-0 sm:pl-4" : ""} max-sm:grid max-sm:grid-cols-[120px_1fr] max-sm:gap-x-3`}>
-          <p className="text-[14px] leading-5 text-ink-2">{st.label}</p>
-          <div className="min-w-0">
-            <p className="flex items-center gap-1.5 whitespace-nowrap text-[22px] font-semibold leading-7 text-ink max-sm:text-[18px] max-sm:leading-6">
-              {st.caution && <CautionDiamond />}
-              {st.value}
-            </p>
-            <p className="text-[14px] leading-5 text-ink-2">{st.detail}</p>
-          </div>
-        </li>
+        <span key={st.key}>
+          {i > 0 && <span aria-hidden> → </span>}
+          {i > 0 && <span className="sr-only">, then </span>}
+          <span data-step={st.key} className="whitespace-nowrap">
+            {st.caution && <CautionDiamond className="mr-1.5" />}
+            {st.text}
+            {st.value && <> <span className="font-semibold text-ink">{st.value}</span></>}
+            {st.after && <> {st.after}</>}
+          </span>
+        </span>
       ))}
-    </ol>
+    </p>
   );
 }
 
@@ -372,11 +405,12 @@ function Lane({ title, children }: { title: string; children: React.ReactNode })
   );
 }
 
-function Mark({ at, label, tone, testId, side }: LaneMark & { side?: "right" | "left" | "none" }) {
+function Mark({ at, label, tone, testId, side, row }: LaneMark & { side?: "right" | "left" | "none"; row?: "top" | "bottom" }) {
   const bar = { muted: "bg-ink-2", warning: "bg-warning", critical: "bg-critical", serious: "bg-serious" }[tone];
   const s = side ?? (at > 70 ? "left" : "right");
+  const pos = row === "top" ? "top-0 h-6" : row === "bottom" ? "bottom-0 h-6" : "inset-y-0";
   return (
-    <div data-testid={testId} className="absolute inset-y-0 flex items-center" style={{ left: `${at}%` }} title={s === "none" ? label : undefined}>
+    <div data-testid={testId} className={`absolute flex items-center ${pos}`} style={{ left: `${at}%` }} title={s === "none" ? label : undefined}>
       <span aria-hidden className={`absolute inset-y-1 w-[2px] -translate-x-1/2 ${bar}`} />
       {s === "none" ? (
         <span className="sr-only">{label}</span>

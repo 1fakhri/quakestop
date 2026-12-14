@@ -3,7 +3,7 @@
 // this is the empty state; dev-fixture runs show only while the dev fake target is connected, labelled as such.
 import { useEffect, useMemo, useState } from "react";
 import * as Popover from "@radix-ui/react-popover";
-import { CaretDownIcon, CheckIcon, CircleNotchIcon, PlayIcon, StopIcon, WarningOctagonIcon } from "@/components/Glyphs";
+import { CaretDownIcon, CheckIcon, CircleNotchIcon, WarningOctagonIcon } from "@/components/Glyphs";
 import { useConsole, useConsoleStore } from "../ConsoleProvider";
 import { isDevFixture, phaseOf } from "@/lib/derive";
 import { CLASSES, classesLabel, etaMs, fmtDuration, fmtWhen, rowsOf, setDurationMs } from "@/lib/validation";
@@ -16,6 +16,15 @@ import { ValidationTable } from "../ValidationTable";
 import { WarningByDistance } from "../WarningByDistance";
 import { Button, Loading, Panel, Skel } from "../ui";
 import { StatusIcon, iconWeight } from "../Status";
+import { useMedia } from "@/lib/useMedia";
+
+/** "14 Dec 09:23": a run's start, short enough for the phone picker (UI review 5, #31) */
+export function fmtRunShort(ms: number | undefined): string {
+  if (ms === undefined || !Number.isFinite(ms) || ms <= 0) return "–";
+  const d = new Date(ms);
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${d.getDate()} ${d.toLocaleString("en-GB", { month: "short" })} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
 
 export const SET_ID = "validation";
 
@@ -85,6 +94,7 @@ export function ValidationScreen() {
     return r;
   };
 
+  const phone = useMedia("(max-width: 639px)");
   const runButton = <RunValidation set={set} corpus={s.corpus} blocked={blocked} onStart={start} />;
   const loading = phase === "loading" || (s.bridge === "open" && !s.runsLoaded);
   const bridgeDown = s.bridge !== "open" && !s.runsLoaded;
@@ -99,9 +109,23 @@ export function ValidationScreen() {
           </p>
         </div>
         {runs.length > 0 && (
-          <div className="flex w-full min-w-0 items-center gap-2 sm:ml-auto sm:w-auto">
-            <RunSelect runs={runs} selected={run} onSelect={setSelId} />
-            {runButton}
+          <div className="flex w-full min-w-0 flex-col gap-1 sm:ml-auto sm:w-auto sm:items-end">
+            <div className="flex w-full min-w-0 items-center gap-2 sm:w-auto">
+              <RunSelect runs={runs} selected={run} onSelect={setSelId} phone={phone} />
+              {runButton}
+            </div>
+            {/* the selected run's meta line: the settings hash it ran under, when, how many (UI review 5, #27). On a
+                phone the picker is short, so the run ID moves here */}
+            {run && (
+              <p data-testid="run-meta" className="text-[14px] leading-5 text-ink-2 sm:text-right">
+                {phone && <><span className="whitespace-nowrap">Run <span className="font-mono text-ink">{run.id}</span></span> · </>}
+                <span className="whitespace-nowrap">settings <span className="font-mono text-ink">{shortHash(run.settings_hash)}</span></span>
+                {" · "}
+                <span className="whitespace-nowrap">{fmtWhen(run.started_at).slice(11)}{run.finished_at ? <> → {fmtWhen(run.finished_at).slice(11)}</> : null}</span>
+                {" · "}
+                <span className="whitespace-nowrap">{run.planned} events{run.classes && run.classes.length < CLASSES.length ? `, ${classesLabel(run.classes)}` : ""}</span>
+              </p>
+            )}
           </div>
         )}
       </div>
@@ -134,26 +158,18 @@ export function ValidationScreen() {
             </div>
           )}
           {/* the lead: the chart, then the run's decisions against its labels (taste test 1, ruling 5) */}
-          <div className="grid min-w-0 grid-cols-1 gap-x-12 lg:grid-cols-[minmax(0,1fr)_400px] xl:grid-cols-[minmax(0,1fr)_430px]">
-            <Panel title="Warning time by distance" titleId="warn-title" meta={<span data-seeded-slot className="flex flex-wrap items-center gap-2">stop-labelled events this run stopped</span>} bodyClassName="pb-6">
+          {/* the lead is about 300 px tall at 1440 (ruling 12), so at least 8 result rows show above the fold */}
+          <div className="grid min-w-0 grid-cols-1 gap-x-12 lg:grid-cols-[minmax(0,1fr)_380px] xl:grid-cols-[minmax(0,1fr)_400px]">
+            <Panel title="Warning time by distance" titleId="warn-title" meta={<span data-seeded-slot className="flex flex-wrap items-center gap-2">stop-labelled events this run stopped</span>} bodyClassName="pb-2">
               <WarningByDistance run={run} corpus={s.corpus} titleId="warn-title" />
             </Panel>
-            <Panel title="Decisions against labels" bodyClassName="pb-6">
-              <p className="text-[14px] leading-5 text-ink-2">
-                Run <span className="font-mono text-ink">{run.id}</span> · settings <span className="font-mono text-ink">{shortHash(run.settings_hash)}</span>
-                <span className="block">
-                  {fmtWhen(run.started_at)}
-                  {run.finished_at ? <> → {fmtWhen(run.finished_at).slice(11)}</> : null} · {run.planned} events, {classesLabel(run.classes)}
-                </span>
-              </p>
-              <div className="mt-3">
-                <ValidationSummary run={run} planned={planned} dev={!!run.dev_fixture} />
-              </div>
+            <Panel title="Decisions against labels" bodyClassName="pb-2">
+              <ValidationSummary run={run} planned={planned} dev={!!run.dev_fixture} />
             </Panel>
           </div>
-          <Panel title="Per event" meta={<span>select a row to open its review</span>}>
-            <ValidationTable rows={rows} stale={phase === "stale"} />
-          </Panel>
+          <section aria-labelledby="per-event" className="flex min-w-0 flex-col border-t border-divider pb-4">
+            <ValidationTable rows={rows} stale={phase === "stale"} title={<h2 id="per-event" className="text-[19px] font-semibold leading-6 text-ink">Per event</h2>} />
+          </section>
         </>
       )}
     </div>
@@ -192,7 +208,6 @@ function Progress({ run, rows, now, onStop, canStop }: { run: ValidationRunView;
               if (!r.ok) setStopping(false);
             }}
           >
-            <StopIcon size={14} weight={iconWeight(14)} aria-hidden />
             {stopping ? "Stopping…" : "Stop run"}
           </ConfirmButton>
         </span>
@@ -256,7 +271,6 @@ function RunValidation({ set, corpus, blocked, onStart }: { set?: SetEventView[]
       <Popover.Root open={open} onOpenChange={(o) => { if (!blocked) setOpen(o); if (!o) setArmed(false); }}>
         <Popover.Trigger asChild>
           <Button variant="primary" disabled={!!blocked} aria-describedby={blocked ? "run-blocked" : undefined}>
-            <PlayIcon size={14} weight={iconWeight(14)} aria-hidden />
             Run validation
             <CaretDownIcon size={12} weight={iconWeight(12)} aria-hidden />
           </Button>
@@ -333,19 +347,24 @@ function RunValidation({ set, corpus, blocked, onStart }: { set?: SetEventView[]
   );
 }
 
-function RunSelect({ runs, selected, onSelect }: { runs: ValidationRunView[]; selected?: ValidationRunView; onSelect: (id: string) => void }) {
+function RunSelect({ runs, selected, onSelect, phone = false }: { runs: ValidationRunView[]; selected?: ValidationRunView; onSelect: (id: string) => void; phone?: boolean }) {
   const [open, setOpen] = useState(false);
   return (
     <Popover.Root open={open} onOpenChange={setOpen}>
       <Popover.Trigger asChild>
         <Button className="min-w-0 flex-1 shrink! justify-between sm:flex-none">
-          <span className="min-w-0 max-w-80 truncate">
+          <span className="min-w-0 max-w-96 truncate">
             <span className="sr-only">Select run: </span>
+            {/* the run's time and its run ID (the settings hash is in the meta line under it); a phone shows the time only */}
             {selected ? (
-              <>
-                Run of {fmtWhen(selected.started_at)}
-                <span className="text-ink-2"> · <span className="font-mono">{shortHash(selected.settings_hash).slice(0, 8)}</span></span>
-              </>
+              phone ? (
+                <>{fmtRunShort(selected.started_at)}</>
+              ) : (
+                <>
+                  {fmtRunShort(selected.started_at)}
+                  <span className="text-ink-2"> · <span className="font-mono">{selected.id}</span></span>
+                </>
+              )
             ) : (
               "Select run"
             )}
@@ -380,7 +399,7 @@ function RunSelect({ runs, selected, onSelect }: { runs: ValidationRunView[]; se
                         <span className="text-ink-2"> · {classesLabel(r.classes)}</span>
                       </p>
                       <p className="truncate text-[14px] leading-5 text-ink-2">
-                        settings <span className="font-mono">{shortHash(r.settings_hash)}</span> · {r.results.length} of {r.planned} ran
+                        <span className="font-mono">{r.id}</span> · settings <span className="font-mono">{shortHash(r.settings_hash)}</span> · {r.results.length} of {r.planned} ran
                       </p>
                     </div>
                     <span className="flex shrink-0 items-center gap-1.5 text-body text-ink-2">

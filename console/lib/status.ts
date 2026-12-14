@@ -67,3 +67,18 @@ export function systemStatus(opts: { level?: Level; detecting?: boolean; allSafe
   if (opts.detecting) return "detecting";
   return "normal";
 }
+
+/**
+ * Why a closed event took no action, from the event's own record (ruling 11 after UI review 5): "1 of 3 stations
+ * triggered" (the stations that picked against the vote's n). A closed "No action" is real detector output: at replay
+ * start one station can trigger alone, and the k-of-n vote correctly does nothing. Undefined when the record carries
+ * neither picks nor a vote (the caller says a plain "No action").
+ */
+export function noActionReason(ev: { picks?: { station: string }[]; vote?: { k?: number; n?: number } }): string | undefined {
+  const picks = Array.isArray(ev.picks) ? ev.picks.filter((p) => p && typeof p.station === "string") : [];
+  const n = typeof ev.vote?.n === "number" && ev.vote.n > 0 ? ev.vote.n : undefined;
+  const t = new Set(picks.map((p) => p.station)).size;
+  if (t === 0) return n !== undefined ? `0 of ${n} stations triggered` : picks.length === 0 && !ev.vote ? undefined : "no station triggered";
+  if (n !== undefined) return `${t} of ${n} ${n === 1 ? "station" : "stations"} triggered`;
+  return `${t} ${t === 1 ? "station" : "stations"} triggered`;
+}

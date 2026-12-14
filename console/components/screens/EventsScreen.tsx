@@ -13,23 +13,36 @@ import { EVENTS_LIMIT } from "@/lib/ws";
 import { allSafeBy, finalLevel } from "@/lib/review";
 import { budgetValues } from "@/lib/budget";
 import { fmtRel, fmtUs } from "@/lib/format";
+import { magText } from "@/lib/titles";
+import { noActionReason } from "@/lib/status";
 import type { CorpusEvent, StoredEvent } from "@/lib/types";
 import { Button, Loading, Panel, Skel } from "../ui";
 import { iconWeight } from "../Status";
 import { FirstRun } from "../EmptyTarget";
 import { fmtStarted } from "./EventReviewScreen";
 
-/** The closed decision as a word (history is neutral: no glyph, no colour; M17). */
+/**
+ * The closed decision as a word (history is neutral: no glyph, no colour; M17). A "No action" close says why, from the
+ * event's own picks and vote (ruling 11 after UI review 5): "No action · 1 of 3 stations triggered".
+ */
 export function DecisionCell({ ev }: { ev: StoredEvent }) {
   const l = finalLevel(ev);
-  if (l === 0) return <span className="text-ink-2">No action</span>;
+  if (l === 0) {
+    const why = noActionReason(ev);
+    return (
+      <span data-testid="no-action" className="text-ink-2">
+        No action{why && <> <span className="whitespace-nowrap">· {why}</span></>}
+      </span>
+    );
+  }
   return <span className="font-semibold text-ink">{l === 2 ? "Stop" : "Slow"}</span>;
 }
 
 /** "All safe by": the time, or (abnormal) how many assets never confirmed, with the caution diamond and its word. */
 function SafeCell({ ev }: { ev: StoredEvent }) {
   const safe = allSafeBy(ev);
-  if (safe.rel !== undefined) return <>{fmtRel(safe.rel, 1)}</>;
+  // one rounding rule for event times: 2 decimals, as on Event review and Line (UI review 5, #29)
+  if (safe.rel !== undefined) return <span className="whitespace-nowrap">{fmtRel(safe.rel)}</span>;
   if (safe.total === 0) return <span className="text-ink-2">–</span>;
   // every asset confirmed, but no trigger to time it from: normal, so no marker
   if (safe.safe === safe.total) return <>{safe.total} of {safe.total} safe</>;
@@ -41,25 +54,33 @@ function SafeCell({ ev }: { ev: StoredEvent }) {
   );
 }
 
-function magnitude(ev: StoredEvent, corpus: CorpusEvent[]): number | undefined {
+/** One magnitude format on phone and desktop, as in the title: "M7.1" (or "Mw 5.5" where the manifest names the type). */
+function magnitude(ev: StoredEvent, corpus: CorpusEvent[]): string | undefined {
   const c = ev.corpus_id ? corpus.find((x) => x.id === ev.corpus_id) : undefined;
-  return c?.mag ?? (typeof ev.mag === "number" ? ev.mag : undefined);
+  const m = c?.mag ?? (typeof ev.mag === "number" ? ev.mag : undefined);
+  return m === undefined ? undefined : magText(m, c?.mag_type);
 }
 
 /** Machine IDs for the row's title attribute (taste test 5, ruling 4: corpus IDs stay out of the table). */
 const idsOf = (ev: StoredEvent) => (ev.corpus_id ? `${ev.corpus_id} · ${ev.id}` : ev.id);
 
-/** The event's title in ink (the site under it when the title doesn't name it); with no title, its machine ID. */
+/**
+ * The event's title in ink, the site after it on the same line when the title doesn't name it (one line per row, so
+ * rows stay 48 px); with no title, its machine ID.
+ */
 export function EventName({ ev, corpus }: { ev: StoredEvent; corpus: CorpusEvent[] }) {
   const t = corpusTitle(ev.corpus_id, corpus);
   const name = t?.title ?? ev.corpus_id;
   return (
     <span className="block min-w-0">
-      <span className="block font-medium text-ink">
-        {name ? <TitleText text={name} /> : <span className="font-mono">{ev.id}</span>}
+      <span className="font-medium text-ink">
+        {name ? (
+          <TitleText text={name} after={t?.site && !t.siteInTitle ? <span className="text-[15px] font-normal text-ink-2">site {t.site}</span> : undefined} />
+        ) : (
+          <span className="font-mono">{ev.id}</span>
+        )}
         {!name && <span className="ml-2 font-sans text-ink-2">{ev.source === "live" ? "live event" : "recorded event"}</span>}
       </span>
-      {t?.site && !t.siteInTitle && <span className="block text-[14px] leading-5 text-ink-2">site {t.site}</span>}
     </span>
   );
 }
@@ -105,7 +126,7 @@ function ShowOlder({ count }: { count: EventsCount }) {
   );
 }
 
-const HEAD = ["Event", "Magnitude (M)", "Decision", "Decision → command", "All safe by", "Replayed", ""];
+const HEAD = ["Event", "Magnitude", "Decision", "Decision → command", "All safe by", "Replayed", ""];
 
 export function EventsScreen() {
   const s = useConsole();
@@ -167,7 +188,7 @@ export function EventsScreen() {
       ) : (
         <Panel title="Closed events" meta={<EventsCountLabel c={count} />} bodyClassName="pb-0 pt-2">
           {/* phones: the rows stack (title, then the decision and its numbers), no sideways scroll */}
-          <ul className="flex flex-col md:hidden">
+          <ul className="flex flex-col xl:hidden">
             {events.map((e) => {
               const b = budgetValues(e.budget);
               const mag = magnitude(e, s.corpus);
@@ -178,11 +199,11 @@ export function EventsScreen() {
                       <EventName ev={e} corpus={s.corpus} />
                       <p className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-ink-2">
                         <DecisionCell ev={e} />
-                        <span>M {mag !== undefined ? mag.toFixed(1) : "–"}</span>
+                        <span className="whitespace-nowrap text-ink">{mag ?? "–"}</span>
                         {b?.decide_to_cmd_us != null && <span>decision → command <span className="text-ink">{fmtUs(b.decide_to_cmd_us)}</span></span>}
                         {finalLevel(e) > 0 && (allSafeBy(e).rel !== undefined ? <span>all safe by <span className="text-ink"><SafeCell ev={e} /></span></span> : <span className="text-ink"><SafeCell ev={e} /></span>)}
                       </p>
-                      <p className="text-[14px] leading-5 text-ink-2">replayed {fmtStarted(e.started_at) || "–"}</p>
+                      <p className="text-[14px] leading-5 text-ink-2">replayed <span className="whitespace-nowrap">{fmtStarted(e.started_at) || "–"}</span></p>
                     </div>
                     <CaretRightIcon size={14} weight={iconWeight(14)} className="shrink-0 text-ink-2" aria-hidden />
                   </Link>
@@ -190,14 +211,16 @@ export function EventsScreen() {
               );
             })}
           </ul>
-          <table className="hidden w-full table-fixed border-collapse text-[16px] leading-[22px] md:table">
+          {/* the Event column is capped (≈480 px at 1440) so the data columns read beside it; the Decision column, which
+              says why a close took no action, takes the rest (UI review 5, #28; ruling 11) */}
+          <table className="hidden w-full table-fixed border-collapse text-[16px] leading-[22px] xl:table">
             <caption className="sr-only">Closed events, newest first. M is the catalogue magnitude.</caption>
             <colgroup>
+              <col className="w-[320px] min-[1400px]:w-[480px]" />
+              <col className="w-[104px]" />
               <col />
-              <col className="w-[128px]" />
-              <col className="w-[112px]" />
-              <col className="w-[176px]" />
-              <col className="w-[128px]" />
+              <col className="w-[168px]" />
+              <col className="w-[120px]" />
               <col className="w-[184px]" />
               <col className="w-10" />
             </colgroup>
@@ -216,13 +239,13 @@ export function EventsScreen() {
                 const mag = magnitude(e, s.corpus);
                 return (
                   <tr key={e.id} title={idsOf(e)} className="cursor-pointer border-t border-divider hover:bg-white/[0.04] focus-within:bg-white/[0.04]" onClick={() => router.push(href(e))}>
-                    <td className="py-2.5 pl-2.5 pr-2.5">
+                    <td className="h-[48px] py-2 pl-2.5 pr-2.5">
                       <Link href={href(e)} className="block min-w-0 rounded-control" onClick={(ev) => ev.stopPropagation()}>
                         <EventName ev={e} corpus={s.corpus} />
                       </Link>
                     </td>
-                    {/* the header names the scale (M), so the cell is the number only */}
-                    <td className="px-2.5 text-right text-ink">{mag !== undefined ? mag.toFixed(1) : "–"}</td>
+                    {/* one format on phone and desktop: "M7.1" */}
+                    <td className="whitespace-nowrap px-2.5 text-right text-ink">{mag ?? "–"}</td>
                     <td className="px-2.5"><DecisionCell ev={e} /></td>
                     <td className={`px-2.5 text-right ${b?.decide_to_cmd_us != null ? "text-ink" : "text-ink-2"}`}>{b?.decide_to_cmd_us != null ? fmtUs(b.decide_to_cmd_us) : "–"}</td>
                     <td className="px-2.5 text-right text-ink"><SafeCell ev={e} /></td>

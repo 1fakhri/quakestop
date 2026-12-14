@@ -4,6 +4,7 @@
 // N". Counts are over the full run, with what is still unscored said in the row label. Cells read "–" until the first
 // scored result. A miss or a false stop is a caution result: the amber diamond and a word, never colour alone; the
 // correct cells stay neutral. The worst decision → command is one sentence line under the table, not a stat.
+import { useId, useState } from "react";
 import type { ValidationRunView } from "@/lib/types";
 import { fmtUs } from "@/lib/format";
 import { CautionDiamond } from "./ValidationTable";
@@ -41,6 +42,8 @@ export function ValidationSummary({ run, planned, dev = false }: { run: Validati
   const misses = s.misses;
   const falses = s.false_stops;
   const errors = misses + falses;
+  const [note, setNote] = useState(false);
+  const noteId = useId();
 
   return (
     <div className="flex min-w-0 flex-col">
@@ -50,75 +53,81 @@ export function ValidationSummary({ run, planned, dev = false }: { run: Validati
         <span className="text-ink-2"> · {coverage || "every event in the run scored"}</span>
       </p>
 
-      <table className="mt-3 w-full border-collapse text-[16px] leading-[22px]">
+      {/* counts at 24 px, tabular and right-aligned in their columns; an error's word sits under its count, so every
+          count lines up with the one above it (UI review 5, #15; ruling 12). Not a row of hero numbers. */}
+      <table className="mt-2 w-full border-collapse text-[16px] leading-[22px]">
         <caption className="sr-only">Decisions against labels: rows are the label, columns what the line did</caption>
         <thead>
           <tr>
-            <td className="pb-2" />
-            <th scope="col" className="pb-2 pl-3 text-right text-[14px] font-medium text-ink-2">Got stop</th>
-            <th scope="col" className="pb-2 pl-3 text-right text-[14px] font-medium text-ink-2">Got no stop</th>
+            {/* the table's empty corner holds the note's switch: what a miss and a false stop are, on request (a
+                disclosure, not two sentences in the lead; UI review 5, #16) */}
+            <td className="pb-1 align-bottom">
+              {!none && (
+                <button type="button" data-testid="errors-note-toggle" aria-expanded={note} aria-controls={noteId} onClick={() => setNote((v) => !v)} className="text-left text-[14px] leading-5 text-ink-2 underline decoration-ink-3 underline-offset-2 hover:text-ink">
+                  {note ? "Hide the note" : errors === 0 ? "How errors count" : "What these errors are"}
+                </button>
+              )}
+            </td>
+            <th scope="col" className="w-[112px] pb-1 pl-3 text-right text-[14px] font-medium text-ink-2">Got stop</th>
+            <th scope="col" className="w-[112px] pb-1 pl-3 text-right text-[14px] font-medium text-ink-2">Got no stop</th>
           </tr>
         </thead>
         <tbody>
           <tr className="border-t border-divider">
-            <th scope="row" className="whitespace-nowrap py-3 pr-2 text-left font-normal text-ink">
+            <th scope="row" className="whitespace-nowrap py-2 pr-2 text-left align-top font-normal leading-7 text-ink">
               Labelled stop <span className="text-ink-2">{stopN}</span>
               {unscored(stopN, scoredStop) && <span className="block text-[14px] leading-5 text-ink-2">{unscored(stopN, scoredStop)}</span>}
             </th>
-            <td data-testid="hero-correct" className="py-3 pl-3 text-right align-middle text-[28px] font-semibold leading-8 text-ink">
+            <td data-testid="hero-correct" className={`py-2 pl-3 text-right align-top ${BIG}`}>
               {none ? "–" : s.correct_stops}
             </td>
-            <td className="py-3 pl-3 text-right align-middle">
+            <td className="py-2 pl-3 text-right align-top">
               <Count testId="hero-miss" n={none ? undefined : misses} word={plural(misses, "miss", "misses")} />
             </td>
           </tr>
           <tr className="border-t border-divider">
-            <th scope="row" className="whitespace-nowrap py-3 pr-2 text-left font-normal text-ink">
+            <th scope="row" className="whitespace-nowrap py-2 pr-2 text-left align-top font-normal leading-7 text-ink">
               Labelled no stop <span className="text-ink-2">{noStopN}</span>
               {unscored(noStopN, scoredNoStop) && <span className="block text-[14px] leading-5 text-ink-2">{unscored(noStopN, scoredNoStop)}</span>}
             </th>
-            <td className="py-3 pl-3 text-right align-middle">
+            <td className="py-2 pl-3 text-right align-top">
               <Count testId="hero-false" n={none ? undefined : falses} word={plural(falses, "false stop", "false stops")} />
             </td>
-            <td className="py-3 pl-3 text-right align-middle text-[28px] font-semibold leading-8 text-ink">{none ? "–" : s.correct_no_stops}</td>
+            <td className={`py-2 pl-3 text-right align-top ${BIG}`}>{none ? "–" : s.correct_no_stops}</td>
           </tr>
         </tbody>
       </table>
 
-      {!none && (
-        <p className="mt-3 border-t border-divider pt-3 text-[15px] leading-[22px] text-ink-2">
-          {errors === 0 ? (
-            "No misses and no false stops in the scored events."
-          ) : (
-            <>
-              {misses > 0 && <>{misses} {plural(misses, "miss", "misses")} (a stop-labelled event the line did not stop for)</>}
-              {misses > 0 && falses > 0 && " and "}
-              {falses > 0 && <>{falses} {plural(falses, "false stop", "false stops")} (a no-stop event that stopped the line)</>}. {plural(errors, "It is", "Each is")} marked in the table below.
-            </>
-          )}
-        </p>
-      )}
-
-      <p className="mt-3 flex flex-wrap items-baseline gap-x-3 border-t border-divider pt-3 text-[15px] leading-[22px] text-ink">
+      <p className="flex flex-wrap items-baseline gap-x-3 border-t border-divider pt-2 text-[15px] leading-[22px] text-ink">
         <span className="min-w-0 flex-1">
-          Worst decision → command, every command of the run
-          <span className="block text-[14px] leading-5 text-ink-2">{dev ? "dev fixture · synthetic, not measured on QNX" : "measured on the QNX target"}</span>
+          Worst decision → command <span className="text-ink-2">{dev ? "· synthetic, dev fixture" : "· measured on QNX"}</span>
         </span>
         <span data-testid="hero-worst" className="whitespace-nowrap text-[16px] font-semibold">{fmtUs(s.worst_decide_to_cmd_us)}</span>
       </p>
+
+      {!none && note && (
+        <p id={noteId} data-testid="errors-note" className="border-t border-divider py-2 text-[14px] leading-5 text-ink-2">
+          A miss is a stop-labelled event the line did not stop for; a false stop is a no-stop event that stopped the line.{" "}
+          {errors === 0 ? "This run has neither in its scored events." : <>{plural(errors, "It is", "Each is")} marked in the table below.</>}
+        </p>
+      )}
     </div>
   );
 }
 
-/** An error cell: neutral "0"; a non-zero count carries the amber diamond and its word (caution, never colour alone). */
+const BIG = "text-[24px] font-semibold leading-7 text-ink";
+
+/** An error cell: neutral "0"; a non-zero count carries its word under it with the amber diamond (caution, never colour alone). */
 function Count({ n, word, testId }: { n: number | undefined; word: string; testId: string }) {
-  if (n === undefined) return <span data-testid={testId} className="text-[28px] font-semibold leading-8 text-ink">–</span>;
-  if (n === 0) return <span data-testid={testId} className="text-[28px] font-semibold leading-8 text-ink">0</span>;
+  if (n === undefined) return <span data-testid={testId} className={BIG}>–</span>;
+  if (n === 0) return <span data-testid={testId} className={BIG}>0</span>;
   return (
-    <span data-testid={testId} className="inline-flex items-baseline justify-end gap-1.5 whitespace-nowrap text-ink">
-      <CautionDiamond className="self-center" />
-      <span className="text-[28px] font-semibold leading-8">{n}</span>
-      <span className="text-[15px] font-semibold">{word}</span>
+    <span data-testid={testId} className="inline-flex flex-col items-end">
+      <span className={BIG}>{n}</span>
+      <span className="inline-flex items-center gap-1.5 whitespace-nowrap text-[15px] leading-5 text-ink">
+        <CautionDiamond />
+        {word}
+      </span>
     </span>
   );
 }

@@ -198,11 +198,11 @@ describe("ProcessTable", () => {
     const row = within(table).getByText("asset-D-CEN").closest("tr")!;
     expect(row).toHaveTextContent("65 FIFO");
   });
-  it("sizes the columns to their content (no dead gap between them): every column but the last shrinks to fit", () => {
+  it("sizes the identifying columns to their content and lets State take the spare width (UI review 5, #30)", () => {
     const { container } = render(<ProcessTable procs={qnxProcs} processes={QNX} />);
     const heads = [...container.querySelectorAll("table thead th")];
-    for (const h of heads.slice(0, 4)) expect(h.className).toMatch(/\bw-px\b/);
-    expect(heads[4].className).not.toMatch(/\bw-px\b/);
+    for (const h of [...heads.slice(0, 3), heads[4]]) expect(h.className).toMatch(/\bw-\[\d+%\]/);
+    expect(heads[3].className).not.toMatch(/\bw-/);
     // no running-state dot and no heartbeat: the state is a word
     expect(container.querySelector(".qs-heartbeat")).toBeNull();
     expect(container.querySelector("table .rounded-full")).toBeNull();

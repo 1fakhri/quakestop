@@ -341,7 +341,8 @@ describe("ValidationTable", () => {
 
   it("keeps an event title's date in one piece", () => {
     render(<ValidationTable rows={rowsOf(doneRun, undefined, [{ id: "ls-1", class: "local_stop", mag: 5.4, place: "10 km W of Little Lake, CA", origin_time: "2019-07-06T00:00:00Z", networks: "CI", stations: [], duration_s: 60 }] as never)} />);
-    const date = within(screen.getByTestId("vrow-ls-1")).getByText("· 2019-07-06");
+    // UI review 5, #31: the separator ends the line before, so the date's own span is the date alone
+    const date = within(screen.getByTestId("vrow-ls-1")).getByText("2019-07-06");
     expect(date.className).toMatch(/whitespace-nowrap/);
   });
 
@@ -514,7 +515,9 @@ describe("Event review screen", () => {
     const quiet: StoredEvent = { id: "ev-2", source: "replay", corpus_id: "tel-1", started_at: 1, picks: [{ station: "CI.SRT", t: T(0) }], forecast: [], commands: [], final_level: 0, escalated_by_ai: false };
     withStore(live({ events: [quiet], corpus: [{ id: "tel-1", stations: [] }] }), <EventReviewScreen id="ev-2" />, (p) => (p.endsWith("/waves") ? { event_id: "ev-2", corpus_id: "tel-1", stations: [] } : undefined));
     expect(await screen.findByTestId("event-level")).toHaveTextContent(/no action/i);
-    expect(screen.getByText(/no decision/i)).toBeInTheDocument();
+    expect(within(screen.getByTestId("no-decision")).getByText(/made no decision/i)).toBeInTheDocument();
+    // the sequence sentence says it too, with why (ruling 13)
+    expect(screen.getByTestId("event-sequence")).toHaveTextContent(/no decision/i);
     expect(screen.getByText(/nothing was commanded/i)).toBeInTheDocument();
     expect(screen.getByText(/no forecast reported/i)).toBeInTheDocument();
     expect(screen.queryByTestId("mark-decision")).toBeNull();

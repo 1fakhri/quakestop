@@ -2,7 +2,7 @@
 // Primary action of the Line screen: pick a recorded earthquake and replay it on the target.
 import { useEffect, useState } from "react";
 import * as Popover from "@radix-ui/react-popover";
-import { CaretRightIcon, WarningOctagonIcon } from "@/components/Glyphs";
+import { CaretDownIcon, WarningOctagonIcon } from "@/components/Glyphs";
 import { corpusTitle } from "@/lib/derive";
 import type { CorpusEvent } from "@/lib/types";
 import { Button, Kbd } from "./ui";
@@ -75,7 +75,8 @@ export function ReplayPicker({ corpus, loaded, error: loadError, onRetry, disabl
         <Popover.Trigger asChild>
           <Button variant="primary" disabled={disabled} aria-keyshortcuts="R" aria-describedby={disabled && reason ? "replay-reason" : undefined}>
             Replay event
-            <CaretRightIcon size={12} weight={iconWeight(12)} aria-hidden />
+            {/* it opens a menu of recordings: the one kind of button that carries a caret (UI review 5, #22) */}
+            <CaretDownIcon size={12} weight={iconWeight(12)} aria-hidden />
           </Button>
         </Popover.Trigger>
         {/* the reason sits under the disabled button (design direction), never in the same run of text */}

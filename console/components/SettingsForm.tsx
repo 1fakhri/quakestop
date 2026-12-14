@@ -181,6 +181,7 @@ export function SettingsForm({ info, stations, blocked, onSave, onValidate, full
   };
 
   const nErr = Object.keys(errors).length;
+  const floating = dirty || confirming || busy || phase.k === "pending";
   // N19: a held revision: the fields it changes read "pending <new> · active <old>"
   const held = phase.k === "pending" && phase.deferredRev !== undefined ? phase.patch : undefined;
 
@@ -222,9 +223,14 @@ export function SettingsForm({ info, stations, blocked, onSave, onValidate, full
         </fieldset>
       </div>
 
-      {/* sticky: the outcome of a save stays in view next to the button that caused it. The page surface and a full
-          rule over it (no fade, no slab), so content scrolling under it reads as passing under a ruled edge */}
-      <div data-testid="settings-footer" className="sticky bottom-14 z-[2] mt-6 border-t border-divider bg-page pb-3 pt-3 md:bottom-0">
+      {/* sticky only while there is something to save or a save is in flight (ruling 14 after UI review 5): then it
+          floats on the raised surface with a 1 px rule over it, so the field it passes over never reads as cut off.
+          At rest it sits at the end of the form, in the flow, and covers nothing. */}
+      <div
+        data-testid="settings-footer"
+        data-sticky={floating || undefined}
+        className={`mt-6 border-t pb-3 pt-3 ${floating ? "sticky bottom-0 z-[2] -mx-4 border-control-off bg-raised px-4 sm:-mx-3 sm:px-3" : "border-divider"}`}
+      >
         <Outcome phase={phase} fullRun={fullRun} runState={runState} onRun={startRun} onStopWaiting={stopWaiting} activeRev={info?.rev ?? targetRev} openEvent={openEvent} />
         <div className="flex flex-col items-stretch gap-x-3 gap-y-2 sm:flex-row sm:flex-wrap sm:items-center">
           <p className="min-w-0 flex-1 text-[15px] leading-[22px] text-ink-2" aria-live="polite">
@@ -440,21 +446,19 @@ function NumberField({ def, value, activeText, pendingText, changed, error, stat
   const err = `${id}-err`;
   return (
     <div className="min-w-0">
-      <div className="flex flex-wrap items-baseline justify-between gap-x-3">
+      {/* the active value only when the field differs from it ("was 5"); an unchanged field is the active value */}
+      <div className="flex flex-wrap items-baseline gap-x-3">
         <label htmlFor={id} className="text-[15px] font-semibold leading-[22px] text-ink">
           {def.label}
         </label>
-        <span className="text-[14px] leading-5 text-ink-2">
-          {pendingText !== undefined ? (
-            <>pending <span className="text-ink">{pendingText}</span> · active {activeText}</>
-          ) : changed ? (
-            <>changed · was {activeText}</>
-          ) : (
-            <>active {activeText}</>
-          )}
-        </span>
+        {pendingText !== undefined ? (
+          <span className="text-[14px] leading-5 text-ink-2">pending <span className="text-ink">{pendingText}</span> · active {activeText}</span>
+        ) : changed ? (
+          <span className="text-[14px] leading-5 text-ink-2">was {activeText}</span>
+        ) : null}
       </div>
-      <div className="relative mt-1.5">
+      {/* 184 px: values are 1–4 characters, with the unit inside the input (UI review 5, #26) */}
+      <div className="relative mt-1.5 w-[184px] max-w-full">
         <input
           id={id}
           name={def.key}
@@ -519,7 +523,7 @@ function Toggle({ id, label, helper, checked, changed, activeText, onChange }: {
             />
           </button>
         </span>
-        <span className="text-[14px] leading-5 text-ink-2">{changed ? `changed · was ${activeText}` : `active ${activeText}`}</span>
+        {changed && <span className="text-[14px] leading-5 text-ink-2">was {activeText}</span>}
       </div>
     </div>
   );
