@@ -110,25 +110,27 @@ describe("B2 · REPLAY / DRILL mode", () => {
     expect(modeOf(live({ replaying: true, drills: [running("d1")] }))).toBe("drill");
   });
 
-  it("the strip shows the mode segment and a hatched top border only when not live", () => {
+  it("the strip marks a replay by the word, never a hatch (ruling 6 after UI review 5: hatch means unknown)", () => {
     shell(live({ replaying: true }));
     expect(screen.getByTestId("mode")).toHaveAttribute("data-mode", "replay");
-    expect(screen.getByTestId("mode-hatch")).toBeInTheDocument();
+    expect(screen.getByTestId("mode")).toHaveTextContent("Replay");
+    expect(screen.queryByTestId("mode-hatch")).toBeNull();
   });
 
-  it("live mode has no hatch", () => {
+  it("live mode says Live and has no hatch", () => {
     shell(live());
     expect(screen.getByTestId("mode")).toHaveAttribute("data-mode", "live");
     expect(screen.queryByTestId("mode-hatch")).toBeNull();
   });
 
-  it("the decision banner is prefixed REPLAY · and closes with ×; live gets 'Acknowledge'", () => {
+  it("the decision banner is prefixed REPLAY ·, carries one sentence and has no × (an acting alarm is not dismissed); live gets 'Acknowledge'", () => {
     const ev = { phase: "running" as const, corpus_id: "hero-x", triggers: [{ station: "CI.SRT", t_trigger: "1000000000" }], commands: {}, decision: { level: 2 as const, mode: "vote", t: "2870000000", est_mmi: 6.8 } };
     const props = { live: ev, stations: 3, detecting: false, commanded: { total: 2, safe: 1 }, assetsTotal: 2, assetsSafe: 1, dismissed: false, onDismiss: () => {} };
     const { rerender } = render(<DecisionBanner {...props} mode="replay" />);
     expect(screen.getByTestId("decision-banner")).toHaveTextContent("REPLAY · SAFE‑STOP COMMANDED · t+1.87 s");
-    expect(screen.getByTestId("decision-banner")).toHaveTextContent("est. shaking MMI 6.8");
-    expect(screen.getByRole("button", { name: /close banner/i })).toBeInTheDocument();
+    expect(screen.getByTestId("banner-caption")).toHaveTextContent("after the first trigger · est. MMI 6.8");
+    expect(screen.getByTestId("banner-sentence")).toHaveTextContent("Commands reached all 2 assets. 1 of 2 has confirmed its safe state.");
+    expect(screen.queryByRole("button", { name: /close banner/i })).toBeNull();
     rerender(<DecisionBanner {...props} mode="live" />);
     expect(screen.getByTestId("decision-banner")).not.toHaveTextContent("REPLAY");
     expect(screen.getByRole("button", { name: "Acknowledge" })).toBeInTheDocument();
@@ -165,7 +167,7 @@ describe("B3 · process faults feed the global pill", () => {
   });
 });
 
-describe("B4 · the µs zoom inset", () => {
+describe("B4 · the µs zoom inset (axis fitted to the data: ruling 4 after UI review 5 overrules the fixed 0-1000 µs)", () => {
   const budget = { wave_s: 2.32, link_ms: 120, vote_s: 1.87, decide_to_cmd_us: 540, final: true, per_us: [196, 233, 266, 388, 410, 540] };
   it("shows the worst case as the hero, the median, every sample, and its share of the budget, from the record", () => {
     render(<BudgetBar budget={budget} size="lg" source="qnx" />);
@@ -176,12 +178,24 @@ describe("B4 · the µs zoom inset", () => {
     expect(within(inset).getAllByTestId("inset-sample")).toHaveLength(6);
     // 540 µs of 4.19054 s (wave_s + vote_s + 540 µs; the link is inside vote_s) = 0.0129 %
     expect(within(inset).getByTestId("inset-share")).toHaveTextContent("our software on QNX: 0.013 % of the budget");
+    // 1.25 × 540 = 675 µs: the axis ends at 1000 µs; the 1 ms budget is stated in words
     expect(inset).toHaveTextContent("1000 µs");
+    expect(within(inset).getByTestId("inset-budget")).toHaveTextContent("All 6 within the 1 ms budget for this step.");
   });
 
-  it("widens the scale past 1000 µs only when the worst case needs it", () => {
-    render(<BudgetBar budget={{ ...budget, decide_to_cmd_us: 1400, per_us: [1400] }} source="qnx" />);
-    expect(screen.getByTestId("zoom-inset")).toHaveTextContent("1.50 ms");
+  it("fits the axis to the worst case: 0-200 µs for a 96 µs worst, 0-2000 µs for 1400 µs, always in µs", () => {
+    const { unmount } = render(<BudgetBar budget={{ ...budget, decide_to_cmd_us: 96, per_us: [24, 41, 51, 63, 96] }} size="lg" source="qnx" />);
+    expect(screen.getByTestId("inset-strip")).toHaveAttribute("data-max", "200");
+    // ticks every 50 µs; "50" gives way to the median's leader (51 µs), which runs down through the tick labels
+    expect(screen.getAllByTestId("inset-tick").map((t) => t.textContent)).toEqual(["0", "100", "150", "200 µs"]);
+    unmount();
+    render(<BudgetBar budget={{ ...budget, decide_to_cmd_us: 1400, per_us: [300, 1400] }} size="lg" source="qnx" />);
+    expect(screen.getByTestId("inset-strip")).toHaveAttribute("data-max", "2000");
+    expect(screen.getByTestId("inset-hero")).toHaveTextContent("1400 µs");
+    expect(screen.getByTestId("zoom-inset")).toHaveTextContent("2000 µs");
+    // one unit for this metric: only the budget sentence says "ms"
+    expect(screen.getByTestId("zoom-inset").textContent!.replace("the 1 ms budget", "")).not.toMatch(/\d(\.\d+)? ms\b/);
+    expect(screen.getByTestId("inset-budget")).toHaveTextContent("1 of 2 over the 1 ms budget for this step.");
   });
 });
 

@@ -37,3 +37,32 @@ export function placeMarkerLabel(x: number, tw: number, w: number, others: numbe
   const lx = beside.find(fits) ?? Math.max(0, w - tw);
   return { lx, leader: false };
 }
+
+/**
+ * Barlow's average advance per character, in em, for chart labels (digits, "µs", lower case): measured in Chromium at
+ * 14 px ("worst 96 µs" 68.8 px, "median 51 µs" 76.5 px, "1000 µs" 45.8 px) and rounded up, so an estimate never
+ * undershoots. It replaces the stale Geist Mono advance (0.6 em) the µs inset used to assume.
+ */
+export const BARLOW_EM_PER_CH = 0.48;
+
+let measureCtx: CanvasRenderingContext2D | null | undefined;
+
+/**
+ * A label's width in px, set in Barlow at `px` and `weight`: measured with a canvas where there is one (the browser),
+ * else estimated from BARLOW_EM_PER_CH (jsdom, server render). Semibold runs about 5 % wider.
+ */
+export function textWidth(text: string, px: number, weight = 400): number {
+  const estimate = text.length * px * BARLOW_EM_PER_CH * (weight >= 600 ? 1.05 : 1);
+  if (typeof document === "undefined" || (typeof navigator !== "undefined" && /jsdom/i.test(navigator.userAgent))) return estimate;
+  if (measureCtx === undefined) {
+    try {
+      measureCtx = document.createElement("canvas").getContext("2d");
+    } catch {
+      measureCtx = null;
+    }
+  }
+  if (!measureCtx) return estimate;
+  measureCtx.font = canvasSans(document.documentElement, px, weight);
+  const w = measureCtx.measureText(text).width;
+  return w > 0 ? w : estimate;
+}

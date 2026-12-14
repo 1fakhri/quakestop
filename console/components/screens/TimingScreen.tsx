@@ -9,7 +9,7 @@ import { useConsole, useConsoleStore } from "../ConsoleProvider";
 import { corpusTitle, isDevFixture, phaseOf } from "@/lib/derive";
 import { budgetValues } from "@/lib/budget";
 import { d2cSamples, d2cStats, timingCsv } from "@/lib/timing";
-import { fmtClock, fmtUs, nsToMs } from "@/lib/format";
+import { fmtClock, fmtMicros, nsToMs } from "@/lib/format";
 import type { CorpusEvent, StoredEvent } from "@/lib/types";
 import { BudgetBar } from "../BudgetBar";
 import { Distribution } from "../Distribution";
@@ -32,6 +32,24 @@ function startedMs(e: StoredEvent): number | undefined {
 
 function eventTitle(e: StoredEvent, corpus: CorpusEvent[]): string {
   return corpusTitle(e.corpus_id, corpus)?.title ?? e.corpus_id ?? e.id;
+}
+
+/**
+ * A title whose " · " parts never break inside (review 5 #31: "2019-07- / 06" on a phone): each short part is kept on
+ * one line, and the line may break only at a separator, with the separator left at the end of the line.
+ */
+function NoBreakParts({ text }: { text: string }) {
+  const parts = text.split(" · ");
+  return (
+    <>
+      {parts.map((p, i) => (
+        <span key={i}>
+          <span className={p.length <= 28 ? "whitespace-nowrap" : undefined}>{p}</span>
+          {i < parts.length - 1 && " · "}
+        </span>
+      ))}
+    </>
+  );
 }
 
 function fmtWhen(e: StoredEvent): string {
@@ -113,8 +131,9 @@ export function TimingScreen() {
       ) : (
         <>
           <Panel
-            title={sel ? <>Budget · {eventTitle(sel, s.corpus)}</> : "Budget"}
-            meta={sel ? <span>{sel.corpus_id && corpusTitle(sel.corpus_id, s.corpus) ? <><span className="font-mono text-ink">{sel.corpus_id}</span> · </> : ""}{fmtWhen(sel)}</span> : undefined}
+            title={sel ? <><span className="whitespace-nowrap">Budget ·</span> <NoBreakParts text={eventTitle(sel, s.corpus)} /></> : "Budget"}
+            // corpus IDs stay out of the visible meta (taste test 5 #4, review 5 #35): the ID is the hover title
+            meta={sel ? <span data-testid="budget-when" className="whitespace-nowrap" title={sel.corpus_id ?? sel.id}>{fmtWhen(sel)}</span> : undefined}
           >
             {loadError && <div className={sel ? "mb-4" : ""}>{loadError}</div>}
             {sel ? (
@@ -140,14 +159,14 @@ export function TimingScreen() {
                 ).map(([k, v]) => (
                   <div key={k} className="flex items-baseline gap-2">
                     <dt className="text-[15px] text-ink-2" data-testid={`stat-${k.split(" ")[0].toLowerCase()}`}>{k}</dt>
-                    <dd className="text-[20px] font-semibold leading-7 text-ink">{fmtUs(v)}</dd>
+                    <dd className="text-[20px] font-semibold leading-7 text-ink">{fmtMicros(v)}</dd>
                   </div>
                 ))}
               </dl>
               <Distribution samples={samples} selected={sel?.id} median={stats.median} p99={stats.p99} worst={stats.worst} />
               <p className="mt-2 text-[14px] leading-5 text-ink-2">
                 From the decision in <span className="font-mono text-ink">detector</span> to the command pulse received by each asset controller.
-                {stats.n < 100 && stats.n > 0 && <> p99 appears from 100 samples.</>} {sel && <>The selected event’s samples are drawn larger and in white.</>}
+                {stats.n < 100 && stats.n > 0 && <> p99 appears from 100 samples.</>}
               </p>
             </Panel>
             <Panel title="QNX priority map" meta="scheduling priority, from statusd process lines" stamp={phase === "stale" ? <>Last known {fmtClock(s.lastDataAt)}</> : undefined}>
@@ -197,7 +216,7 @@ function EventSelect({ events, corpus, selected, onSelect }: { events: StoredEve
                       <p className="truncate text-micro text-ink-2">{fmtWhen(e)} · <span className="font-mono">{e.corpus_id ?? e.id}</span></p>
                     </div>
                     <span className="shrink-0 text-right text-body text-ink-2">
-                      worst <span className="text-ink">{b ? fmtUs(b.decide_to_cmd_us) : "–"}</span>
+                      worst <span className="text-ink">{b ? fmtMicros(b.decide_to_cmd_us) : "–"}</span>
                     </span>
                   </button>
                 </li>

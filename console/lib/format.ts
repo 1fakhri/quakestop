@@ -111,3 +111,16 @@ export function fmtLocalFull(ms: number | undefined | null): string {
   const zone = `UTC${off >= 0 ? "+" : "−"}${p(Math.floor(Math.abs(off) / 60))}:${p(Math.abs(off) % 60)}`;
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())} local (${zone})`;
 }
+
+/**
+ * Decision → command and other µs metrics, always in µs (UI review 5 #23: one unit for this metric across Timing, so
+ * "Worst 1000 µs", never "1.00 ms"). Rounded to whole µs; from 10 000 on, thousands are grouped with a narrow
+ * no-break space so the figure never breaks.
+ */
+export function fmtMicros(us: number | undefined | null): string {
+  if (!finite(us)) return "–";
+  const n = Math.round(us);
+  const digits = String(Math.abs(n));
+  const grouped = Math.abs(n) >= 10_000 ? digits.replace(/\B(?=(\d{3})+(?!\d))/g, "\u202f") : digits;
+  return `${n < 0 ? "−" : ""}${grouped} µs`;
+}

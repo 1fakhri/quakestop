@@ -1,12 +1,18 @@
 "use client";
 // Timing budget: physics we don't control in greys; decision -> command (our software) in primary ink.
-// That slice is a hair of the bar (µs of seconds), so it carries a zoom inset on a 0-1000 µs scale (B4, ruling 8):
-// worst case, median and every asset's sample, a mono hero figure and its share of the budget.
-// The inset's caption and title follow the record's source (N2): "our software on QNX" only for QNX-sourced
-// budgets; a dev-fixture budget says "dev fixture · synthetic". Every value comes from the budget record.
-import { useEffect, useRef, useState } from "react";
-import { fmtMs, fmtS, fmtUs, percentile } from "@/lib/format";
-import { decisionSinceOrigin } from "@/lib/budget";
+// That slice is a hair of the bar (µs of seconds), so it is restated at its own scale (design-direction.md, rulings 3
+// and 4 after UI review 5 and taste test 7):
+// - md (Line, Event review): one sentence row at body size, "Commands out +96 µs after the decision · worst of 5,
+//   median 51 µs", and its share of the budget. No second hero number, no dot strip.
+// - lg (Timing, its hero screen): the readout (the screen's one primary number) beside a µs strip whose axis fits the
+//   data (the first round step at or above 1.25 × the worst), worst labelled above the axis and median below, each on
+//   a leader to its own marker; the 1 ms budget for this step is stated in words.
+// The caption and title follow the record's source (N2): "our software on QNX" only for QNX-sourced budgets; a
+// dev-fixture budget says "dev fixture · synthetic". Every value comes from the budget record.
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { fmtMicros, fmtMs, fmtS, percentile } from "@/lib/format";
+import { D2C_BUDGET_US, decisionSinceOrigin, fitTicks, layoutAxisLabels, ticksUnderLeaders, usAxisMax } from "@/lib/budget";
+import { textWidth } from "@/lib/canvas";
 
 export interface BudgetValues {
   wave_s: number;
@@ -64,7 +70,7 @@ export function segmentsOf(b: BudgetValues): Seg[] {
     { key: "vote", label: "Vote window", seconds: rest, value: fmtS(rest), tone: "physics", cls: "bg-seg-vote" },
     b.decide_to_cmd_us === null
       ? { key: "command", label: "Decision → command", seconds: 0, value: "pending", tone: "primary", cls: "bg-ink/40", pending: true }
-      : { key: "command", label: "Decision → command", seconds: b.decide_to_cmd_us / 1e6, value: fmtUs(b.decide_to_cmd_us), tone: "primary", cls: "bg-ink" },
+      : { key: "command", label: "Decision → command", seconds: b.decide_to_cmd_us / 1e6, value: fmtMicros(b.decide_to_cmd_us), tone: "primary", cls: "bg-ink" },
   ];
 }
 
@@ -82,63 +88,34 @@ export function fmtShare(part: number, total: number): string {
   return `${pct.toFixed(Math.min(4, digits))} %`;
 }
 
-/** The inset's µs scale: 0-1000, widened in round steps if the worst case is beyond it. */
-export function insetScale(worstUs: number): number {
-  if (worstUs <= 1000) return 1000;
-  for (const m of [1500, 2000, 2500, 5000, 10000, 20000, 50000]) if (worstUs <= m) return m;
-  return Math.ceil(worstUs / 10000) * 10000;
+
+/** A box's width in px, from a ResizeObserver; `fallback` until it is measured (server render, jsdom). */
+function useWidth(ref: RefObject<HTMLElement | null>, fallback: number, dep?: unknown): number {
+  const [w, setW] = useState<number>();
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const read = () => setW(el.clientWidth || undefined);
+    read();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(read);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [ref, dep]);
+  return w ?? fallback;
 }
 
-/** advance of the inset's 12 px Geist Mono labels (0.6 em), px per character */
-export const INSET_CH_PX = 7.2;
-/** a median label keeps this far from the worst-case leader (2 px wide), px */
-const LINE_CLEAR = 3;
-
-export interface LabelBox {
-  /** 0: top row (always the worst case); 1: second row (always the median) */
-  row: 0 | 1;
-  /** the marker's x, px */
-  x: number;
-  /** the label's left edge and width, px */
-  left: number;
-  width: number;
-}
-
-/**
- * One rule for the inset's labels everywhere (UI review 3, M1; it mirrors the across-runs chart's staircase): the worst
- * case on the top row, the median on the second, each centred on its tick and clamped to the plot. The worst-case
- * leader runs from the top row down through the second to the track, so the median label moves sideways off it only
- * when it would cross it (final captures, defect 2). Widths come from the 12 px mono advance.
- */
-export function insetLabelLayout(
-  widthPx: number,
-  max: number,
-  worst: { us: number; text: string },
-  median?: { us: number; text: string },
-): { worst: LabelBox; median?: LabelBox } {
-  const w = Math.max(1, widthPx);
-  const xOf = (us: number) => Math.min(w, Math.max(0, (us / max) * w));
-  const clamp = (left: number, width: number) => Math.min(Math.max(0, left), Math.max(0, w - width));
-  const centred = (x: number, text: string, row: 0 | 1): LabelBox => {
-    const width = text.length * INSET_CH_PX;
-    return { row, x, left: clamp(x - width / 2, width), width };
-  };
-  const top = centred(xOf(worst.us), worst.text, 0);
-  if (!median) return { worst: top };
-  const m = centred(xOf(median.us), median.text, 1);
-  const xw = top.x;
-  const clear = (l: number) => xw < l - LINE_CLEAR || xw > l + m.width + LINE_CLEAR;
-  if (!clear(m.left)) {
-    // off the worst leader: to the side the median lies on, else the other side
-    const leftSide = xw - LINE_CLEAR - 0.5 - m.width;
-    const rightSide = xw + LINE_CLEAR + 0.5;
-    const fitsL = leftSide >= 0;
-    const fitsR = rightSide + m.width <= w;
-    const prefer = m.x <= xw ? [fitsL && leftSide, fitsR && rightSide] : [fitsR && rightSide, fitsL && leftSide];
-    const pick = prefer.find((v): v is number => typeof v === "number");
-    m.left = pick ?? m.left;
-  }
-  return { worst: top, median: m };
+/** Re-render once the web fonts have loaded, so label widths are measured in Barlow, not its fallback. */
+function useFontsReady(): boolean {
+  const [ready, setReady] = useState(false);
+  useEffect(() => {
+    let live = true;
+    if (typeof document !== "undefined" && document.fonts) document.fonts.ready.then(() => live && setReady(true)).catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, []);
+  return ready;
 }
 
 export function BudgetBar({ budget, size = "md", animate = false, stale = false, inset = true, source }: BudgetBarProps) {
@@ -158,6 +135,8 @@ export function BudgetBar({ budget, size = "md", animate = false, stale = false,
     const id = requestAnimationFrame(() => setFilled(4));
     return () => cancelAnimationFrame(id);
   }, [key, anim]);
+  const barRef = useRef<HTMLDivElement>(null);
+  const barW = useWidth(barRef, 1000, !!budget);
 
   if (!budget) {
     return (
@@ -172,26 +151,18 @@ export function BudgetBar({ budget, size = "md", animate = false, stale = false,
   const total = budgetTotal(budget);
   const lg = size === "lg";
   const barH = lg ? "h-7" : "h-3";
-  // cumulative start fraction of each segment (for placed labels)
-  let acc = 0;
-  const starts = segs.map((s) => {
-    const x = acc / total;
-    acc += s.seconds;
-    return x;
-  });
-  const mid = (i: number) => starts[i] + segs[i].seconds / total / 2;
 
   return (
     <figure className="m-0" data-stale={stale || undefined} data-source={source} data-decision-s={decisionSinceOrigin(budget)} aria-label={`Timing budget, origin to command ${total.toFixed(2)} seconds`}>
       {lg && inset && (
         <p data-testid="budget-explain" className="mb-4 max-w-[90ch] text-body text-ink-2">
           Grey is physics no software controls: the wave reaching the stations, the link, the vote window. White is ours: the
-          decision in <span className="font-mono text-ink">detector</span> to the command pulse at each asset controller, zoomed in below.
+          decision in <span className="font-mono text-ink">detector</span> to the command pulse at each asset controller, measured on its own scale below.
         </p>
       )}
       <div className="flex items-baseline justify-between gap-4">
         <span className="flex items-baseline gap-2">
-          <span className="label-micro">Origin → command</span>
+          <span className="text-body font-medium text-ink-2">Origin → command</span>
           {provisional && (
             <span data-testid="budget-provisional" className="text-body text-ink-2" title="Provisional until the event closes; statusd sends the final budget at replay end">
               provisional
@@ -203,16 +174,10 @@ export function BudgetBar({ budget, size = "md", animate = false, stale = false,
         </span>
       </div>
 
-      {lg && (
-        // md+: the physics segments labelled at their centres (the command slice is labelled by its inset)
-        <div className="relative mt-3 hidden h-10 md:block">
-          <PlacedLabel seg={segs[0]} at={0} align="start" testId />
-          <PlacedLabel seg={segs[1]} at={mid(1)} align="center" testId />
-          <PlacedLabel seg={segs[2]} at={Math.max(mid(2), mid(1) + 0.14)} align="center" testId />
-        </div>
-      )}
+      {/* lg, md+: each physics segment labelled at its own start; the link slice's label rides above on a leader */}
+      {lg && <BarLabels segs={segs} total={total} width={barW} />}
 
-      <div className={`mt-2 flex w-full gap-[2px] ${barH}`} role="img" aria-label={segs.map((s) => `${s.label} ${s.value}`).join(", ")}>
+      <div ref={barRef} className={`${lg ? "mt-2 md:mt-1" : "mt-2"} flex w-full gap-[2px] ${barH}`} role="img" aria-label={segs.map((s) => `${s.label} ${s.value}`).join(", ")}>
         {segs.map((s, i) => (
           <div
             key={s.key}
@@ -233,125 +198,199 @@ export function BudgetBar({ budget, size = "md", animate = false, stale = false,
 
       {lg ? (
         <>
-          {inset && <ZoomInset budget={budget} total={total} lg source={source} />}
-          {/* below md: the physics labels as a list, in bar order (the command value is in the inset) */}
+          {/* below md: the physics labels as a list, in bar order (the command value is in the readout) */}
           <Legend segs={inset ? segs.slice(0, 3) : segs} className="mt-3 md:hidden" testIds={false} />
+          {inset && <ZoomRow budget={budget} total={total} source={source} />}
           {!inset && <span data-testid="budget-label-command" className="sr-only">{segs[3].label} {segs[3].value}</span>}
         </>
       ) : (
         <>
-          {inset && <ZoomInset budget={budget} total={total} source={source} />}
           <Legend segs={inset ? segs.slice(0, 3) : segs} className="mt-3" testIds cols3={inset} />
+          {inset && <CommandSentence budget={budget} total={total} source={source} />}
         </>
       )}
     </figure>
   );
 }
 
-/**
- * The zoom inset for the decision -> command slice: a wedge from the slice to a full-width box on a µs scale.
- * Carries data-testid budget-label-command (the slice's direct label). Phones: ticks at 0 / half / full only.
- */
-function ZoomInset({ budget, total, lg = false, source }: { budget: BudgetValues; total: number; lg?: boolean; source: BudgetSource }) {
+/** the worst, the median and the sample count of a budget's decision → command */
+function commandStats(budget: BudgetValues) {
   const worst = budget.decide_to_cmd_us;
   const per = (budget.per_us ?? []).filter((x) => Number.isFinite(x));
   const n = per.length;
   const median = n ? percentile(per, 50) : undefined;
-  const max = insetScale(Math.max(worst ?? 0, ...per));
-  const pct = (us: number) => `${Math.min(100, Math.max(0, (us / max) * 100)).toFixed(3)}%`;
-  const ticks = [0, max / 4, max / 2, (3 * max) / 4, max];
-  const caption = SOURCE_CAPTION[source];
-  // the plot's width decides which row each label takes (defect 2); positions stay in % of the plot, so a label is
-  // always placed against its own marker, whatever the width
-  const plot = useRef<HTMLDivElement>(null);
-  const [plotW, setPlotW] = useState<number>();
-  const pending = worst === null;
-  useEffect(() => {
-    const el = plot.current;
-    if (!el) return;
-    setPlotW(el.clientWidth || undefined);
-    if (typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver(() => setPlotW(el.clientWidth || undefined));
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, [pending]);
-  const showMedian = worst !== null && median !== undefined && median !== worst;
-  const layout = worst === null ? undefined : insetLabelLayout(plotW ?? 300, max, { us: worst, text: `worst ${fmtUs(worst)}` }, showMedian ? { us: median!, text: `median ${fmtUs(median!)}` } : undefined);
-  /** a label's classes: upper labels sit on their marker's top; lower labels keep a 6 px gap beside their marker */
-  const W = plotW ?? 300;
-  /** a label's left edge, as a % of the plot (the layout's px, from the measured width) */
-  const leftPct = (b: LabelBox) => `${((b.left / W) * 100).toFixed(3)}%`;
+  const showMedian = worst !== null && median !== undefined && n > 1 && Math.round(median) !== Math.round(worst);
+  return { worst, per, n, median, showMedian };
+}
+
+function ShareLine({ worst, total, source }: { worst: number; total: number; source: BudgetSource }) {
   return (
-    <div data-testid="budget-label-command" className="relative">
-      <svg aria-hidden className="block h-5 w-full" viewBox="0 0 100 20" preserveAspectRatio="none">
+    <p className="text-body text-ink-2" data-testid="inset-share">
+      <span data-testid="inset-title-source">{SOURCE_CAPTION[source]}</span>: <span className="whitespace-nowrap font-semibold text-ink">{fmtShare(worst / 1e6, total)}</span> of the budget
+    </p>
+  );
+}
+
+/**
+ * md (Line, Event review): the decision → command slice restated as one sentence row at body size (ruling 3 after UI
+ * review 5): "Commands out +96 µs after the decision · worst of 5, median 51 µs", then its share of the budget.
+ * Carries data-testid budget-label-command (the slice's direct label) and zoom-inset / inset-hero for the captures.
+ */
+function CommandSentence({ budget, total, source }: { budget: BudgetValues; total: number; source: BudgetSource }) {
+  const { worst, n, median, showMedian } = commandStats(budget);
+  return (
+    <div data-testid="budget-label-command" className="mt-4">
+      <div data-testid="zoom-inset" data-source={source} className="flex flex-col gap-1">
+        {worst === null ? (
+          <p className="text-body text-ink">
+            Commands out: <span className="text-ink-2">pending, the first command has not landed yet.</span>
+          </p>
+        ) : (
+          <>
+            <p className="text-body text-ink">
+              Commands out <span data-testid="inset-hero" className="whitespace-nowrap font-semibold">+{fmtMicros(worst)}</span> after the decision
+              {n > 1 && (
+                <span className="text-ink-2">
+                  {" "}· <span className="whitespace-nowrap">worst of <span className="text-ink">{n}</span>{showMedian ? "," : ""}</span>
+                  {showMedian && (
+                    <>
+                      {" "}
+                      <span className="whitespace-nowrap">
+                        median <span data-testid="inset-median" className="text-ink">{fmtMicros(median)}</span>
+                      </span>
+                    </>
+                  )}
+                </span>
+              )}
+            </p>
+            <ShareLine worst={worst} total={total} source={source} />
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** "All 5 within the 1 ms budget for this step" (ruling 4: the budget in words, not forced onto the strip's scale) */
+export function budgetWords(worst: number, per: number[]): string {
+  const ms = `${D2C_BUDGET_US / 1000} ms`;
+  const xs = per.length ? per : [worst];
+  const over = xs.filter((us) => us > D2C_BUDGET_US).length;
+  if (over === 0) return xs.length > 1 ? `All ${xs.length} within the ${ms} budget for this step.` : `Within the ${ms} budget for this step.`;
+  return xs.length > 1 ? `${over} of ${xs.length} over the ${ms} budget for this step.` : `Over the ${ms} budget for this step.`;
+}
+
+/**
+ * lg (Timing): a wedge from the slice, then the readout (the screen's one primary number) beside its µs strip
+ * (review 5 #25: readout + strip in one row, so nothing under "96 µs" is empty). Below md they stack.
+ */
+function ZoomRow({ budget, total, source }: { budget: BudgetValues; total: number; source: BudgetSource }) {
+  const { worst, per, n, median, showMedian } = commandStats(budget);
+  return (
+    <div data-testid="budget-label-command">
+      <svg aria-hidden className="hidden h-5 w-full md:block" viewBox="0 0 100 20" preserveAspectRatio="none">
         <polygon points="99.7,0 100,0 100,20 0,20" fill="rgba(237,237,238,0.06)" />
         <line x1="99.7" y1="0" x2="0" y2="20" stroke="#8e919a" strokeWidth="1" vectorEffect="non-scaling-stroke" />
         <line x1="100" y1="0" x2="100" y2="20" stroke="#8e919a" strokeWidth="1" vectorEffect="non-scaling-stroke" />
       </svg>
-      <div data-testid="zoom-inset" data-source={source} className={`border-b border-divider ${lg ? "pb-4 pt-3" : "pb-3 pt-2"}`}>
-        <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
-          <span className="text-body">
-            <span className="font-medium text-ink">Decision → command</span> <span data-testid="inset-title-source" className="text-ink-2">· {caption}</span>
-          </span>
-          {worst !== null && n > 0 && <span className="text-body text-ink-2">worst of <span className="font-medium text-ink">{n}</span></span>}
+      <div data-testid="zoom-inset" data-source={source} className="mt-5 grid grid-cols-1 gap-x-12 gap-y-4 md:mt-3 md:grid-cols-[auto_minmax(0,1fr)] md:items-end">
+        <div className="min-w-0">
+          <p className="text-body">
+            <span className="font-medium text-ink">Decision → command</span> <span data-testid="inset-title-source" className="text-ink-2">· {SOURCE_CAPTION[source]}</span>
+          </p>
+          {worst === null ? (
+            <p className="mt-2 text-body text-ink-2">Pending: the first command has not landed yet.</p>
+          ) : (
+            <>
+              <p className="mt-1 whitespace-nowrap font-semibold tracking-[-0.01em] text-ink text-hero md:text-banner" data-testid="inset-hero">{fmtMicros(worst)}</p>
+              {n > 0 && <p className="mt-2 text-body text-ink-2">worst of <span className="font-medium text-ink">{n}</span> {n === 1 ? "asset" : "assets"}</p>}
+              <ShareLine worst={worst} total={total} source={source} />
+            </>
+          )}
         </div>
-        {worst === null ? (
-          <p className="mt-2 text-body text-ink-2">Pending: the first command has not landed yet.</p>
-        ) : (
-          <>
-            <p className={`mt-1 whitespace-nowrap font-semibold tracking-[-0.01em] text-ink ${lg ? "text-hero md:text-banner" : "text-hero"}`} data-testid="inset-hero">{fmtUs(worst)}</p>
-            <div ref={plot} className="relative mt-2" style={{ height: 66 }} role="img" aria-label={`On a 0 to ${fmtUs(max)} scale: worst ${fmtUs(worst)}${median !== undefined ? `, median ${fmtUs(median)}` : ""}${n ? `, ${n} assets` : ""}`}>
-              {/* worst on the top row, median on the second (insetLabelLayout), each centred on its tick */}
-              <span data-testid="inset-worst" data-row={layout!.worst.row} className={`absolute whitespace-nowrap text-micro text-ink`} style={{ left: leftPct(layout!.worst), top: 0 }}>
-                worst {fmtUs(worst)}
-              </span>
-              {showMedian && layout!.median && (
-                <span data-testid="inset-median" data-row={layout!.median.row} className={`absolute whitespace-nowrap text-micro text-ink-2`} style={{ left: leftPct(layout!.median), top: 16 }}>
-                  median {fmtUs(median!)}
-                </span>
-              )}
-              {/* track */}
-              <div className="absolute inset-x-0 h-px bg-control-border" style={{ top: 44 }} />
-              {ticks.map((t, i) => (
-                <div key={t} className={`absolute w-px bg-control-border ${i === 1 || i === 3 ? "hidden sm:block" : ""}`} style={{ left: pct(t), top: 41, height: 7 }} />
-              ))}
-              {per.map((us, i) => (
-                // each sample fades in when its asset's command lands (W1: the inset settles as the data arrives)
-                <div key={i} data-testid="inset-sample" className="qs-dot-in absolute h-2 w-2 -translate-x-1/2 rounded-full bg-ink-2" style={{ left: pct(us), top: 40 }} />
-              ))}
-              {/* each marker runs from the bottom of its label's row to the track, and stops 4 px above the axis labels */}
-              {showMedian && layout!.median && (
-                <>
-                  <div data-testid="inset-median-line" className="absolute w-0 -translate-x-1/2 border-l border-dashed border-ink-2" style={{ left: pct(median!), top: 32, height: 14 }} />
-                  {/* moved sideways off the worst leader: a dashed foot from the median's tick to its label */}
-                  {(layout!.median.x < layout!.median.left || layout!.median.x > layout!.median.left + layout!.median.width) && (
-                    <div aria-hidden className="absolute h-0 border-t border-dashed border-ink-2" style={{
-                      left: `${((Math.min(layout!.median.x, layout!.median.left + layout!.median.width) / W) * 100).toFixed(3)}%`,
-                      width: `${((Math.abs(layout!.median.x - (layout!.median.x < layout!.median.left ? layout!.median.left : layout!.median.left + layout!.median.width)) / W) * 100).toFixed(3)}%`,
-                      top: 32,
-                    }} />
-                  )}
-                </>
-              )}
-              <div data-testid="inset-worst-line" className="absolute w-0.5 -translate-x-1/2 bg-ink" style={{ left: pct(worst), top: 16, height: 30 }} />
-              {/* axis: quarter ticks only from sm up, so labels never collide on a phone */}
-              {ticks.map((t, i) => (
-                <span
-                  key={t}
-                  data-testid="inset-tick"
-                  className={`absolute whitespace-nowrap text-micro text-ink-2 ${i === 0 ? "" : i === ticks.length - 1 ? "-translate-x-full" : "-translate-x-1/2"} ${i === 1 || i === 3 ? "hidden sm:inline" : ""}`}
-                  style={{ left: pct(t), top: 50 }}
-                >
-                  {i === ticks.length - 1 ? (t <= 1000 ? `${Math.round(t)} µs` : fmtUs(t)) : Math.round(t)}
-                </span>
-              ))}
-            </div>
-            <p className="mt-2 text-body text-ink-2" data-testid="inset-share">
-              {source === "qnx" ? "our software on QNX" : "dev fixture · synthetic"}: <span className="whitespace-nowrap font-semibold text-ink">{fmtShare(worst / 1e6, total)}</span> of the budget
-            </p>
-          </>
+        {worst !== null && (
+          <div className="min-w-0">
+            <UsStrip worst={worst} per={per} median={showMedian ? median : undefined} />
+            <p data-testid="inset-budget" className="mt-2 text-body text-ink-2">{budgetWords(worst, per)}</p>
+          </div>
         )}
       </div>
+    </div>
+  );
+}
+
+/** label rows of the strip: 20 px text, 2 px apart */
+const ROW = 22;
+const TXT = 14;
+
+/**
+ * The µs strip: every asset's sample on an axis fitted to the data (usAxisMax), ticks at round values, the worst
+ * labelled above the axis and the median below its tick labels, each on a leader to its own marker
+ * (layoutAxisLabels), and no tick label under the median's leader. Positions are px of the measured width.
+ */
+function UsStrip({ worst, per, median }: { worst: number; per: number[]; median?: number }) {
+  const host = useRef<HTMLDivElement>(null);
+  const W = useWidth(host, 600);
+  useFontsReady();
+  const max = usAxisMax(Math.max(worst, ...per));
+  const x = (us: number) => Math.min(W, Math.max(0, (us / max) * W));
+  const worstText = `worst ${fmtMicros(worst)}`;
+  const medianText = median !== undefined ? `median ${fmtMicros(median)}` : undefined;
+  const labels = layoutAxisLabels(
+    [
+      { key: "worst", x: x(worst), width: textWidth(worstText, TXT, 600), side: "above" },
+      ...(medianText ? [{ key: "median", x: x(median!), width: textWidth(medianText, TXT), side: "below" as const }] : []),
+    ],
+    W,
+  );
+  const lw = labels[0];
+  const lm = labels[1];
+  const aboveRows = lw.row + 1;
+  const axisY = aboveRows * ROW + 16;
+  const tickTop = axisY + 9;
+  const belowTop = tickTop + 20 + 8;
+  const height = lm ? belowTop + lm.row * ROW + 20 : tickTop + 20;
+  const ticks = fitTicks(max, W, x, (t) => textWidth(t, TXT));
+  const hidden = ticksUnderLeaders(ticks, lm ? [lm.x] : []);
+  const dots = per.length ? per : [worst];
+  const worstTop = (aboveRows - 1 - lw.row) * ROW;
+  return (
+    <div
+      ref={host}
+      data-testid="inset-strip"
+      data-max={max}
+      className="relative"
+      style={{ height }}
+      role="img"
+      aria-label={`On a 0 to ${fmtMicros(max)} scale: worst ${fmtMicros(worst)}${median !== undefined ? `, median ${fmtMicros(median)}` : ""}${per.length ? `, ${per.length} assets` : ""}`}
+    >
+      <span data-testid="inset-worst" data-row={lw.row} className="absolute whitespace-nowrap text-[14px] font-semibold leading-5 text-ink" style={{ left: lw.left, top: worstTop }}>
+        {worstText}
+      </span>
+      <div data-testid="inset-worst-line" className="absolute w-0.5 -translate-x-1/2 bg-ink" style={{ left: lw.x, top: worstTop + 21, height: axisY - (worstTop + 21) }} />
+      <div className="absolute inset-x-0 h-px bg-track" style={{ top: axisY }} />
+      {ticks.map((t) => (
+        <div key={`m${t.t}`} className="absolute w-px bg-track" style={{ left: Math.min(W - 1, t.x), top: axisY, height: 6 }} />
+      ))}
+      {dots.map((us, i) => (
+        // each sample fades in when its asset's command lands (W1: the strip settles as the data arrives)
+        <div key={i} data-testid="inset-sample" className="qs-dot-in absolute h-2 w-2 -translate-x-1/2 rounded-full bg-ink-2" style={{ left: x(us), top: axisY - 3.5 }} />
+      ))}
+      {lm && medianText && (
+        <>
+          <div data-testid="inset-median-line" className="absolute w-0 -translate-x-1/2 border-l border-dashed border-ink-2" style={{ left: lm.x, top: axisY + 5, height: belowTop + lm.row * ROW - 2 - (axisY + 5) }} />
+          <span data-testid="inset-median" data-row={lm.row} className="absolute whitespace-nowrap text-[14px] leading-5 text-ink-2" style={{ left: lm.left, top: belowTop + lm.row * ROW }}>
+            {medianText}
+          </span>
+        </>
+      )}
+      {ticks.map((t, i) =>
+        hidden.has(i) ? null : (
+          <span key={`l${t.t}`} data-testid="inset-tick" className="absolute whitespace-nowrap text-[14px] leading-5 text-ink-2" style={{ left: t.left, top: tickTop }}>
+            {t.text}
+          </span>
+        ),
+      )}
     </div>
   );
 }
@@ -383,14 +422,44 @@ function Legend({ segs, className = "", testIds, cols3 = false }: { segs: Seg[];
   );
 }
 
-/** Label anchored at fraction `at` of the bar (lg, md+ only; below md the Legend list is shown instead). */
-function PlacedLabel({ seg, at, align, testId }: { seg: Seg; at: number; align: "start" | "center" | "end"; testId?: boolean }) {
-  const pct = `${(Math.min(1, at) * 100).toFixed(3)}%`;
-  const pos = align === "start" ? { left: pct } : align === "end" ? { right: 0 } : { left: pct, transform: "translateX(-50%)" };
+/**
+ * Where the lg bar's physics labels go (review 5 #25), px of the bar's width: wave travel and the vote window on the
+ * row beside the bar, each left-aligned at its own segment's start; the link delay (a hair at 1 ms) on the row above,
+ * left-aligned at its slice with a leader down to it, so it never sits on the wave-travel or vote labels.
+ */
+export function barLabelLayout(segs: { seconds: number; label: string; value: string }[], total: number, W: number, widthOf: (s: { label: string; value: string }) => number) {
+  const inner = Math.max(1, W - 2 * (segs.length - 1));
+  let acc = 0;
+  const starts = segs.map((s, i) => {
+    const px = (acc / total) * inner + 2 * i;
+    acc += s.seconds;
+    return px;
+  });
+  const linkW = Math.max(2, (segs[1].seconds / total) * inner);
+  const leaderX = Math.min(W - 1, starts[1] + linkW / 2);
+  const ww = widthOf(segs[0]);
+  const lw = widthOf(segs[1]);
+  const vw = widthOf(segs[2]);
+  const linkLeft = Math.max(0, Math.min(starts[1], W - lw));
+  const voteLeft = Math.min(Math.max(starts[2], leaderX + 6, ww + 16), Math.max(0, W - vw));
+  return { wave: 0, link: linkLeft, vote: voteLeft, leaderX };
+}
+
+function BarLabels({ segs, total, width }: { segs: Seg[]; total: number; width: number }) {
+  useFontsReady();
+  const widthOf = (s: { label: string; value: string }) => textWidth(s.label, 15) + 5 + textWidth(s.value, 15, 500);
+  const L = barLabelLayout(segs, total, width, widthOf);
+  const label = (seg: Seg, left: number, top: number) => (
+    <div data-testid={`budget-label-${seg.key}`} className="absolute whitespace-nowrap text-body" style={{ left, top }}>
+      <span className="text-ink-2">{seg.label}</span> <Value seg={seg} />
+    </div>
+  );
   return (
-    <div data-testid={testId ? `budget-label-${seg.key}` : undefined} className={`absolute top-0 whitespace-nowrap ${align === "end" ? "text-right" : align === "center" ? "text-center" : ""}`} style={pos}>
-      <div className={`text-body ${seg.tone === "primary" ? "font-medium text-ink" : "text-ink-2"}`}>{seg.label}</div>
-      <div className="text-em"><Value seg={seg} /></div>
+    <div className="relative mt-3 hidden h-[48px] md:block">
+      {label(segs[1], L.link, 0)}
+      <div aria-hidden className="absolute w-px bg-ink-2" style={{ left: L.leaderX, top: 22, height: 48 - 22 + 4 }} />
+      {label(segs[0], L.wave, 24)}
+      {label(segs[2], L.vote, 24)}
     </div>
   );
 }
