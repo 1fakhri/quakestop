@@ -197,7 +197,9 @@ function applyLine(s: ConsoleState, l: WireLine, now: number): ConsoleState {
       let live = s.live;
       let bannerDismissed = s.bannerDismissed;
       if (!live || (live.phase === "ended" && live.event_id !== eid) || (eid && live.event_id && live.event_id !== eid)) {
-        live = newLive(eid, undefined, l.t);
+        // a replay can close an early event (a lone station trigger the vote ignored) before the one that decides: the
+        // next event of the same replay keeps the replay's corpus id, so the top bar and the bands can name it
+        live = newLive(eid, s.replaying ? s.live?.corpus_id : undefined, l.t);
         bannerDismissed = false;
         if (s.replayAborted) s = { ...s, replayAborted: undefined };
       }
@@ -208,7 +210,7 @@ function applyLine(s: ConsoleState, l: WireLine, now: number): ConsoleState {
       return { ...s, bannerDismissed, live: { ...live, event_id: live.event_id ?? eid, triggers: [...live.triggers, { station, t_trigger }] } };
     }
     case "decision": {
-      const live = s.live && sameEvent(s.live) ? s.live : newLive(eid, undefined, l.t);
+      const live = s.live && sameEvent(s.live) ? s.live : newLive(eid, s.replaying ? s.live?.corpus_id : undefined, l.t);
       const level = (num(l.level) ?? 0) as 0 | 1 | 2;
       return { ...s, live: { ...live, event_id: live.event_id ?? eid, decision: { level, mode: str(l.mode) ?? "vote", est_mmi: num(l.est_mmi), t: ns(l.t_decision) ?? ns(l.t) } } };
     }

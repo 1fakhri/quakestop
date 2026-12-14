@@ -192,7 +192,7 @@ export function NoBreakArrows({ text }: { text: string }) {
   return <>{parts.map((x, i) => (i % 2 === 1 ? <span key={i} className="whitespace-nowrap">{x}</span> : x))}</>;
 }
 
-// "seen" = injected as planned: a neutral check in ink-2, never green (M25)
+// "seen" = injected as planned: no mark (normal stays quiet; taste test 8), never green (M25)
 const FAULT_KIND = { scheduled: "normal", seen: "normal", inferred: "normal", failed: "fault", "not-seen": "normal" } as const;
 export function FaultList({ drill: d }: { drill: DrillView }) {
   const rows: FaultRow[] = faultRows(d);
@@ -203,8 +203,9 @@ export function FaultList({ drill: d }: { drill: DrillView }) {
         {rows.map((r) => (
           <li key={r.fault} data-state={r.state} data-status={FAULT_KIND[r.state]} className="grid grid-cols-[16px_minmax(0,9.5rem)_minmax(0,1fr)] items-start gap-x-2.5 py-2">
             {r.state === "seen" ? (
-              // a check states a verified result: the fault shows in the target's own lines
-              <CheckIcon size={14} weight={iconWeight(14)} className="mt-1 text-ink-2" aria-label="injected as planned" />
+              // normal stays quiet (taste test 8: a tick on every passing row said nothing); the evidence text beside it
+              // is the verification, the accessible name keeps the state
+              <span><span className="sr-only">injected as planned</span></span>
             ) : r.state === "failed" ? (
               <StatusIcon kind="fault" size={14} className="mt-1" />
             ) : (

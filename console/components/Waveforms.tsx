@@ -128,7 +128,7 @@ export function gutterLabels(marks: { x: number; tw: number; preferLeft: boolean
   });
   if (pos.length === 2) {
     const [a, b] = pos[0] <= pos[1] ? [0, 1] : [1, 0];
-    const overlap = pos[a] + marks[a].tw + 8 - pos[b];
+    const overlap = pos[a] + marks[a].tw + 24 - pos[b];
     if (overlap > 0) {
       const left = Math.min(overlap, pos[a]);
       pos[a] -= left;

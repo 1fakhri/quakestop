@@ -13,7 +13,6 @@ import { EVENTS_LIMIT } from "@/lib/ws";
 import { allSafeBy, finalLevel } from "@/lib/review";
 import { budgetValues } from "@/lib/budget";
 import { fmtRel, fmtUs } from "@/lib/format";
-import { magText } from "@/lib/titles";
 import { noActionReason } from "@/lib/status";
 import type { CorpusEvent, StoredEvent } from "@/lib/types";
 import { Button, Loading, Panel, Skel } from "../ui";
@@ -52,13 +51,6 @@ function SafeCell({ ev }: { ev: StoredEvent }) {
       {safe.safe} of {safe.total} safe
     </span>
   );
-}
-
-/** One magnitude format on phone and desktop, as in the title: "M7.1" (or "Mw 5.5" where the manifest names the type). */
-function magnitude(ev: StoredEvent, corpus: CorpusEvent[]): string | undefined {
-  const c = ev.corpus_id ? corpus.find((x) => x.id === ev.corpus_id) : undefined;
-  const m = c?.mag ?? (typeof ev.mag === "number" ? ev.mag : undefined);
-  return m === undefined ? undefined : magText(m, c?.mag_type);
 }
 
 /** Machine IDs for the row's title attribute (taste test 5, ruling 4: corpus IDs stay out of the table). */
@@ -126,7 +118,40 @@ function ShowOlder({ count }: { count: EventsCount }) {
   );
 }
 
-const HEAD = ["Event", "Magnitude", "Decision", "Decision → command", "All safe by", "Replayed", ""];
+// no Magnitude column: the title already says "M7.1" (taste test 8)
+const HEAD = ["Event", "Decision", "Decision → command", "All safe by", "Replayed", ""];
+
+/** A close with no action because fewer stations triggered than the vote needs (one station alone). */
+function loneTrigger(e: StoredEvent): boolean {
+  if (finalLevel(e) !== 0 || !Array.isArray(e.picks)) return false;
+  const k = typeof e.vote?.k === "number" ? e.vote.k : 2;
+  return new Set(e.picks.map((p) => p.station)).size < k;
+}
+
+/**
+ * A replay often closes a lone-trigger event first (one station trips alone as the recording starts; the 2-of-3 vote
+ * correctly does nothing), then the event that decides. The pair is one replay, so the list folds the lone close into
+ * the next event of the same recording within 30 s, which links to it (taste test 8: pairs of identical titles,
+ * alternating "Stop" and "No action", read as a test-data dump). Keys: the kept event's id → the folded event.
+ */
+export function foldLoneTriggers(events: StoredEvent[]): Map<string, StoredEvent> {
+  const m = new Map<string, StoredEvent>();
+  for (let i = 1; i < events.length; i++) {
+    const e = events[i], next = events[i - 1];
+    if (m.has(next.id) || !loneTrigger(e) || !e.corpus_id || next.corpus_id !== e.corpus_id) continue;
+    const dt = Number(next.started_at) - Number(e.started_at);
+    if (Number.isFinite(dt) && dt >= 0 && dt <= 30_000) m.set(next.id, e);
+  }
+  return m;
+}
+
+function FoldedNote({ ev, href }: { ev: StoredEvent; href: string }) {
+  return (
+    <Link href={href} onClick={(x) => x.stopPropagation()} className="whitespace-nowrap text-[15px] text-ink-2 underline decoration-ink-3 underline-offset-2 hover:text-ink" title={`${noActionReason(ev) ?? "no action"}: the vote ignored it`}>
+      after a lone trigger
+    </Link>
+  );
+}
 
 export function EventsScreen() {
   const s = useConsole();
@@ -135,6 +160,11 @@ export function EventsScreen() {
   const phase = phaseOf(s);
   const dev = isDevFixture(s);
   const events = useMemo(() => s.events.filter((e) => !!e.dev_fixture === (s.hello ? dev : false)), [s.events, s.hello, dev]);
+  const folded = useMemo(() => foldLoneTriggers(events), [events]);
+  const rows = useMemo(() => {
+    const hidden = new Set([...folded.values()].map((e) => e.id));
+    return events.filter((e) => !hidden.has(e.id));
+  }, [events, folded]);
   const loading = phase === "loading" || (s.bridge === "open" && !s.eventsLoaded);
   const href = (e: StoredEvent) => `/events/${encodeURIComponent(e.id)}`;
   // the store's count of this class of events (dev fixture or not), beside the list's fetch limit (defect 5)
@@ -189,9 +219,9 @@ export function EventsScreen() {
         <Panel title="Closed events" meta={<EventsCountLabel c={count} />} bodyClassName="pb-0 pt-2">
           {/* phones: the rows stack (title, then the decision and its numbers), no sideways scroll */}
           <ul className="flex flex-col xl:hidden">
-            {events.map((e) => {
+            {rows.map((e) => {
               const b = budgetValues(e.budget);
-              const mag = magnitude(e, s.corpus);
+              const lone = folded.get(e.id);
               return (
                 <li key={e.id} title={idsOf(e)} className="border-t border-divider">
                   <Link href={href(e)} className="flex items-center gap-3 py-3 hover:bg-white/[0.03]">
@@ -199,7 +229,7 @@ export function EventsScreen() {
                       <EventName ev={e} corpus={s.corpus} />
                       <p className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-ink-2">
                         <DecisionCell ev={e} />
-                        <span className="whitespace-nowrap text-ink">{mag ?? "–"}</span>
+                        {lone && <FoldedNote ev={lone} href={href(lone)} />}
                         {b?.decide_to_cmd_us != null && <span>decision → command <span className="text-ink">{fmtUs(b.decide_to_cmd_us)}</span></span>}
                         {finalLevel(e) > 0 && (allSafeBy(e).rel !== undefined ? <span>all safe by <span className="text-ink"><SafeCell ev={e} /></span></span> : <span className="text-ink"><SafeCell ev={e} /></span>)}
                       </p>
@@ -214,10 +244,9 @@ export function EventsScreen() {
           {/* the Event column is capped (≈480 px at 1440) so the data columns read beside it; the Decision column, which
               says why a close took no action, takes the rest (UI review 5, #28; ruling 11) */}
           <table className="hidden w-full table-fixed border-collapse text-[16px] leading-[22px] xl:table">
-            <caption className="sr-only">Closed events, newest first. M is the catalogue magnitude.</caption>
+            <caption className="sr-only">Closed events, newest first. M is the catalogue magnitude. A lone-trigger close the vote ignored is folded into the event that followed it in the same replay, and linked from it.</caption>
             <colgroup>
               <col className="w-[320px] min-[1400px]:w-[480px]" />
-              <col className="w-[104px]" />
               <col />
               <col className="w-[168px]" />
               <col className="w-[120px]" />
@@ -227,16 +256,16 @@ export function EventsScreen() {
             <thead>
               <tr className="text-left">
                 {HEAD.map((h, i) => (
-                  <th key={i} scope="col" className={`h-9 px-2.5 pb-2 align-bottom text-[14px] font-medium leading-5 text-ink-2 ${i === 1 || i === 3 || i === 4 ? "text-right" : ""}`}>
+                  <th key={i} scope="col" className={`h-9 px-2.5 pb-2 align-bottom text-[14px] font-medium leading-5 text-ink-2 ${i === 2 || i === 3 ? "text-right" : ""}`}>
                     {h || <span className="sr-only">Open</span>}
                   </th>
                 ))}
               </tr>
             </thead>
             <tbody>
-              {events.map((e) => {
+              {rows.map((e) => {
                 const b = budgetValues(e.budget);
-                const mag = magnitude(e, s.corpus);
+                const lone = folded.get(e.id);
                 return (
                   <tr key={e.id} title={idsOf(e)} className="cursor-pointer border-t border-divider hover:bg-white/[0.04] focus-within:bg-white/[0.04]" onClick={() => router.push(href(e))}>
                     <td className="h-[48px] py-2 pl-2.5 pr-2.5">
@@ -244,9 +273,9 @@ export function EventsScreen() {
                         <EventName ev={e} corpus={s.corpus} />
                       </Link>
                     </td>
-                    {/* one format on phone and desktop: "M7.1" */}
-                    <td className="whitespace-nowrap px-2.5 text-right text-ink">{mag ?? "–"}</td>
-                    <td className="px-2.5"><DecisionCell ev={e} /></td>
+                    <td className="px-2.5">
+                      <span className="flex flex-wrap items-baseline gap-x-3"><DecisionCell ev={e} />{lone && <FoldedNote ev={lone} href={href(lone)} />}</span>
+                    </td>
                     <td className={`px-2.5 text-right ${b?.decide_to_cmd_us != null ? "text-ink" : "text-ink-2"}`}>{b?.decide_to_cmd_us != null ? fmtUs(b.decide_to_cmd_us) : "–"}</td>
                     <td className="px-2.5 text-right text-ink"><SafeCell ev={e} /></td>
                     <td className="whitespace-nowrap px-2.5 text-ink-2">{fmtStarted(e.started_at) || "–"}</td>

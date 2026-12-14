@@ -223,3 +223,17 @@ describe("Events: Show older (UI review 3, M8)", () => {
     expect(store.state.events).toHaveLength(203);
   });
 });
+
+describe("a replay that closes a lone-trigger event first", () => {
+  it("keeps the replay's corpus id on the next event of the same replay, so the bars can name it", () => {
+    let s = reduce(started(), { type: "msg", msg: { kind: "state", replaying: true } as BridgeMsg, now: 1000 });
+    s = feed(s, line({ type: "trigger", event_id: "ev-a", station: "CI.LRL" }));
+    expect(s.live?.corpus_id).toBe("hero-x");
+    s = feed(s, line({ type: "trigger", event_id: "ev-b", station: "CI.SRT" }));
+    expect(s.live?.event_id).toBe("ev-b");
+    expect(s.live?.corpus_id).toBe("hero-x");
+    // outside a replay a new event carries no corpus id
+    const idle = feed(reduce(s, { type: "msg", msg: { kind: "state", replaying: false } as BridgeMsg, now: 1000 }), line({ type: "trigger", event_id: "ev-c", station: "CI.SRT" }));
+    expect(idle.live?.corpus_id).toBeUndefined();
+  });
+});

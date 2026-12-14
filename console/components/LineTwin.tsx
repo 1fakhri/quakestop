@@ -27,10 +27,12 @@ const ROW_LABEL: Record<Exclude<AssetKind, "train">, string> = { elevator: "Elev
 
 // horizontal geometry (px; ruling 1 after UI review 5): station names (19 px) above, the two running tracks (7 px,
 // a 64 px gap between them that the island platforms fill exactly), station code + km under the lower track, then
-// each station's assets as one row, then the legend
+// each station's assets as one row
 const TRACK = 7;
 const GAP = 64;
-const H = { gutter: 116, inset: 72, name: 10, trackA: 100, trackB: 100 + TRACK + GAP, code: 206, assets: 244, legend: 298, height: 324 };
+// (taste test 8: no dead band between the names and the upper track; no separate legend: every train and asset
+// already carries its state word beside its shape, so a legend row only repeated them)
+const H = { gutter: 116, inset: 72, name: 6, trackA: 66, trackB: 66 + TRACK + GAP, code: 172, assets: 210, height: 244 };
 // vertical geometry (px): words for the left train | left track | platform | right track | words | station info
 const V = { inset: 40, labelW: 72, gap: 40, minGap: 84, infoBelow: 8, track: 5 };
 
@@ -93,7 +95,7 @@ function Horizontal({ stations, lengthKm, trains, byStation, stale }: ViewProps)
   const minGapFrac = stations.slice(1).reduce((m, s, i) => Math.min(m, (s.km - stations[i].km) / lengthKm), 1);
   const cell = (max: number) => `min(${max}px, calc((100% - ${2 * H.inset}px) * ${minGapFrac.toFixed(5)} - 12px))`;
   const anyAssets = stations.some((s) => STATION_KINDS.some((k) => byStation.get(s.id)?.[k]));
-  const height = anyAssets ? H.height : H.height - (H.legend - H.assets);
+  const height = anyAssets ? H.height : H.assets;
   const platTop = H.trackA + TRACK / 2;
   return (
     <div className="relative" style={{ height }} data-orientation="horizontal" data-stale={stale || undefined}>
@@ -141,28 +143,7 @@ function Horizontal({ stations, lengthKm, trains, byStation, stale }: ViewProps)
 
         <TrainLayer trains={trains} geometry={geometry} stale={stale} />
       </div>
-      {anyAssets && <Legend top={H.legend} left={H.gutter} />}
     </div>
-  );
-}
-
-/** The state vocabulary, stated once under the mimic (v2 tokens: "stated in the Line legend"); shape + word. */
-function Legend({ top, left }: { top: number; left: number }) {
-  const item = "flex items-center gap-2 whitespace-nowrap";
-  const body = (cls: string, blunt = false) => (
-    <span aria-hidden className={`inline-block h-3 w-7 ${cls}`} style={blunt ? undefined : { clipPath: "polygon(0 0, calc(100% - 5px) 0, 100% 50%, calc(100% - 5px) 100%, 0 100%)" }} />
-  );
-  return (
-    <ul aria-label="Legend" className="absolute right-0 flex flex-wrap items-center gap-x-7 gap-y-1 text-body text-ink-2" style={{ top, left: left + H.inset }}>
-      <li className={item}>{body("bg-train")}Running</li>
-      <li className={item}>{body("bg-[#fbb315]")}Acting on a command</li>
-      <li className={item}>
-        <span aria-hidden className="flex items-center gap-1">{body("bg-ink-2", true)}<span className="inline-block h-4 w-[3px] bg-ink" /></span>
-        Held in its safe state
-      </li>
-      <li className={item}><span aria-hidden className="inline-block h-4 w-[3px] bg-[#ff5a52]" />Stop commanded</li>
-      <li className={item}>{body("stale-hatch border border-ink-2", true)}No data</li>
-    </ul>
   );
 }
 
