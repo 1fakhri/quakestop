@@ -119,21 +119,23 @@ export function Waveforms({ stations, waves, triggers, decisionT, threshold, sta
 
 /** Marker labels in the gutter: each beside its own line (the trigger to the left when the decision is to its right),
  * clamped to the strip, then pushed apart if they would touch. */
-export function gutterLabels(marks: { x: number; tw: number; preferLeft: boolean }[], w: number): number[] {
-  const pos = marks.map((m) => {
-    let lx = m.preferLeft ? m.x - 6 - m.tw : m.x + 6;
-    if (lx + m.tw > w) lx = m.x - 6 - m.tw;
-    if (lx < 0) lx = m.x + 6;
-    return Math.max(0, Math.min(w - m.tw, lx));
+/**
+ * Gutter labels for the marker lines (taste test 9: leaders crossing text and labels swapping order read as
+ * hand-assembled). Each label sits beside its own line, ending at it (or starting at it when there is no room to its
+ * left), never pushed away with a leader. If the trigger's and the decision's labels would touch, the trigger's word is
+ * left out: its amber line is the same on every strip, and the strip header already says "triggered t+N.NN s".
+ * Returns each label's x, or undefined for a label left out. Marks: [trigger?, decision?] in any order, by `kind`.
+ */
+export function gutterLabels(marks: { x: number; tw: number; kind: "trigger" | "decision" }[], w: number): (number | undefined)[] {
+  const pos: (number | undefined)[] = marks.map((m) => {
+    const left = m.x - 6 - m.tw;
+    return Math.max(0, Math.min(w - m.tw, left >= 0 ? left : m.x + 6));
   });
-  if (pos.length === 2) {
-    const [a, b] = pos[0] <= pos[1] ? [0, 1] : [1, 0];
-    const overlap = pos[a] + marks[a].tw + 24 - pos[b];
-    if (overlap > 0) {
-      const left = Math.min(overlap, pos[a]);
-      pos[a] -= left;
-      pos[b] = Math.min(w - marks[b].tw, pos[b] + overlap - left);
-    }
+  if (marks.length === 2) {
+    const [a, b] = [0, 1];
+    const pa = pos[a]!, pb = pos[b]!;
+    const touch = pa < pb + marks[b].tw + 16 && pb < pa + marks[a].tw + 16;
+    if (touch) pos[marks[a].kind === "trigger" ? a : b] = undefined;
   }
   return pos;
 }
@@ -257,7 +259,7 @@ function Strip(props: { waves: WaveBuffers; stationKey: string; altKey: string; 
       ctx.textAlign = "left";
       const sized = marks.map((m) => ({ ...m, tw: ctx.measureText(m.label).width }));
       const lxs = gutterLabels(
-        sized.map((m) => ({ x: m.x, tw: m.tw, preferLeft: sized.some((o) => o !== m && o.x > m.x) })),
+        sized.map((m) => ({ x: m.x, tw: m.tw, kind: m.label === "trigger" ? ("trigger" as const) : ("decision" as const) })),
         w,
       );
       for (const m of sized) {
@@ -270,20 +272,9 @@ function Strip(props: { waves: WaveBuffers; stationKey: string; altKey: string; 
       }
       sized.forEach((m, i) => {
         const lx = lxs[i];
-        const ly = y0 / 2 - 1;
+        if (lx === undefined) return;
         ctx.fillStyle = T.ink2;
-        ctx.fillText(m.label, lx, ly);
-        // a label pushed away from its line gets a leader in the line's colour along the gutter's foot
-        const near = Math.min(Math.abs(lx - m.x), Math.abs(lx + m.tw - m.x));
-        if (near > 8) {
-          const from = lx > m.x ? lx - 2 : lx + m.tw + 2;
-          ctx.strokeStyle = m.c;
-          ctx.lineWidth = 1.5;
-          ctx.beginPath();
-          ctx.moveTo(from, y0 - 6);
-          ctx.lineTo(m.x, y0 - 6);
-          ctx.stroke();
-        }
+        ctx.fillText(m.label, lx, y0 / 2 - 1);
       });
       onView(stationKey, { scale: `±${scale.toFixed(scale < 1 ? 3 : 2)} m/s²`, trigInView: trigMs === undefined || inView(trigMs) });
     };

@@ -340,3 +340,16 @@ describe("N14 · the Cianjur sparse-network lead, every number computed", () => 
     expect(sparseLead(networkOf({ ...w, stations: w.stations.map((s) => ({ ...s, site_dist_km: 10 })) }, picks, 2), -14.5, w)).toBeUndefined();
   });
 });
+
+describe("waveform marker labels (taste test 9)", () => {
+  it("sit beside their own line and leave out the trigger's word when the two would touch", async () => {
+    const { gutterLabels } = await import("../Waveforms");
+    // far apart: both shown, each ending at its own line
+    expect(gutterLabels([{ x: 300, tw: 50, kind: "trigger" }, { x: 700, tw: 90, kind: "decision" }], 1000)).toEqual([244, 604]);
+    // close together, either order: the decision keeps its label, the trigger's word goes
+    expect(gutterLabels([{ x: 640, tw: 50, kind: "trigger" }, { x: 700, tw: 90, kind: "decision" }], 1000)).toEqual([undefined, 604]);
+    expect(gutterLabels([{ x: 720, tw: 50, kind: "trigger" }, { x: 700, tw: 90, kind: "decision" }], 1000)).toEqual([undefined, 604]);
+    // no room on the left: the label starts at its line
+    expect(gutterLabels([{ x: 20, tw: 90, kind: "decision" }], 1000)).toEqual([26]);
+  });
+});
