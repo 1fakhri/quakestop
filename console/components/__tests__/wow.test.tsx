@@ -68,7 +68,8 @@ describe("warning by distance", () => {
     expect(rows.map((r) => r.textContent)).toEqual([
       "EventSite stationEpicentre → site stationWarningSite",
       "bCI.CCC11.5 km−2.27 sat the epicentre · blind zone",
-      "M7.1 Searles Valley, CA · 2019-07-06aCI.SRT16.1 km+0.76 sfixed",
+      // the corpus ID is in the row's title attribute, not the cell (taste test 5, ruling 4)
+      "M7.1 Searles Valley, CA · 2019-07-06CI.SRT16.1 km+0.76 sfixed",
       "cCI.RXH19.8 km+2.25 sat the epicentre",
     ]);
     // N17: no scroll trap around the table

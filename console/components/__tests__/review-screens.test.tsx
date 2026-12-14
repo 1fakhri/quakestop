@@ -392,9 +392,11 @@ describe("Validation screen", () => {
 
   it("shows the hero numbers of a finished run", async () => {
     withStore(live({ corpus: CORPUS, runs: [doneRun] }), <ValidationScreen />, (p) => (p.startsWith("/api/sets/") ? SET : undefined));
-    expect(await screen.findByTestId("hero-correct")).toHaveTextContent("1 / 2");
-    expect(screen.getByTestId("hero-false")).toHaveTextContent("0 / 2");
-    expect(screen.getByTestId("hero-miss")).toHaveTextContent("1 / 2");
+    // v2: a confusion table (labelled stop 2: 1 stopped, 1 missed; labelled no stop 2: no false stop)
+    expect(await screen.findByTestId("hero-correct")).toHaveTextContent(/^1$/);
+    expect(screen.getByTestId("hero-correct").parentElement).toHaveTextContent(/Labelled stop 2/);
+    expect(screen.getByTestId("hero-false")).toHaveTextContent(/^0$/);
+    expect(screen.getByTestId("hero-miss")).toHaveTextContent(/^1\s*miss$/);
     expect(screen.getByTestId("hero-worst")).toHaveTextContent("540 µs");
     expect(screen.getByText(/c0ffee111111/)).toBeInTheDocument();
   });
@@ -408,14 +410,14 @@ describe("Validation screen", () => {
     };
     withStore(live({ corpus: CORPUS, runs: [errRun] }), <ValidationScreen />, (p) => (p.startsWith("/api/sets/") ? SET : undefined));
     const scored = await screen.findByTestId("hero-scored");
-    // "Scored n / N" is the first tile
+    // "Scored n of N" comes first
     const tiles = screen.getAllByTestId(/^hero-/);
     expect(tiles[0]).toBe(scored);
-    expect(scored).toHaveTextContent("4 / 5");
+    expect(scored).toHaveTextContent("Scored 4 of 5");
     expect(scored.parentElement).toHaveTextContent(/1 not scored/);
-    // rates over the full run: 3 stop-labelled events ran, 1 of them unscored
-    expect(screen.getByTestId("hero-correct")).toHaveTextContent("1 / 3");
-    expect(screen.getByTestId("hero-correct").parentElement).toHaveTextContent("stop-labelled, 1 unscored");
+    // counts over the full run: 3 stop-labelled events ran, 1 of them unscored (said in the row label)
+    expect(screen.getByTestId("hero-correct")).toHaveTextContent(/^1$/);
+    expect(screen.getByTestId("hero-correct").parentElement).toHaveTextContent(/Labelled stop 3\s*1 unscored/);
     // the row gives the reason, never a bare "Error"
     expect(screen.getByTestId("vrow-ls-3")).toHaveTextContent("Not scored · replay refused (E_ARG)");
   });

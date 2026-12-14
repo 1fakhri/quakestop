@@ -1,10 +1,12 @@
 "use client";
-// Hero numbers of a validation run. Coverage comes first (B5): "Scored n / N". Every rate is over the full run,
-// with what is still unscored said in the same breath ("1 / 20 stop-labelled, 19 unscored"). Tiles read "–" until
-// the first scored result. A non-zero false stop / miss count is a result, not a live action: neutral Warning icon.
-import { WarningIcon } from "@/components/Glyphs";
+// "Decisions against labels": a validation run as a confusion table (labelled stop / no stop against got stop / no
+// stop), not a row of KPI tiles (design-direction.md, taste test 1 ruling 5). Coverage comes first (B5): "Scored n of
+// N". Counts are over the full run, with what is still unscored said in the row label. Cells read "–" until the first
+// scored result. A miss or a false stop is a caution result: the amber diamond and a word, never colour alone; the
+// correct cells stay neutral. The worst decision → command is one sentence line under the table, not a stat.
 import type { ValidationRunView } from "@/lib/types";
 import { fmtUs } from "@/lib/format";
+import { CautionDiamond } from "./ValidationTable";
 
 export interface PlannedCounts {
   /** events in the run */
@@ -13,6 +15,8 @@ export interface PlannedCounts {
   stop: number;
   noStop: number;
 }
+
+const plural = (n: number, one: string, many: string) => (n === 1 ? one : many);
 
 export function ValidationSummary({ run, planned, dev = false }: { run: ValidationRunView; planned?: PlannedCounts; dev?: boolean }) {
   const s = run.summary;
@@ -25,84 +29,96 @@ export function ValidationSummary({ run, planned, dev = false }: { run: Validati
   const stopN = Math.max(planned?.stop ?? 0, ranStop);
   const noStopN = Math.max(planned?.noStop ?? 0, ranNoStop);
   const none = scored.length === 0;
-  const unscored = (all: number, n: number) => (all - n > 0 ? `, ${all - n} unscored` : "");
   const notScored = run.results.length - scored.length;
   const left = total - run.results.length;
+  const coverage = [
+    notScored > 0 ? `${notScored} not scored (see the rows)` : "",
+    left > 0 ? `${left} ${run.status === "running" ? "still to run" : "never ran"}` : "",
+  ].filter(Boolean).join(" · ");
+  const coverageBad = notScored > 0 || (left > 0 && run.status !== "running");
+  const unscored = (all: number, n: number) => (all - n > 0 ? `${all - n} unscored` : "");
 
-  const tiles = [
-    {
-      id: "scored",
-      label: "Scored",
-      value: (
-        <>
-          {scored.length}
-          <span className="text-ink-2"> / {total}</span>
-        </>
-      ),
-      sub: [
-        notScored > 0 ? `${notScored} not scored (see the rows)` : "",
-        left > 0 ? `${left} ${run.status === "running" ? "still to run" : "never ran"}` : "",
-      ].filter(Boolean).join(" · ") || "every event in the run scored",
-      bad: notScored > 0 || (left > 0 && run.status !== "running"),
-    },
-    {
-      id: "correct",
-      label: "Correct stops",
-      value: none ? "–" : (
-        <>
-          {s.correct_stops}
-          <span className="text-ink-2"> / {stopN}</span>
-        </>
-      ),
-      sub: `stop-labelled${unscored(stopN, scoredStop)}`,
-      bad: false,
-    },
-    {
-      id: "false",
-      label: "False stops",
-      value: none ? "–" : (
-        <>
-          {s.false_stops}
-          <span className="text-ink-2"> / {noStopN}</span>
-        </>
-      ),
-      sub: `no-stop events that stopped the line${unscored(noStopN, scoredNoStop)}`,
-      bad: !none && s.false_stops > 0,
-    },
-    {
-      id: "miss",
-      label: "Misses",
-      value: none ? "–" : (
-        <>
-          {s.misses}
-          <span className="text-ink-2"> / {stopN}</span>
-        </>
-      ),
-      sub: `stop-labelled events not stopped${unscored(stopN, scoredStop)}`,
-      bad: !none && s.misses > 0,
-    },
-    {
-      id: "worst",
-      label: "Worst decision → command",
-      value: <>{fmtUs(s.worst_decide_to_cmd_us)}</>,
-      sub: dev ? "dev fixture · synthetic, not measured on QNX" : "measured on the QNX target, every command of the run",
-      bad: false,
-    },
-  ];
+  const misses = s.misses;
+  const falses = s.false_stops;
+  const errors = misses + falses;
+
   return (
-    <dl className="grid grid-cols-2 gap-px overflow-hidden rounded-panel border border-hairline bg-hairline sm:grid-cols-3 xl:grid-cols-5">
-      {tiles.map((t) => (
-        <div key={t.id} className={`flex min-w-0 flex-col bg-panel px-4 py-3 ${t.id === "scored" ? "col-span-2 sm:col-span-1" : ""}`}>
-          <dt className="label-micro flex items-center gap-1.5">
-            {t.bad && <WarningIcon size={12} weight="bold" className="shrink-0 text-ink-2" aria-label="needs attention" />}
-            {t.label}
-          </dt>
-          <dd data-testid={`hero-${t.id}`} className="mt-1 font-mono text-hero text-ink">
-            {t.value}
-          </dd>
-          <dd className="mt-1 text-body text-ink-2">{t.sub}</dd>
-        </div>
-      ))}
-    </dl>
+    <div className="flex min-w-0 flex-col">
+      <p className="text-[15px] leading-[22px] text-ink">
+        {coverageBad && <CautionDiamond className="mr-1.5" />}
+        <span data-testid="hero-scored" className="font-semibold">Scored {scored.length} of {total}</span>
+        <span className="text-ink-2"> · {coverage || "every event in the run scored"}</span>
+      </p>
+
+      <table className="mt-3 w-full border-collapse text-[16px] leading-[22px]">
+        <caption className="sr-only">Decisions against labels: rows are the label, columns what the line did</caption>
+        <thead>
+          <tr>
+            <td className="pb-2" />
+            <th scope="col" className="pb-2 pl-3 text-right text-[14px] font-medium text-ink-2">Got stop</th>
+            <th scope="col" className="pb-2 pl-3 text-right text-[14px] font-medium text-ink-2">Got no stop</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr className="border-t border-divider">
+            <th scope="row" className="whitespace-nowrap py-3 pr-2 text-left font-normal text-ink">
+              Labelled stop <span className="text-ink-2">{stopN}</span>
+              {unscored(stopN, scoredStop) && <span className="block text-[14px] leading-5 text-ink-2">{unscored(stopN, scoredStop)}</span>}
+            </th>
+            <td data-testid="hero-correct" className="py-3 pl-3 text-right align-middle text-[28px] font-semibold leading-8 text-ink">
+              {none ? "–" : s.correct_stops}
+            </td>
+            <td className="py-3 pl-3 text-right align-middle">
+              <Count testId="hero-miss" n={none ? undefined : misses} word={plural(misses, "miss", "misses")} />
+            </td>
+          </tr>
+          <tr className="border-t border-divider">
+            <th scope="row" className="whitespace-nowrap py-3 pr-2 text-left font-normal text-ink">
+              Labelled no stop <span className="text-ink-2">{noStopN}</span>
+              {unscored(noStopN, scoredNoStop) && <span className="block text-[14px] leading-5 text-ink-2">{unscored(noStopN, scoredNoStop)}</span>}
+            </th>
+            <td className="py-3 pl-3 text-right align-middle">
+              <Count testId="hero-false" n={none ? undefined : falses} word={plural(falses, "false stop", "false stops")} />
+            </td>
+            <td className="py-3 pl-3 text-right align-middle text-[28px] font-semibold leading-8 text-ink">{none ? "–" : s.correct_no_stops}</td>
+          </tr>
+        </tbody>
+      </table>
+
+      {!none && (
+        <p className="mt-3 border-t border-divider pt-3 text-[15px] leading-[22px] text-ink-2">
+          {errors === 0 ? (
+            "No misses and no false stops in the scored events."
+          ) : (
+            <>
+              {misses > 0 && <>{misses} {plural(misses, "miss", "misses")} (a stop-labelled event the line did not stop for)</>}
+              {misses > 0 && falses > 0 && " and "}
+              {falses > 0 && <>{falses} {plural(falses, "false stop", "false stops")} (a no-stop event that stopped the line)</>}. {plural(errors, "It is", "Each is")} marked in the table below.
+            </>
+          )}
+        </p>
+      )}
+
+      <p className="mt-3 flex flex-wrap items-baseline gap-x-3 border-t border-divider pt-3 text-[15px] leading-[22px] text-ink">
+        <span className="min-w-0 flex-1">
+          Worst decision → command, every command of the run
+          <span className="block text-[14px] leading-5 text-ink-2">{dev ? "dev fixture · synthetic, not measured on QNX" : "measured on the QNX target"}</span>
+        </span>
+        <span data-testid="hero-worst" className="whitespace-nowrap text-[16px] font-semibold">{fmtUs(s.worst_decide_to_cmd_us)}</span>
+      </p>
+    </div>
+  );
+}
+
+/** An error cell: neutral "0"; a non-zero count carries the amber diamond and its word (caution, never colour alone). */
+function Count({ n, word, testId }: { n: number | undefined; word: string; testId: string }) {
+  if (n === undefined) return <span data-testid={testId} className="text-[28px] font-semibold leading-8 text-ink">–</span>;
+  if (n === 0) return <span data-testid={testId} className="text-[28px] font-semibold leading-8 text-ink">0</span>;
+  return (
+    <span data-testid={testId} className="inline-flex items-baseline justify-end gap-1.5 whitespace-nowrap text-ink">
+      <CautionDiamond className="self-center" />
+      <span className="text-[28px] font-semibold leading-8">{n}</span>
+      <span className="text-[15px] font-semibold">{word}</span>
+    </span>
   );
 }

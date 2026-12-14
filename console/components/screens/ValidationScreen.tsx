@@ -90,11 +90,11 @@ export function ValidationScreen() {
   const bridgeDown = s.bridge !== "open" && !s.runsLoaded;
 
   return (
-    <div className="flex flex-col gap-4">
-      <div data-seeded-slot className="flex flex-wrap items-center gap-x-4 gap-y-2">
+    <div className="flex min-w-0 flex-col gap-5">
+      <div data-seeded-slot className="flex flex-wrap items-end gap-x-4 gap-y-3">
         <div className="min-w-0">
-          <h1 className="text-title font-medium text-ink">Validation</h1>
-          <p className="text-body text-ink-2">
+          <h1 className="text-[28px] font-semibold leading-[34px] tracking-[-0.01em] text-ink">Validation</h1>
+          <p className="text-[15px] leading-[22px] text-ink-2">
             {dev ? "Dev fixture · runs against the fake target, not QNX." : "Every recorded event replayed on the QNX target at real speed, scored against its label."}
           </p>
         </div>
@@ -126,22 +126,32 @@ export function ValidationScreen() {
           {s.runsError && <LoadError error={s.runsError} onRetry={() => store.retryHistory()} />}
           {run.status === "running" && <Progress run={run} rows={rows} now={now} onStop={() => store.command("stop")} canStop={phase === "live"} />}
           {run.status === "error" && (
-            <div role="alert" className="flex items-start gap-2 rounded-panel border border-serious/50 bg-serious/16 px-4 py-3 text-body text-ink">
-              <WarningOctagonIcon size={16} weight={iconWeight(16)} className="mt-px shrink-0 text-serious" aria-hidden />
+            <div role="alert" className="flex items-start gap-2 border-t border-divider pt-3 text-[15px] leading-[22px] text-ink">
+              <WarningOctagonIcon size={16} weight={iconWeight(16)} className="mt-[3px] shrink-0 text-serious" aria-hidden />
               <p>
-                This run stopped after <span className="font-mono">{run.results.length}</span> of <span className="font-mono">{run.planned}</span> events: {run.error ?? "unknown error"}. The results it got are below; start a new run to score the rest.
+                This run stopped after {run.results.length} of {run.planned} events: {run.error ?? "unknown error"}. The results it got are below; start a new run to score the rest.
               </p>
             </div>
           )}
-          <ValidationSummary run={run} planned={planned} dev={!!run.dev_fixture} />
-          <p className="text-body text-ink-2">
-            <span className="font-mono">{run.id}</span> · settings <span className="font-mono">{shortHash(run.settings_hash)}</span> · {fmtWhen(run.started_at)}
-            {run.finished_at ? <> → {fmtWhen(run.finished_at).slice(11)}</> : null} · <span className="font-mono">{run.planned}</span> events, {classesLabel(run.classes)}
-          </p>
-          <Panel title="Warning time by distance" titleId="warn-title" meta={<span data-seeded-slot className="flex flex-wrap items-center gap-2">stop-labelled events this run stopped</span>}>
-            <WarningByDistance run={run} corpus={s.corpus} titleId="warn-title" />
-          </Panel>
-          <Panel title="Per event" meta={<span>Rows with › open their event review</span>}>
+          {/* the lead: the chart, then the run's decisions against its labels (taste test 1, ruling 5) */}
+          <div className="grid min-w-0 grid-cols-1 gap-x-12 lg:grid-cols-[minmax(0,1fr)_400px] xl:grid-cols-[minmax(0,1fr)_430px]">
+            <Panel title="Warning time by distance" titleId="warn-title" meta={<span data-seeded-slot className="flex flex-wrap items-center gap-2">stop-labelled events this run stopped</span>} bodyClassName="pb-6">
+              <WarningByDistance run={run} corpus={s.corpus} titleId="warn-title" />
+            </Panel>
+            <Panel title="Decisions against labels" bodyClassName="pb-6">
+              <p className="text-[14px] leading-5 text-ink-2">
+                Run <span className="font-mono text-ink">{run.id}</span> · settings <span className="font-mono text-ink">{shortHash(run.settings_hash)}</span>
+                <span className="block">
+                  {fmtWhen(run.started_at)}
+                  {run.finished_at ? <> → {fmtWhen(run.finished_at).slice(11)}</> : null} · {run.planned} events, {classesLabel(run.classes)}
+                </span>
+              </p>
+              <div className="mt-3">
+                <ValidationSummary run={run} planned={planned} dev={!!run.dev_fixture} />
+              </div>
+            </Panel>
+          </div>
+          <Panel title="Per event" meta={<span>select a row to open its review</span>}>
             <ValidationTable rows={rows} stale={phase === "stale"} />
           </Panel>
         </>
@@ -156,16 +166,16 @@ function Progress({ run, rows, now, onStop, canStop }: { run: ValidationRunView;
   const eta = etaMs(run, rows, now);
   const [stopping, setStopping] = useState(false);
   return (
-    <section data-testid="validation-progress" aria-label="Validation in progress" className="rounded-panel border border-hairline bg-raised px-4 py-3">
+    <section data-testid="validation-progress" aria-label="Validation in progress" className="border-t border-divider pt-3.5">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-        <p className="flex items-center gap-2 text-em font-medium text-ink">
+        <p className="flex items-center gap-2 text-[17px] font-semibold leading-6 text-ink">
           <CircleNotchIcon size={16} weight={iconWeight(16)} className="shrink-0 text-ink-2" aria-hidden />
           <span>
-            <span className="font-mono">{n}</span> of <span className="font-mono">{run.planned}</span> · about <span className="font-mono">{fmtDuration(eta)}</span> left
+            {n} of {run.planned} · about {fmtDuration(eta)} left
           </span>
         </p>
         {run.current && (
-          <p className="min-w-0 text-body text-ink-2">
+          <p className="min-w-0 text-[15px] text-ink-2">
             replaying <span className="font-mono text-ink">{run.current}</span>
           </p>
         )}
@@ -187,10 +197,10 @@ function Progress({ run, rows, now, onStop, canStop }: { run: ValidationRunView;
           </ConfirmButton>
         </span>
       </div>
-      <div className="mt-2 h-1 w-full overflow-hidden rounded-full bg-white/[0.08]" role="progressbar" aria-valuemin={0} aria-valuemax={run.planned} aria-valuenow={n} aria-label="Events scored">
-        <div className="h-full rounded-full bg-ink transition-[width] duration-200" style={{ width: `${pct}%` }} />
+      <div className="mt-3 h-1.5 w-full overflow-hidden bg-white/[0.08]" role="progressbar" aria-valuemin={0} aria-valuemax={run.planned} aria-valuenow={n} aria-label="Events scored">
+        <div className="h-full bg-ink-2 transition-[width] duration-200" style={{ width: `${pct}%` }} />
       </div>
-      <p className="mt-2 text-body text-ink-2">
+      <p className="mt-2 text-[15px] leading-[22px] text-ink-2">
         Each recording replays at real speed (150 s). The run continues if you leave this screen. Stop run ends it now: the event in progress is left unscored.
       </p>
     </section>
@@ -200,14 +210,14 @@ function Progress({ run, rows, now, onStop, canStop }: { run: ValidationRunView;
 function EmptyRuns({ set, corpus, button, dev }: { set?: SetEventView[]; corpus: CorpusEvent[]; button: React.ReactNode; dev: boolean }) {
   const n = set?.length;
   return (
-    <section data-testid="validation-empty" aria-labelledby="vempty" className="max-w-[720px] rounded-panel border border-hairline bg-panel p-6">
-      <h2 id="vempty" className="text-title font-medium text-ink">No validation run yet</h2>
-      <p className="mt-2 max-w-[62ch] text-em text-ink-2">
+    <section data-testid="validation-empty" aria-labelledby="vempty" className="max-w-[760px] border-t border-divider pt-5">
+      <h2 id="vempty" className="text-[19px] font-semibold leading-6 text-ink">No validation run yet</h2>
+      <p className="mt-2 max-w-[64ch] text-[15px] leading-[22px] text-ink-2">
         A run replays each recorded event on the {dev ? "dev fake target" : "QNX target"} at real speed and scores the decision against its label: stop or no stop.
         {n ? (
           <>
-            {" "}Each recording is 150 s, so the full set of <span className="font-mono text-ink">{n}</span> events takes about{" "}
-            <span className="font-mono text-ink">{fmtDuration(setDurationMs(set!, corpus))}</span>; one class is shorter.
+            {" "}Each recording is 150 s, so the full set of <span className="text-ink">{n}</span> events takes about{" "}
+            <span className="whitespace-nowrap text-ink">{fmtDuration(setDurationMs(set!, corpus))}</span>; one class is shorter.
           </>
         ) : (
           " Each recording is 150 s, so a full run takes hours; one class is shorter."
@@ -254,7 +264,7 @@ function RunValidation({ set, corpus, blocked, onStart }: { set?: SetEventView[]
         <Popover.Portal>
           {/* N9/M20: anchored to the button's start edge and kept clear of the 72 px rail */}
           <Popover.Content align="start" sideOffset={8} avoidCollisions collisionPadding={padding} aria-labelledby="classes-title" className="z-50 w-[min(400px,calc(100vw-24px))] rounded-panel border border-control-border bg-raised p-4">
-            <p id="classes-title" className="label-micro">Classes to replay</p>
+            <p id="classes-title" className="text-[15px] font-semibold text-ink">Classes to replay</p>
             <ul className="mt-2 flex flex-col">
               {CLASSES.map((c) => {
                 const on = picked.includes(c.id);
@@ -262,13 +272,13 @@ function RunValidation({ set, corpus, blocked, onStart }: { set?: SetEventView[]
                   <li key={c.id}>
                     <label className="flex cursor-pointer items-start gap-3 rounded-control px-1 py-2 hover:bg-white/5">
                       <input type="checkbox" checked={on} onChange={() => toggle(c.id)} className="peer sr-only" />
-                      <span aria-hidden className={`mt-0.5 grid h-4 w-4 shrink-0 place-items-center rounded-[4px] border peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-ink ${on ? "border-ink bg-ink text-page" : "border-control-border"}`}>
+                      <span aria-hidden className={`mt-0.5 grid h-4 w-4 shrink-0 place-items-center rounded-control border peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-ink ${on ? "border-ink bg-ink text-page" : "border-control-border"}`}>
                         {on && <CheckIcon size={11} weight="bold" />}
                       </span>
                       <span className="min-w-0 flex-1">
                         <span className="flex items-baseline justify-between gap-2 text-body text-ink">
                           {c.label}
-                          <span className="font-mono text-ink-2">{count(c.id) ?? "–"}</span>
+                          <span className="text-ink-2">{count(c.id) ?? "–"}</span>
                         </span>
                         <span className="block text-body text-ink-2">{c.hint}</span>
                       </span>
@@ -279,7 +289,7 @@ function RunValidation({ set, corpus, blocked, onStart }: { set?: SetEventView[]
             </ul>
             <div className="mt-3 flex items-center justify-between gap-3 border-t border-divider pt-3">
               <p className="text-body text-ink-2">
-                <span className="font-mono text-ink">{chosen.length}</span> events · about <span className="font-mono text-ink">{fmtDuration(setDurationMs(chosen, corpus))}</span>
+                <span className="text-ink">{chosen.length}</span> events · about <span className="text-ink">{fmtDuration(setDurationMs(chosen, corpus))}</span>
               </p>
               {!armed && (
                 <Button variant="primary" onClick={() => setArmed(true)} disabled={busy || picked.length === 0}>
@@ -292,10 +302,10 @@ function RunValidation({ set, corpus, blocked, onStart }: { set?: SetEventView[]
               <div className="mt-3 rounded-control border border-control-border px-3 py-2.5">
                 <ConfirmBar
                   testId="run-confirm"
-                  question={<>Replay <span className="font-mono">{chosen.length}</span> recorded {chosen.length === 1 ? "event" : "events"} on the target, one after another?</>}
+                  question={<>Replay {chosen.length} recorded {chosen.length === 1 ? "event" : "events"} on the target, one after another?</>}
                   consequence={
                     <>
-                      <span className="font-mono">{chosen.length}</span> {chosen.length === 1 ? "event" : "events"} · about <span className="font-mono">{fmtDuration(setDurationMs(chosen, corpus))}</span> · each stop is commanded to every asset; Line shows REPLAY during the run.
+                      {chosen.length} {chosen.length === 1 ? "event" : "events"} · about {fmtDuration(setDurationMs(chosen, corpus))} · each stop is commanded to every asset; Line shows REPLAY during the run.
                     </>
                   }
                   verb="Start run"
@@ -329,12 +339,12 @@ function RunSelect({ runs, selected, onSelect }: { runs: ValidationRunView[]; se
     <Popover.Root open={open} onOpenChange={setOpen}>
       <Popover.Trigger asChild>
         <Button className="min-w-0 flex-1 shrink! justify-between sm:flex-none">
-          <span className="min-w-0 max-w-64 truncate">
+          <span className="min-w-0 max-w-80 truncate">
             <span className="sr-only">Select run: </span>
             {selected ? (
               <>
-                <span className="font-mono">{fmtWhen(selected.started_at)}</span>
-                <span className="text-ink-2"> · {shortHash(selected.settings_hash).slice(0, 8)}</span>
+                Run of {fmtWhen(selected.started_at)}
+                <span className="text-ink-2"> · <span className="font-mono">{shortHash(selected.settings_hash).slice(0, 8)}</span></span>
               </>
             ) : (
               "Select run"
@@ -366,11 +376,11 @@ function RunSelect({ runs, selected, onSelect }: { runs: ValidationRunView[]; se
                     </span>
                     <div className="min-w-0 flex-1">
                       <p className="truncate text-body text-ink">
-                        <span className="font-mono">{fmtWhen(r.started_at)}</span>
+                        {fmtWhen(r.started_at)}
                         <span className="text-ink-2"> · {classesLabel(r.classes)}</span>
                       </p>
-                      <p className="truncate font-mono text-[12px] leading-4 text-ink-2">
-                        settings {shortHash(r.settings_hash)} · {r.results.length}/{r.planned}
+                      <p className="truncate text-[14px] leading-5 text-ink-2">
+                        settings <span className="font-mono">{shortHash(r.settings_hash)}</span> · {r.results.length} of {r.planned} ran
                       </p>
                     </div>
                     <span className="flex shrink-0 items-center gap-1.5 text-body text-ink-2">
@@ -381,8 +391,8 @@ function RunSelect({ runs, selected, onSelect }: { runs: ValidationRunView[]; se
                       ) : (
                         <>
                           <StatusIcon kind={kind} size={12} />
-                          <span className="font-mono">
-                            {r.summary.correct_stops + r.summary.correct_no_stops}/{r.summary.total}
+                          <span>
+                            {r.summary.correct_stops + r.summary.correct_no_stops} of {r.summary.total} correct
                           </span>
                         </>
                       )}
@@ -400,9 +410,9 @@ function RunSelect({ runs, selected, onSelect }: { runs: ValidationRunView[]; se
 
 function LoadError({ error, onRetry }: { error: string; onRetry: () => void }) {
   return (
-    <div role="alert" className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-panel border border-serious/50 bg-serious/16 px-4 py-3">
+    <div role="alert" className="flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-divider pt-3">
       <WarningOctagonIcon size={16} weight={iconWeight(16)} className="shrink-0 text-serious" aria-hidden />
-      <p className="min-w-0 flex-1 text-body text-ink">
+      <p className="min-w-0 flex-1 text-[15px] text-ink">
         Couldn’t load validation runs from the bridge <span className="font-mono text-ink-2">({error})</span>.
       </p>
       <Button size="sm" className="border-ink-3!" onClick={onRetry}>
@@ -415,17 +425,15 @@ function LoadError({ error, onRetry }: { error: string; onRetry: () => void }) {
 function ValidationSkeleton() {
   return (
     <Loading label="Loading validation runs" title="Validation" className="flex flex-col gap-4">
-      <div className="grid grid-cols-2 gap-px sm:grid-cols-3 xl:grid-cols-5">
-        {[0, 1, 2, 3, 4].map((i) => (
-          <Skel key={i} className="h-[92px]" />
-        ))}
+      <div className="grid grid-cols-1 gap-x-12 gap-y-4 lg:grid-cols-[minmax(0,1fr)_430px]">
+        <Skel className="h-[380px]" />
+        <Skel className="h-[300px]" />
       </div>
-      <Skel className="h-4 w-80" />
-      <div className="rounded-panel border border-hairline bg-panel p-4">
+      <div className="border-t border-divider pt-4">
         <Skel className="h-7 w-96" />
         <div className="mt-3 flex flex-col gap-1">
           {Array.from({ length: 10 }, (_, i) => (
-            <Skel key={i} className="h-8" />
+            <Skel key={i} className="h-10" />
           ))}
         </div>
       </div>

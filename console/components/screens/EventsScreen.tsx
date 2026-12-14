@@ -5,6 +5,7 @@ import { useMemo } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { CaretRightIcon, WarningOctagonIcon } from "@/components/Glyphs";
+import { CautionDiamond } from "../ValidationTable";
 import { useConsole, useConsoleStore } from "../ConsoleProvider";
 import { TitleText } from "../TitleText";
 import { corpusTitle, eventsCount, isDevFixture, phaseOf, type EventsCount } from "@/lib/derive";
@@ -14,14 +15,30 @@ import { budgetValues } from "@/lib/budget";
 import { fmtRel, fmtUs } from "@/lib/format";
 import type { CorpusEvent, StoredEvent } from "@/lib/types";
 import { Button, Loading, Panel, Skel } from "../ui";
-import { HistoryPill, iconWeight } from "../Status";
+import { iconWeight } from "../Status";
 import { FirstRun } from "../EmptyTarget";
 import { fmtStarted } from "./EventReviewScreen";
 
+/** The closed decision as a word (history is neutral: no glyph, no colour; M17). */
 export function DecisionCell({ ev }: { ev: StoredEvent }) {
   const l = finalLevel(ev);
   if (l === 0) return <span className="text-ink-2">No action</span>;
-  return <HistoryPill label={l === 2 ? "Stop" : "Slow"} />;
+  return <span className="font-semibold text-ink">{l === 2 ? "Stop" : "Slow"}</span>;
+}
+
+/** "All safe by": the time, or (abnormal) how many assets never confirmed, with the caution diamond and its word. */
+function SafeCell({ ev }: { ev: StoredEvent }) {
+  const safe = allSafeBy(ev);
+  if (safe.rel !== undefined) return <>{fmtRel(safe.rel, 1)}</>;
+  if (safe.total === 0) return <span className="text-ink-2">–</span>;
+  // every asset confirmed, but no trigger to time it from: normal, so no marker
+  if (safe.safe === safe.total) return <>{safe.total} of {safe.total} safe</>;
+  return (
+    <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+      <CautionDiamond />
+      {safe.safe} of {safe.total} safe
+    </span>
+  );
 }
 
 function magnitude(ev: StoredEvent, corpus: CorpusEvent[]): number | undefined {
@@ -29,15 +46,20 @@ function magnitude(ev: StoredEvent, corpus: CorpusEvent[]): number | undefined {
   return c?.mag ?? (typeof ev.mag === "number" ? ev.mag : undefined);
 }
 
+/** Machine IDs for the row's title attribute (taste test 5, ruling 4: corpus IDs stay out of the table). */
+const idsOf = (ev: StoredEvent) => (ev.corpus_id ? `${ev.corpus_id} · ${ev.id}` : ev.id);
+
+/** The event's title in ink (the site under it when the title doesn't name it); with no title, its machine ID. */
 export function EventName({ ev, corpus }: { ev: StoredEvent; corpus: CorpusEvent[] }) {
   const t = corpusTitle(ev.corpus_id, corpus);
+  const name = t?.title ?? ev.corpus_id;
   return (
     <span className="block min-w-0">
-      <span className="block text-body font-medium text-ink"><TitleText text={t?.title ?? ev.corpus_id ?? (ev.source === "live" ? "Live event" : "Recorded event")} /></span>
-      <span className="block truncate text-[12px] leading-4 text-ink-3">
-        {t?.site && !t.siteInTitle && <>site: {t.site} · </>}
-        <span className="font-mono">{ev.corpus_id && t ? ev.corpus_id : ev.id}</span>
+      <span className="block font-medium text-ink">
+        {name ? <TitleText text={name} /> : <span className="font-mono">{ev.id}</span>}
+        {!name && <span className="ml-2 font-sans text-ink-2">{ev.source === "live" ? "live event" : "recorded event"}</span>}
       </span>
+      {t?.site && !t.siteInTitle && <span className="block text-[14px] leading-5 text-ink-2">site {t.site}</span>}
     </span>
   );
 }
@@ -46,12 +68,12 @@ export function EventName({ ev, corpus }: { ev: StoredEvent; corpus: CorpusEvent
 const n = (v: number) => v.toLocaleString("en-US");
 
 function EventsCountLabel({ c }: { c: EventsCount }) {
-  if (c.kind === "all") return <span data-testid="events-count"><span className="font-mono">{n(c.n)}</span> closed</span>;
+  if (c.kind === "all") return <span data-testid="events-count">{n(c.n)} closed</span>;
   return (
     <span data-testid="events-count">
       {/* "showing" only where there is room for it (m3: at 390 the meta wrapped to two lines) */}
-      {c.of !== undefined && <span className="hidden sm:inline">showing </span>}latest <span className="font-mono">{n(c.shown)}</span>
-      {c.of !== undefined && <> of <span className="font-mono">{n(c.of)}</span></>}
+      {c.of !== undefined && <span className="hidden sm:inline">showing </span>}latest {n(c.shown)}
+      {c.of !== undefined && <> of {n(c.of)}</>}
     </span>
   );
 }
@@ -68,13 +90,13 @@ function ShowOlder({ count }: { count: EventsCount }) {
   if (count.kind === "all" || !s.eventsTruncated) {
     if (count.kind !== "all" || (s.eventsOffset ?? 0) < EVENTS_LIMIT) return null;
     return (
-      <p data-testid="events-all-loaded" role="status" className="border-t border-divider px-4 py-3 text-body text-ink-2">
-        All <span className="font-mono">{n(count.n)}</span> loaded
+      <p data-testid="events-all-loaded" role="status" className="border-t border-divider py-3 text-[15px] text-ink-2">
+        All {n(count.n)} loaded
       </p>
     );
   }
   return (
-    <div className="flex items-center gap-3 border-t border-divider px-4 py-3">
+    <div className="flex items-center gap-3 border-t border-divider py-3">
       <Button size="sm" onClick={() => void store.loadOlderEvents()} disabled={s.olderLoading} aria-label="Show older events">
         {s.olderLoading ? "Loading…" : "Show older"}
       </Button>
@@ -83,7 +105,7 @@ function ShowOlder({ count }: { count: EventsCount }) {
   );
 }
 
-const HEAD = ["Event", "Magnitude", "Decision", "Decision → command", "All safe by", "Replayed", ""];
+const HEAD = ["Event", "Magnitude (M)", "Decision", "Decision → command", "All safe by", "Replayed", ""];
 
 export function EventsScreen() {
   const s = useConsole();
@@ -100,12 +122,12 @@ export function EventsScreen() {
 
   if (loading) {
     return (
-      <Loading label="Loading events" title="Events" className="flex flex-col gap-4">
+      <Loading label="Loading events" title="Events" className="flex flex-col gap-5">
         <div className="flex flex-col gap-2">
-          <Skel className="h-[26px] w-40" />
-          <Skel className="h-[18px] w-80" />
+          <Skel className="h-[34px] w-40" />
+          <Skel className="h-[20px] w-96" />
         </div>
-        <div className="flex flex-col gap-1 rounded-panel border border-hairline bg-panel p-4">
+        <div className="flex flex-col gap-1 border-t border-divider pt-4">
           {Array.from({ length: 8 }, (_, i) => (
             <Skel key={i} className="h-11" />
           ))}
@@ -115,19 +137,19 @@ export function EventsScreen() {
   }
 
   return (
-    <div className="flex flex-col gap-4">
+    <div className="flex min-w-0 flex-col gap-5">
       <div className="min-w-0">
-        <h1 className="text-title font-medium text-ink">Events</h1>
-        <p className="text-body text-ink-2">
+        <h1 className="text-[28px] font-semibold leading-[34px] tracking-[-0.01em] text-ink">Events</h1>
+        <p className="text-[15px] leading-[22px] text-ink-2">
           {dev ? "Dev fixture · fake target, not QNX. Newest first; open one for its timeline." : "Every event the QNX target closed, newest first. Open one for its timeline."}
         </p>
       </div>
       {phase === "first-run" && events.length === 0 ? (
         <FirstRun what="Closed events appear here once the target has run one." />
       ) : s.eventsError && events.length === 0 ? (
-        <div role="alert" className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-panel border border-serious/50 bg-serious/16 px-4 py-3">
+        <div role="alert" className="flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-divider pt-3">
           <WarningOctagonIcon size={16} weight={iconWeight(16)} className="shrink-0 text-serious" aria-hidden />
-          <p className="min-w-0 flex-1 text-body text-ink">
+          <p className="min-w-0 flex-1 text-[15px] text-ink">
             Couldn’t load events from the bridge <span className="font-mono text-ink-2">({s.eventsError})</span>.
           </p>
           <Button size="sm" className="border-ink-3!" onClick={() => store.retryHistory()}>
@@ -137,57 +159,53 @@ export function EventsScreen() {
       ) : events.length === 0 ? (
         <Panel title="Events">
           <p className="text-em text-ink">No closed events yet.</p>
-          <p className="mt-1 text-body text-ink-2">
+          <p className="mt-1 text-[15px] leading-[22px] text-ink-2">
             Replay a recorded earthquake on the{" "}
-            <Link href="/line" className="text-ink underline decoration-ink-3 underline-offset-2 hover:decoration-ink">Line</Link> screen, or run a validation; each event lands here when it closes.
+            <Link href="/line" className="text-ink underline decoration-ink-2 underline-offset-2 hover:decoration-ink">Line</Link> screen, or run a validation; each event lands here when it closes.
           </p>
         </Panel>
       ) : (
-        <Panel title="Closed events" meta={<EventsCountLabel c={count} />} bodyClassName="p-0">
-          {/* phones: cards */}
-          <ul className="flex flex-col divide-y divide-divider md:hidden">
+        <Panel title="Closed events" meta={<EventsCountLabel c={count} />} bodyClassName="pb-0 pt-2">
+          {/* phones: the rows stack (title, then the decision and its numbers), no sideways scroll */}
+          <ul className="flex flex-col md:hidden">
             {events.map((e) => {
               const b = budgetValues(e.budget);
-              const safe = allSafeBy(e);
               const mag = magnitude(e, s.corpus);
               return (
-                <li key={e.id}>
-                  <Link href={href(e)} className="flex items-start gap-3 px-4 py-3 hover:bg-white/[0.03]">
-                    <div className="min-w-0 flex-1">
+                <li key={e.id} title={idsOf(e)} className="border-t border-divider">
+                  <Link href={href(e)} className="flex items-center gap-3 py-3 hover:bg-white/[0.03]">
+                    <div className="min-w-0 flex-1 text-[15px] leading-[22px]">
                       <EventName ev={e} corpus={s.corpus} />
-                      <dl className="mt-2 grid grid-cols-2 gap-x-4 gap-y-1 text-body">
-                        <dt className="text-ink-3">Magnitude (M)</dt>
-                        <dd className="font-mono text-ink">{mag !== undefined ? mag.toFixed(1) : "–"}</dd>
-                        <dt className="text-ink-3">Decision → command</dt>
-                        <dd className="font-mono text-ink">{b?.decide_to_cmd_us != null ? fmtUs(b.decide_to_cmd_us) : "–"}</dd>
-                        <dt className="text-ink-3">All safe by</dt>
-                        <dd className="font-mono text-ink">{safe.rel !== undefined ? fmtRel(safe.rel) : "–"}</dd>
-                        <dt className="text-ink-3">Replayed</dt>
-                        <dd className="font-mono text-ink-2">{fmtStarted(e.started_at) || "–"}</dd>
-                      </dl>
+                      <p className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-ink-2">
+                        <DecisionCell ev={e} />
+                        <span>M {mag !== undefined ? mag.toFixed(1) : "–"}</span>
+                        {b?.decide_to_cmd_us != null && <span>decision → command <span className="text-ink">{fmtUs(b.decide_to_cmd_us)}</span></span>}
+                        {finalLevel(e) > 0 && (allSafeBy(e).rel !== undefined ? <span>all safe by <span className="text-ink"><SafeCell ev={e} /></span></span> : <span className="text-ink"><SafeCell ev={e} /></span>)}
+                      </p>
+                      <p className="text-[14px] leading-5 text-ink-2">replayed {fmtStarted(e.started_at) || "–"}</p>
                     </div>
-                    <DecisionCell ev={e} />
+                    <CaretRightIcon size={14} weight={iconWeight(14)} className="shrink-0 text-ink-2" aria-hidden />
                   </Link>
                 </li>
               );
             })}
           </ul>
-          <table className="hidden w-full table-fixed border-collapse text-body md:table">
+          <table className="hidden w-full table-fixed border-collapse text-[16px] leading-[22px] md:table">
             <caption className="sr-only">Closed events, newest first. M is the catalogue magnitude.</caption>
             <colgroup>
               <col />
               <col className="w-[128px]" />
               <col className="w-[112px]" />
-              <col className="w-[160px]" />
-              <col className="w-[112px]" />
-              <col className="w-[168px]" />
+              <col className="w-[176px]" />
+              <col className="w-[128px]" />
+              <col className="w-[184px]" />
               <col className="w-10" />
             </colgroup>
             <thead>
               <tr className="text-left">
                 {HEAD.map((h, i) => (
-                  <th key={i} scope="col" className={`label-micro h-8 border-b border-hairline px-3 font-medium first:pl-4 ${i === 3 || i === 4 ? "text-right" : ""}`}>
-                    {h === "Magnitude" ? <>Magnitude <span className="normal-case tracking-normal">(M)</span></> : h || <span className="sr-only">Open</span>}
+                  <th key={i} scope="col" className={`h-9 px-2.5 pb-2 align-bottom text-[14px] font-medium leading-5 text-ink-2 ${i === 1 || i === 3 || i === 4 ? "text-right" : ""}`}>
+                    {h || <span className="sr-only">Open</span>}
                   </th>
                 ))}
               </tr>
@@ -195,24 +213,21 @@ export function EventsScreen() {
             <tbody>
               {events.map((e) => {
                 const b = budgetValues(e.budget);
-                const safe = allSafeBy(e);
                 const mag = magnitude(e, s.corpus);
                 return (
-                  <tr key={e.id} className="cursor-pointer border-b border-divider hover:bg-white/[0.03]" onClick={() => router.push(href(e))}>
-                    <td className="py-2 pl-4 pr-3">
+                  <tr key={e.id} title={idsOf(e)} className="cursor-pointer border-t border-divider hover:bg-white/[0.04] focus-within:bg-white/[0.04]" onClick={() => router.push(href(e))}>
+                    <td className="py-2.5 pl-2.5 pr-2.5">
                       <Link href={href(e)} className="block min-w-0 rounded-control" onClick={(ev) => ev.stopPropagation()}>
                         <EventName ev={e} corpus={s.corpus} />
                       </Link>
                     </td>
                     {/* the header names the scale (M), so the cell is the number only */}
-                    <td className="px-3 font-mono text-ink">{mag !== undefined ? mag.toFixed(1) : "–"}</td>
-                    <td className="px-3"><DecisionCell ev={e} /></td>
-                    <td className="px-3 text-right font-mono text-ink">{b?.decide_to_cmd_us != null ? fmtUs(b.decide_to_cmd_us) : "–"}</td>
-                    <td className="px-3 text-right font-mono text-ink">
-                      {safe.rel !== undefined ? fmtRel(safe.rel) : safe.total > 0 ? <span className="text-ink-2">{safe.safe}/{safe.total} safe</span> : "–"}
-                    </td>
-                    <td className="px-3 font-mono text-ink-2">{fmtStarted(e.started_at) || "–"}</td>
-                    <td className="pr-4 text-right"><CaretRightIcon size={14} weight={iconWeight(14)} className="inline text-ink-3" aria-hidden /></td>
+                    <td className="px-2.5 text-right text-ink">{mag !== undefined ? mag.toFixed(1) : "–"}</td>
+                    <td className="px-2.5"><DecisionCell ev={e} /></td>
+                    <td className={`px-2.5 text-right ${b?.decide_to_cmd_us != null ? "text-ink" : "text-ink-2"}`}>{b?.decide_to_cmd_us != null ? fmtUs(b.decide_to_cmd_us) : "–"}</td>
+                    <td className="px-2.5 text-right text-ink"><SafeCell ev={e} /></td>
+                    <td className="whitespace-nowrap px-2.5 text-ink-2">{fmtStarted(e.started_at) || "–"}</td>
+                    <td className="pr-2.5 text-right"><CaretRightIcon size={14} weight={iconWeight(14)} className="inline text-ink-2" aria-hidden /></td>
                   </tr>
                 );
               })}

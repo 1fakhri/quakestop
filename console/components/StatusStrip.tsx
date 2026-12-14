@@ -164,7 +164,8 @@ function SystemPill({ kind, label, href }: { kind: StatusKind; label?: string; h
     <>
       <StatusIcon kind={kind} size={14} />
       <span className="hidden truncate whitespace-nowrap sm:inline">{full}</span>
-      <span className="whitespace-nowrap sm:hidden" aria-hidden>{short}</span>
+      {/* phones: calm states (normal, safe) keep only their glyph visible; alarms keep their word */}
+      <span className={`whitespace-nowrap sm:hidden ${kind === "normal" || kind === "safe" ? "sr-only" : ""}`} aria-hidden={kind === "normal" || kind === "safe" ? undefined : true}>{short}</span>
       <span className="sr-only sm:hidden">{full.slice(short.length)}</span>
     </>
   );

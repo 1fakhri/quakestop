@@ -191,13 +191,14 @@ describe("B5 · validation states its coverage first", () => {
     results: [{ event_id: "a", expected: "stop", got: "stop", warning_s: 3, decide_to_cmd_us: 500 }],
     summary: { total: 1, correct_stops: 1, correct_no_stops: 0, false_stops: 0, misses: 0, timeouts: 0, errors: 0, worst_decide_to_cmd_us: 500 },
   };
-  it("'Scored 1 / 20' first; rates over the full run with the unscored count", () => {
+  // v2: the KPI tiles became a confusion table (design-direction.md, taste test 1 ruling 5); the testids moved with them
+  it("'Scored 1 of 20' first; counts over the full run with the unscored count in the row label", () => {
     render(<ValidationSummary run={run} planned={{ total: 20, stop: 20, noStop: 0 }} />);
     const tiles = screen.getAllByTestId(/^hero-/);
     expect(tiles[0]).toHaveAttribute("data-testid", "hero-scored");
-    expect(tiles[0]).toHaveTextContent("1 / 20");
-    expect(screen.getByTestId("hero-correct")).toHaveTextContent("1 / 20");
-    expect(screen.getByTestId("hero-correct").parentElement).toHaveTextContent("stop-labelled, 19 unscored");
+    expect(tiles[0]).toHaveTextContent("Scored 1 of 20");
+    expect(screen.getByTestId("hero-correct")).toHaveTextContent(/^1$/);
+    expect(screen.getByTestId("hero-correct").parentElement).toHaveTextContent(/Labelled stop 20\s*19 unscored/);
   });
 
   it("tiles read '–' until the first scored result", () => {
