@@ -12,6 +12,10 @@ Raw output captured on a real QNX 8.0 target. Nothing here is edited by hand.
 | Drill "all four faults in one earthquake" | pass: same decision (stop), 0.6 ms apart, 5/5 safe in the event record; the killed T2 resumed its stop from a 168 ms old snapshot | `drills/dr-1797102420582-all.json` |
 | Station read latency, old vs new station_rm, under the drill hog | the FIFO 70 (detector-priority) reader: p50 0.015 ms, p99 ≤ 0.168 ms, max 0.216 ms (new) against p50 0.018, p99 ≤ 0.231, max 0.334 ms (old) | `smoke/read-latency-ab-20261212T1825Z.txt` |
 
+## Detector priority A/B (2026-12-14, build 4ad78a9)
+
+`smoke/prio-ab-20261214T023847Z.log`: `target/tests/prio_ab.sh` run twice per case on the target, QuakeStop stopped; smoke §2's set-up, the Ridgecrest replay each time, only the detector's `-p` changed. **Detector at 70:** level-2 stop 2963 / 2960 ms after the first trigger clean, 2961 / 2960 ms under four non-root FIFO 63 spinners (`qs_hog -t 4 -p 63 -U 4242`, 65 s, both CPUs); commands 6–38 µs later; longest heartbeat gap at the asset ≤ 52.8 ms. **Detector at 60** (the first layout) under the same spinners: no event, no decision, no command in the 70 s it ran, and no heartbeat reached the asset for 65.0 s (the spinners' whole run), both runs. The detector's own `hb_late` reads 1 there: its timer pulses queue while it is starved and go out in a burst, so the asset-side gap is the number to read.
+
 ## smoke/ and drills/ after fix round 1 (2026-12-12, build 7f682c1)
 
 The change: station_rm's resource-manager channel is its own `_NTO_CHF_FIXED_PRIORITY` channel, so every request (the detector's, the replayer's, the forecaster's and the wave reader's reads, a stranger's refused open) is served at 68 and no pool thread ever runs at a client's priority; a stranger's open is refused by uid before any lock (docs/priorities.md, "Channels", and the ruling there). Deployed with `scripts/run-quakestop.sh --deploy --no-start --no-console`.
