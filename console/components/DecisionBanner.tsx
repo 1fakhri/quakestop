@@ -13,7 +13,7 @@ import type { LiveEvent, StatusKind } from "@/lib/types";
 import type { ConsoleMode } from "@/lib/derive";
 import { fmtClock, fmtRel, nsCmp, nsDiffS } from "@/lib/format";
 import { decisionRel } from "@/lib/timeline";
-import { STATUS_BORDER, STATUS_TINT, StatusIcon, iconWeight } from "./Status";
+import { StatusIcon, iconWeight } from "./Status";
 import { Button } from "./ui";
 import { CodeLine } from "./CodeLine";
 
@@ -128,41 +128,41 @@ export function DecisionBanner(props: DecisionBannerProps) {
         testId="decision-banner"
         status={allSafe ? "safe" : "decision"}
         raised
-        style={{ transform: entered ? "translateY(0)" : "translateY(-12px)", opacity: entered ? 1 : 0 }}
+        style={{ opacity: entered ? 1 : 0 }}
         onClose={mode === "live" ? undefined : onDismiss}
-        action={mode === "live" ? <Button onClick={onDismiss} title="Acknowledge (Esc)">Acknowledge</Button> : undefined}
+        action={mode === "live" ? <Button onClick={onDismiss} title="Acknowledge (Esc)" className="!border-white/70 !text-white hover:!bg-black/15">Acknowledge</Button> : undefined}
       >
         {allSafe ? (
-          <p data-testid="banner-headline" className="font-mono text-title font-medium tracking-tight text-ink sm:text-hero lg:text-banner">
-            <span className="block lg:inline">{prefix}LINE SAFE</span>
-            <span className="hidden text-ink-2 lg:inline"> · </span>
-            <span className="block whitespace-nowrap lg:inline">
+          <p data-testid="banner-headline" className="flex flex-wrap items-baseline gap-x-5 text-ink">
+            <span className="text-[20px] font-bold leading-7 tracking-[0.02em] md:text-[24px]">{prefix}LINE SAFE</span>
+            <span className="sr-only"> · </span>
+            <span className="whitespace-nowrap text-[32px] font-semibold leading-none tracking-[-0.01em] md:text-[44px]">
               {commanded.safe}/{commanded.total} safe{safeBy && <> by {fmtRel(relS(live, safeBy), 2)}</>}
             </span>
           </p>
         ) : (
-          <p data-testid="banner-headline" className="font-mono text-title font-medium tracking-tight text-ink sm:text-hero lg:text-banner">
-            <span className="block lg:inline">{prefix}{LEVEL_TEXT[decision.level as 1 | 2]}</span>
-            <span className="hidden text-ink-2 lg:inline"> · </span>
-            <span className="block whitespace-nowrap lg:inline">{fmtRel(dRel, 2)}</span>
+          <p data-testid="banner-headline" className="flex flex-wrap items-baseline gap-x-5 text-white">
+            <span className="text-[20px] font-bold leading-7 tracking-[0.02em] md:text-[24px]">{prefix}{LEVEL_TEXT[decision.level as 1 | 2]}</span>
+            <span className="sr-only"> · </span>
+            <span className="whitespace-nowrap text-[40px] font-semibold leading-none tracking-[-0.01em] md:text-[56px]">{fmtRel(dRel, 2)}</span>
           </p>
         )}
-        <p className="mt-1 text-body text-ink md:text-em">
+        <p className={`mt-2 text-body md:text-em ${allSafe ? "text-ink" : "text-white"}`}>
           {allSafe ? (
             <>
-              {decision.level === 2 ? "Safe-stop" : "Slow-down"} commanded <span className="whitespace-nowrap font-mono">{fmtRel(dRel, 2)}</span> after the first trigger
+              {decision.level === 2 ? "Safe-stop" : "Slow-down"} commanded <span className="whitespace-nowrap font-semibold">{fmtRel(dRel, 2)}</span> after the first trigger
             </>
           ) : (
             <>after the first trigger</>
           )}
-          {decision.est_mmi !== undefined && <> · est. shaking <span className="whitespace-nowrap font-mono">MMI {decision.est_mmi.toFixed(1)}</span></>}
+          {decision.est_mmi !== undefined && <> · est. shaking <span className="whitespace-nowrap font-semibold">MMI {decision.est_mmi.toFixed(1)}</span></>}
           {!allSafe && (
             <>
               {" · "}
               {commanded.total === 0 ? (
                 "commands going out to every asset"
               ) : (
-                <><span className="font-mono">{commanded.safe}</span> of <span className="font-mono">{commanded.total}</span> commanded assets confirmed safe</>
+                <><span className="font-semibold">{commanded.safe}</span> of <span className="font-semibold">{commanded.total}</span> commanded assets confirmed safe</>
               )}
             </>
           )}
@@ -174,7 +174,7 @@ export function DecisionBanner(props: DecisionBannerProps) {
   else body = <Summary {...props} prefix={prefix} />;
 
   return (
-    <section aria-label="Line status" data-testid="line-status" className="min-h-[80px]">
+    <section aria-label="Line status" data-testid="line-status" className="-mx-4 md:-mx-6">
       {body}
     </section>
   );
@@ -189,11 +189,11 @@ function Band({ status, children, action, onClose, testId, role, raised = false,
       role={role}
       data-testid={testId}
       data-status={status}
-      className={`grid min-h-[80px] grid-cols-[24px_1fr_auto] items-start gap-x-2 rounded-panel border px-4 py-3 sm:gap-x-3 transition-[transform,opacity,background-color,border-color] duration-[760ms] ease-spring md:gap-x-4 md:px-5 ${STATUS_BORDER[status]} ${raised ? "bg-raised" : "bg-panel"}`}
-      style={{ ...style, backgroundImage: status === "safe" ? "linear-gradient(rgba(10,172,35,0.16), rgba(10,172,35,0.16))" : status === "decision" ? "linear-gradient(rgba(220,60,61,0.16), rgba(220,60,61,0.16))" : undefined }}
+      className={`grid grid-cols-[24px_1fr_auto] items-start gap-x-3 px-4 py-4 transition-opacity duration-150 ease-out md:gap-x-4 md:px-6 md:py-5 ${status === "decision" ? "bg-alarm text-white" : "bg-raised"}`}
+      style={style}
     >
-      <span className="flex h-[26px] items-center sm:h-8 lg:h-11" aria-hidden>
-        <StatusIcon kind={status} size={24} />
+      <span className="flex h-7 items-center md:h-14" aria-hidden>
+        <StatusIcon kind={status} size={22} className={status === "decision" ? "!text-white" : status === "safe" ? "!text-ink" : undefined} />
       </span>
       <div className="min-w-0 self-center">{children}</div>
       <div className="flex items-start gap-2">
@@ -204,7 +204,7 @@ function Band({ status, children, action, onClose, testId, role, raised = false,
             onClick={onClose}
             aria-label="Close banner (Esc)"
             title="Close (Esc)"
-            className="grid h-8 w-8 shrink-0 place-items-center rounded-control text-ink-2 hover:bg-white/5 hover:text-ink active:scale-[0.98]"
+            className={`grid h-9 w-9 shrink-0 place-items-center rounded-control ${status === "decision" ? "text-white hover:bg-black/15" : "text-ink-2 hover:bg-white/5 hover:text-ink"}`}
           >
             <XIcon size={16} weight={iconWeight(16)} aria-hidden />
           </button>
@@ -219,9 +219,9 @@ function Holding({ h, onDismiss }: { h: HoldingInfo; onDismiss: () => void }) {
   const after = h.name ? `after ${h.replay ? "replay of " : ""}${h.name}` : `after the last ${h.replay ? "replay" : "event"}`;
   return (
     <Band role="status" testId="banner-holding" status="safe" onClose={onDismiss}>
-      <p className="font-mono text-title font-medium tracking-tight text-ink sm:text-hero">HOLDING SAFE STATE</p>
+      <p className="text-[20px] font-bold leading-7 tracking-[0.02em] text-ink md:text-[24px]">HOLDING SAFE STATE</p>
       <p className="mt-1 text-em text-ink">
-        {after} · <span className="font-mono">{h.safe}</span> of <span className="font-mono">{h.total}</span> assets · reset on the target
+        {after} · <span className="font-semibold">{h.safe}</span> of <span className="font-semibold">{h.total}</span> assets · reset on the target
       </p>
       <div data-testid="reset-note" className="mt-3 flex flex-col gap-2 border-t border-divider pt-3">
         <p className="text-body text-ink-2">Assets hold their safe state until a reset on the target (as root). Resets are not sent from this console.</p>
@@ -231,7 +231,7 @@ function Holding({ h, onDismiss }: { h: HoldingInfo; onDismiss: () => void }) {
         </div>
         <p className="text-body text-ink-2">
           <code className="font-mono text-ink" title="/data/quakestop/bin/qsctl reset force">qsctl reset force</code> skips the detector’s confirmation; it is refused unless the detector process is down.{" "}
-          <span className="text-ink-3">qsctl is in <code className="font-mono">/data/quakestop/bin/</code>.</span>
+          <span className="text-ink-2">qsctl is in <code className="font-mono">/data/quakestop/bin/</code>.</span>
         </p>
       </div>
     </Band>
@@ -240,13 +240,13 @@ function Holding({ h, onDismiss }: { h: HoldingInfo; onDismiss: () => void }) {
 
 function Lost({ lastDataAt }: { lastDataAt?: number }) {
   return (
-    <div data-testid="banner-lost" className="stale-hatch grid min-h-[80px] grid-cols-[24px_1fr] items-start gap-x-3 rounded-panel border border-control-border bg-panel px-4 py-3 md:px-5">
+    <div data-testid="banner-lost" className="stale-hatch grid grid-cols-[24px_1fr] items-start gap-x-3 bg-raised px-4 py-4 md:gap-x-4 md:px-6">
       <span className="flex h-[26px] items-center" aria-hidden>
         <StatusIcon kind="unknown" size={20} />
       </span>
       <div className="min-w-0 self-center">
         <p className="text-em font-medium text-ink md:text-title">
-          Not monitoring: target lost{lastDataAt !== undefined && <> <span className="font-mono">{fmtClock(lastDataAt)}</span></>}
+          Not monitoring: target lost{lastDataAt !== undefined && <> <span className="font-semibold">{fmtClock(lastDataAt)}</span></>}
         </p>
         <p className="mt-0.5 text-body text-ink-2">Everything below is the last known state, frozen at that time. The line’s real state is unknown.</p>
       </div>
@@ -257,7 +257,7 @@ function Lost({ lastDataAt }: { lastDataAt?: number }) {
 /** "stopped by you at t+0.21 s" / "0.2 s into the replay" / "before it started". */
 function when(a: AbortedInfo): ReactNode {
   if (a.rel === undefined) return "before it started";
-  return a.base === "trigger" ? <>at <span className="font-mono">{fmtRel(a.rel, 2)}</span></> : <><span className="font-mono">{Math.max(0, a.rel).toFixed(1)} s</span> into the replay</>;
+  return a.base === "trigger" ? <>at <span className="font-semibold">{fmtRel(a.rel, 2)}</span></> : <><span className="font-semibold">{Math.max(0, a.rel).toFixed(1)} s</span> into the replay</>;
 }
 
 function Aborted(a: AbortedInfo) {
@@ -266,7 +266,7 @@ function Aborted(a: AbortedInfo) {
   if (a.byOperator) {
     // the operator's own stop: a neutral notice, not a fault
     return (
-      <div role="status" data-testid="replay-aborted" data-by="operator" className="grid min-h-[80px] grid-cols-[24px_1fr] items-start gap-x-3 rounded-panel border border-hairline bg-panel px-4 py-3 md:px-5">
+      <div role="status" data-testid="replay-aborted" data-by="operator" className="grid grid-cols-[24px_1fr] items-start gap-x-3 bg-raised px-4 py-4 md:gap-x-4 md:px-6">
         <span aria-hidden />
         <div className="min-w-0 self-center">
           <p className="text-em font-medium text-ink md:text-title">
@@ -278,7 +278,7 @@ function Aborted(a: AbortedInfo) {
     );
   }
   return (
-    <div role="status" data-testid="replay-aborted" data-by="target" className={`grid min-h-[80px] grid-cols-[24px_1fr] items-start gap-x-3 rounded-panel border px-4 py-3 md:px-5 ${STATUS_BORDER.fault} ${STATUS_TINT.fault}`}>
+    <div role="status" data-testid="replay-aborted" data-by="target" className="grid grid-cols-[24px_1fr] items-start gap-x-3 bg-raised px-4 py-4 md:gap-x-4 md:px-6">
       <span className="flex h-[26px] items-center" aria-hidden>
         <StatusIcon kind="fault" size={20} />
       </span>
@@ -299,24 +299,24 @@ function Summary({ live, stations, detecting, commanded, assetsTotal, assetsSafe
   return (
     <div
       data-testid="banner-summary"
-      className={`grid min-h-[80px] grid-cols-[24px_1fr] items-start gap-x-3 rounded-panel border px-4 py-3 md:px-5 ${isDetecting ? "border-warning/50 bg-warning/16" : "border-hairline bg-panel"}`}
+      className={`grid grid-cols-[24px_1fr] items-start gap-x-3 px-4 py-3 md:gap-x-4 md:px-6 ${isDetecting ? "bg-raised" : "border-b border-divider"}`}
     >
-      <span className="flex h-[26px] items-center" aria-hidden>
-        {isDetecting && <StatusIcon kind="detecting" size={20} />}
+      <span className="flex h-6 items-center" aria-hidden>
+        {isDetecting && <StatusIcon kind="detecting" size={18} />}
       </span>
-      <div className="min-w-0 self-center">
-        <p className="text-em font-medium text-ink md:text-title">
+      <div className="flex min-w-0 flex-wrap items-baseline gap-x-3 self-center">
+        <p className={`text-em ${isDetecting ? "font-semibold text-ink" : "font-medium text-ink"}`}>
           {isDetecting ? (
-            <>{prefix ? prefix.replace(" · ", "") + " · " : ""}Detecting · <span className="font-mono">{trig}</span> of <span className="font-mono">{stations}</span> stations triggered</>
+            <>{prefix ? prefix.replace(" · ", "") + " · " : ""}Detecting · <span className="font-semibold">{trig}</span> of <span className="font-semibold">{stations}</span> stations triggered</>
           ) : replayRunning ? (
-            <>{prefix.replace(" · ", "")} · {eventName ?? "recorded event"} · no trigger yet · <span className="font-mono">{stations}</span> stations</>
+            <>{prefix.replace(" · ", "")} · {eventName ?? "recorded event"} · no trigger yet · <span className="font-semibold">{stations}</span> stations</>
           ) : holding ? (
-            <>Holding safe state · <span className="font-mono">{assetsSafe}</span> of <span className="font-mono">{assetsTotal}</span> assets · reset on the target</>
+            <>Holding safe state · <span className="font-semibold">{assetsSafe}</span> of <span className="font-semibold">{assetsTotal}</span> assets · reset on the target</>
           ) : (
-            <>Idle · no live feed · <span className="font-mono">{stations}</span> stations configured</>
+            <>Idle · no live feed · <span className="font-semibold">{stations}</span> stations configured</>
           )}
         </p>
-        <p className="mt-0.5 text-body text-ink-2">{lastEventLine(live, commanded, assetsTotal, assetsSafe, eventName, lastClosed, assetsFaulted)}</p>
+        <p className="text-body text-ink-2">{lastEventLine(live, commanded, assetsTotal, assetsSafe, eventName, lastClosed, assetsFaulted)}</p>
       </div>
     </div>
   );
@@ -325,9 +325,9 @@ function Summary({ live, stations, detecting, commanded, assetsTotal, assetsSafe
 function lastEventLine(live: LiveEvent | null, commanded: { total: number; safe: number }, assetsTotal: number, assetsSafe: number, eventName?: string, lastClosed?: string, assetsFaulted = 0): ReactNode {
   if (!live) {
     const last = lastClosed ? <>Last closed event {lastClosed}. </> : null;
-    if (assetsSafe > 0) return <>{last}<span className="font-mono">{assetsSafe}</span> of <span className="font-mono">{assetsTotal}</span> assets holding a safe state.</>;
-    if (assetsFaulted > 0) return <>{last}<span className="font-mono">{assetsFaulted}</span> of <span className="font-mono">{assetsTotal}</span> assets have their controller down: see Processes &amp; drills.</>;
-    return <>{last ?? "No event yet. "}All <span className="font-mono">{assetsTotal}</span> assets in normal service.</>;
+    if (assetsSafe > 0) return <>{last}<span className="font-semibold">{assetsSafe}</span> of <span className="font-semibold">{assetsTotal}</span> assets holding a safe state.</>;
+    if (assetsFaulted > 0) return <>{last}<span className="font-semibold">{assetsFaulted}</span> of <span className="font-semibold">{assetsTotal}</span> assets have their controller down: see Processes &amp; drills.</>;
+    return <>{last ?? "No event yet. "}All <span className="font-semibold">{assetsTotal}</span> assets in normal service.</>;
   }
   const level = live.decision?.level ?? 0;
   const name = eventName ?? <span className="font-mono">{live.corpus_id ?? live.event_id ?? "event"}</span>;
@@ -336,8 +336,8 @@ function lastEventLine(live: LiveEvent | null, commanded: { total: number; safe:
   const lastSafe = lastSafeT(live);
   return (
     <>
-      Last event {name} · {level === 2 ? "stop" : "slow"} · <span className="font-mono">{commanded.safe}</span>/<span className="font-mono">{commanded.total}</span> safe
-      {lastSafe && <> by <span className="font-mono">{fmtRel(relS(live, lastSafe), 2)}</span></>}
+      Last event {name} · {level === 2 ? "stop" : "slow"} · <span className="font-semibold">{commanded.safe}</span>/<span className="font-semibold">{commanded.total}</span> safe
+      {lastSafe && <> by <span className="font-semibold">{fmtRel(relS(live, lastSafe), 2)}</span></>}
     </>
   );
 }

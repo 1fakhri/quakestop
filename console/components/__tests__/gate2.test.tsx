@@ -308,8 +308,8 @@ describe("N4 · the twin's asset rows", () => {
     expect(hbr.textContent).not.toMatch(/–/);
     expect(hbr.querySelectorAll("svg")).toHaveLength(0);
     const elev = screen.getByTestId("asset-E-CEN");
-    expect(within(elev).getByTestId("floor-E-CEN")).toHaveTextContent("F1");
-    expect(elev.className).toMatch(/min-w-\[136px\]/);
+    // v2: the floor in words, in the asset's row (the rows hang from the platform as a list, not fixed-width cells)
+    expect(within(elev).getByTestId("floor-E-CEN")).toHaveTextContent("floor 1");
     expect(elev.className).toMatch(/whitespace-nowrap/);
     expect(elev.querySelector(".truncate")).toBeNull();
   });

@@ -1,13 +1,12 @@
 "use client";
-// Station waveforms: up to 3 stacked strips (station series colors, direct-labeled), STA/LTA ratio trace
+// Station waveforms (v2): up to 3 stacked strips, one neutral trace each (colour only on the amber trigger and red decision marks), STA/LTA ratio trace
 // under each with the trigger threshold, trigger and decision markers. Canvas redraws only when data arrives.
 import { useEffect, useRef, useState } from "react";
 import type { HelloStation } from "@/lib/types";
 import { WAVE_WINDOW_S, ratioAt, sampleAt, type WaveBuffers, type WaveTrack } from "@/lib/ws";
 import { fmtRel, nsDiffS, nsToMs } from "@/lib/format";
 import { T } from "@/lib/tokens";
-import { canvasMono, placeMarkerLabel } from "@/lib/canvas";
-import { stationColor } from "@/lib/stations";
+import { canvasSans, placeMarkerLabel } from "@/lib/canvas";
 
 export interface WaveformsProps {
   stations: HelloStation[];
@@ -20,7 +19,7 @@ export interface WaveformsProps {
   stale?: boolean;
 }
 
-const WAVE_H = 46;
+const WAVE_H = 52;
 const RATIO_H = 18;
 const GAP = 4;
 
@@ -40,28 +39,29 @@ export function Waveforms({ stations, waves, triggers, decisionT, threshold, sta
   }, [waves]);
 
   const firstTrig = triggers[0]?.t_trigger;
-  const codes = shown.map((s) => `${s.net}.${s.sta}`);
 
   return (
     <div data-stale={stale || undefined}>
       <ol className="flex flex-col gap-3">
         {shown.map((s) => {
           const id = `${s.net}.${s.sta}`;
-          const color = stale ? T.ink3 : stationColor(id, codes);
+          // v2: one neutral trace for every station; colour only on the marks (amber trigger, red decision)
+          const color = stale ? T.inkOff : T.trace;
           const trig = triggers.find((t) => t.station === id || t.station === s.id);
           const r = ratios[id] ?? ratios[s.id];
           return (
             <li key={id} data-testid={`wave-${id}`}>
-              <div className="flex items-baseline gap-2">
-                <span aria-hidden data-color={color} className="inline-block h-2 w-2 self-center rounded-[2px]" style={{ background: color }} />
-                <span className="font-mono text-body font-medium text-ink">{id}</span>
+              <div className="flex items-baseline gap-2" data-color={color}>
+                <span className="text-em font-semibold text-ink">{id}</span>
                 {trig ? (
                   <span className="text-body text-ink-2">
-                    triggered <span className="font-mono text-ink">{fmtRel(nsDiffS(firstTrig, trig.t_trigger))}</span>
+                    triggered <span className="font-medium text-ink">{fmtRel(nsDiffS(firstTrig, trig.t_trigger))}</span>
                   </span>
-                ) : null}
-                <span className="ml-auto whitespace-nowrap text-body text-ink-3">
-                  STA/LTA <span className={`font-mono ${r !== undefined && r >= threshold ? "text-ink" : "text-ink-2"}`}>{r !== undefined ? r.toFixed(1) : "–"}</span>
+                ) : (
+                  <span className="text-body text-ink-2">no trigger</span>
+                )}
+                <span className="ml-auto whitespace-nowrap text-body text-ink-2">
+                  STA/LTA <span className={r !== undefined && r >= threshold ? "font-semibold text-ink" : "text-ink"}>{r !== undefined ? r.toFixed(1) : "–"}</span>
                 </span>
               </div>
               <Strip
@@ -77,7 +77,7 @@ export function Waveforms({ stations, waves, triggers, decisionT, threshold, sta
           );
         })}
       </ol>
-      <div className="mt-1.5 flex justify-between font-mono text-[12px] leading-4 text-ink-3" aria-hidden>
+      <div className="mt-1.5 flex justify-between text-micro text-ink-2" aria-hidden>
         <span>−{WAVE_WINDOW_S} s</span>
         <span>−15 s</span>
         <span>−10 s</span>
@@ -116,22 +116,15 @@ function Strip(props: { waves: WaveBuffers; stationKey: string; altKey: string; 
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, w, h);
       // frames
-      ctx.fillStyle = "rgba(255,255,255,0.025)";
-      ctx.fillRect(0, 0, w, WAVE_H);
-      ctx.fillRect(0, WAVE_H + GAP, w, RATIO_H);
+      // v2: no frames and no grid; one baseline under each trace (the only rule, it carries the zero)
       ctx.strokeStyle = T.divider;
       ctx.lineWidth = 1;
       ctx.beginPath();
       ctx.moveTo(0, WAVE_H / 2 + 0.5);
       ctx.lineTo(w, WAVE_H / 2 + 0.5);
+      ctx.moveTo(0, WAVE_H + GAP + RATIO_H - 0.5);
+      ctx.lineTo(w, WAVE_H + GAP + RATIO_H - 0.5);
       ctx.stroke();
-      for (let k = 1; k < 4; k++) {
-        const x = Math.round((w * k) / 4) + 0.5;
-        ctx.beginPath();
-        ctx.moveTo(x, 0);
-        ctx.lineTo(x, h);
-        ctx.stroke();
-      }
       const tr: WaveTrack | undefined = waves.tracks.get(stationKey) ?? waves.tracks.get(altKey);
       if (!tr || tr.n === 0) return;
       const endMs = tr.endMs;
@@ -181,7 +174,7 @@ function Strip(props: { waves: WaveBuffers; stationKey: string; altKey: string; 
       // or label ever runs over it (final captures, defect 3)
       // 12/16 Geist Mono for every annotation on the strip (UI review 3, M2): resolved from the CSS variable, since a
       // canvas font string cannot hold var(...)
-      ctx.font = canvasMono(c, 12);
+      ctx.font = canvasSans(c, 13);
       const ampText = `±${scale.toFixed(scale < 1 ? 3 : 2)} m/s²`;
       const ampW = ctx.measureText(ampText).width;
       /** the chip's right edge, px */
@@ -216,7 +209,7 @@ function Strip(props: { waves: WaveBuffers; stationKey: string; altKey: string; 
       // The lines are drawn after the chips, so a chip never hides a marker (UI review 3, M3).
       const marks = [
         { ms: trigMs, c: T.warning, label: "trigger", top: true },
-        { ms: decisionMs, c: T.critical, label: "decision", top: false },
+        { ms: decisionMs, c: "#ff5a52", label: "stop decided", top: false },
       ]
         .filter((m): m is typeof m & { ms: number } => m.ms !== undefined && m.ms >= startMs && m.ms <= endMs)
         .map((m) => ({ ...m, x: Math.round(xOf(m.ms)) + 0.5 }));
@@ -231,7 +224,7 @@ function Strip(props: { waves: WaveBuffers; stationKey: string; altKey: string; 
         // a top label that would run into the amplitude scale (top left) drops one line
         const ly = m.top ? (lx - 2 < ampRight + 4 ? 19 : 2) : WAVE_H - 1;
         const boxTop = m.top ? ly - 1 : ly - 16;
-        ctx.fillStyle = "rgba(21,23,26,0.85)";
+        ctx.fillStyle = "rgba(15,17,19,0.9)";
         ctx.fillRect(lx - 2, boxTop, tw + 4, 16);
         ctx.fillStyle = T.ink2;
         ctx.fillText(m.label, lx, m.top ? ly + 1 : ly - 2);
@@ -257,7 +250,7 @@ function Strip(props: { waves: WaveBuffers; stationKey: string; altKey: string; 
       ctx.lineWidth = 1;
       ctx.fillStyle = T.panel;
       ctx.fillRect(1, 1, ampW + 6, 16);
-      ctx.fillStyle = T.ink3;
+      ctx.fillStyle = T.ink2;
       ctx.textBaseline = "top";
       ctx.textAlign = "left";
       ctx.fillText(ampText, 4, 3);

@@ -162,7 +162,7 @@ export function BudgetBar({ budget, size = "md", animate = false, stale = false,
   if (!budget) {
     return (
       <div className={size === "lg" ? "py-6" : "py-2"}>
-        <div className="flex h-3 items-center rounded-sm border border-dashed border-control-border" aria-hidden />
+        <div className="flex h-3 items-center border border-dashed border-control-border" aria-hidden />
         <p className="mt-3 text-body text-ink-2">The budget appears at the decision: wave travel, link delay, vote window and decision → command.</p>
       </div>
     );
@@ -198,7 +198,7 @@ export function BudgetBar({ budget, size = "md", animate = false, stale = false,
             </span>
           )}
         </span>
-        <span data-testid="budget-total" data-seconds={total} className={`font-mono text-ink ${lg ? "text-hero" : "text-em"}`}>
+        <span data-testid="budget-total" data-seconds={total} className={`font-semibold text-ink ${lg ? "text-hero" : "text-em"}`}>
           {total.toFixed(2)} s
         </span>
       </div>
@@ -288,25 +288,25 @@ function ZoomInset({ budget, total, lg = false, source }: { budget: BudgetValues
         <line x1="99.7" y1="0" x2="0" y2="20" stroke="#8e919a" strokeWidth="1" vectorEffect="non-scaling-stroke" />
         <line x1="100" y1="0" x2="100" y2="20" stroke="#8e919a" strokeWidth="1" vectorEffect="non-scaling-stroke" />
       </svg>
-      <div data-testid="zoom-inset" data-source={source} className={`rounded-control border border-control-border bg-raised ${lg ? "p-4 md:p-5" : "p-3"}`}>
+      <div data-testid="zoom-inset" data-source={source} className={`bg-raised ${lg ? "p-4 md:p-5" : "p-3"}`}>
         <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
           <span className="text-body">
             <span className="font-medium text-ink">Decision → command</span> <span data-testid="inset-title-source" className="text-ink-2">· {caption}</span>
           </span>
-          {worst !== null && n > 0 && <span className="text-body text-ink-2">worst of <span className="font-mono">{n}</span></span>}
+          {worst !== null && n > 0 && <span className="text-body text-ink-2">worst of <span className="font-medium text-ink">{n}</span></span>}
         </div>
         {worst === null ? (
           <p className="mt-2 text-body text-ink-2">Pending: the first command has not landed yet.</p>
         ) : (
           <>
-            <p className={`mt-1 whitespace-nowrap font-mono text-ink ${lg ? "text-hero md:text-banner" : "text-hero"}`} data-testid="inset-hero">{fmtUs(worst)}</p>
+            <p className={`mt-1 whitespace-nowrap font-semibold tracking-[-0.01em] text-ink ${lg ? "text-hero md:text-banner" : "text-hero"}`} data-testid="inset-hero">{fmtUs(worst)}</p>
             <div ref={plot} className="relative mt-2" style={{ height: 66 }} role="img" aria-label={`On a 0 to ${fmtUs(max)} scale: worst ${fmtUs(worst)}${median !== undefined ? `, median ${fmtUs(median)}` : ""}${n ? `, ${n} assets` : ""}`}>
               {/* worst on the top row, median on the second (insetLabelLayout), each centred on its tick */}
-              <span data-testid="inset-worst" data-row={layout!.worst.row} className={`absolute whitespace-nowrap font-mono text-[12px] leading-4 text-ink`} style={{ left: leftPct(layout!.worst), top: 0 }}>
+              <span data-testid="inset-worst" data-row={layout!.worst.row} className={`absolute whitespace-nowrap text-micro text-ink`} style={{ left: leftPct(layout!.worst), top: 0 }}>
                 worst {fmtUs(worst)}
               </span>
               {showMedian && layout!.median && (
-                <span data-testid="inset-median" data-row={layout!.median.row} className={`absolute whitespace-nowrap font-mono text-[12px] leading-4 text-ink-2`} style={{ left: leftPct(layout!.median), top: 16 }}>
+                <span data-testid="inset-median" data-row={layout!.median.row} className={`absolute whitespace-nowrap text-micro text-ink-2`} style={{ left: leftPct(layout!.median), top: 16 }}>
                   median {fmtUs(median!)}
                 </span>
               )}
@@ -339,7 +339,7 @@ function ZoomInset({ budget, total, lg = false, source }: { budget: BudgetValues
                 <span
                   key={t}
                   data-testid="inset-tick"
-                  className={`absolute whitespace-nowrap font-mono text-[12px] leading-4 text-ink-2 ${i === 0 ? "" : i === ticks.length - 1 ? "-translate-x-full" : "-translate-x-1/2"} ${i === 1 || i === 3 ? "hidden sm:inline" : ""}`}
+                  className={`absolute whitespace-nowrap text-micro text-ink-2 ${i === 0 ? "" : i === ticks.length - 1 ? "-translate-x-full" : "-translate-x-1/2"} ${i === 1 || i === 3 ? "hidden sm:inline" : ""}`}
                   style={{ left: pct(t), top: 50 }}
                 >
                   {i === ticks.length - 1 ? (t <= 1000 ? `${Math.round(t)} µs` : fmtUs(t)) : Math.round(t)}
@@ -347,7 +347,7 @@ function ZoomInset({ budget, total, lg = false, source }: { budget: BudgetValues
               ))}
             </div>
             <p className="mt-2 text-body text-ink-2" data-testid="inset-share">
-              {source === "qnx" ? "our software on QNX" : "dev fixture · synthetic"}: <span className="whitespace-nowrap font-mono text-ink">{fmtShare(worst / 1e6, total)}</span> of the budget
+              {source === "qnx" ? "our software on QNX" : "dev fixture · synthetic"}: <span className="whitespace-nowrap font-semibold text-ink">{fmtShare(worst / 1e6, total)}</span> of the budget
             </p>
           </>
         )}
@@ -362,7 +362,7 @@ function Swatch({ seg }: { seg: Seg }) {
 
 function Value({ seg }: { seg: Seg }) {
   if (seg.pending) return <span className="text-ink-2">{seg.value}</span>;
-  return <span className={`font-mono ${seg.tone === "primary" ? "text-ink" : "text-ink-2"}`}>{seg.value}</span>;
+  return <span className={`font-medium ${seg.tone === "primary" ? "text-ink" : "text-ink-2"}`}>{seg.value}</span>;
 }
 
 function Legend({ segs, className = "", testIds, cols3 = false }: { segs: Seg[]; className?: string; testIds: boolean; cols3?: boolean }) {

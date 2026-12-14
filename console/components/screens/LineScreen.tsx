@@ -1,7 +1,9 @@
 "use client";
 // Line (live / replay). Primary action: Replay event.
-// Desktop grid 2fr / 1fr: twin + waveforms | decision + budget (with the µs inset) + command summary, so the twin and
-// the budget are both in view at the decision. Phones (M10): banner -> budget with the inset -> twin -> waveforms.
+// v2 (design-direction.md, Layout v2 + rulings after taste tests 1-6): the annunciator band across the top (dark at
+// rest, the red alarm fill while a stop is commanded), the page title, the decision sequence as one ruled row, then
+// the line diagram full width as the hero; under it one unequal row: waveforms | decision to command (budget with the
+// µs inset), decision, command log. Phones: band -> diagram (vertical) -> budget -> sequence -> waveforms -> the rest.
 import { useCallback, useState } from "react";
 import { StopIcon } from "@/components/Glyphs";
 import { useConsole, useConsoleStore } from "../ConsoleProvider";
@@ -44,7 +46,7 @@ export function LineScreen() {
   const [stopArmed, setStopArmed] = useState(false);
   const onReplay = useCallback((id: string) => store.command("replay", [id]), [store]);
   const onDismiss = useCallback(() => store.dispatch({ type: "dismissBanner" }), [store]);
-  const stamp = stale ? <>Last known <span className="font-mono">{fmtClock(s.lastDataAt)}</span></> : undefined;
+  const stamp = stale ? <>Last known {fmtClock(s.lastDataAt)}</> : undefined;
 
   const settings = (s.hello?.settings ?? {}) as Record<string, unknown>;
   const threshold = typeof settings.trigger_ratio === "number" ? settings.trigger_ratio : 5;
@@ -52,12 +54,11 @@ export function LineScreen() {
 
   const subtitle =
     phase === "stale" ? (
-      <>Last known state · <span className="font-mono">{fmtClock(s.lastDataAt)}</span></>
+      <>Last known state · {fmtClock(s.lastDataAt)}</>
     ) : replaying ? (
       <>
         Replaying {title ? <span className="text-ink">{title.title}</span> : <span className="font-mono text-ink">{live!.corpus_id}</span>}
-        {title?.site && !title.siteInTitle && <> · site: {title.site}</>} · recorded, real timing
-        {title && <> · <span className="font-mono">{live!.corpus_id}</span></>}
+        {title?.site && !title.siteInTitle && <> · site: {title.site}</>} · recorded, real timing on the QNX target
       </>
     ) : phase === "live" ? (
       isDevFixture(s) ? "Source: dev fixture player · not the QNX target" : "Source: the QNX target, through statusd"
@@ -66,9 +67,9 @@ export function LineScreen() {
     );
 
   const header = (
-    <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+    <div className="flex flex-wrap items-center gap-x-4 gap-y-3 pt-5">
       <div className="min-w-0">
-        <h1 className="text-title font-medium text-ink">{line?.name ?? "Line"}</h1>
+        <h1 className="text-[26px] font-semibold leading-8 tracking-[-0.01em] text-ink md:text-[28px]">{line?.name ?? "Line"}</h1>
         <p data-testid="line-subtitle" className="text-body text-ink-2">{subtitle}</p>
       </div>
       <div className="ml-auto flex items-start gap-2">
@@ -139,40 +140,42 @@ export function LineScreen() {
   const histTl = !live ? storedTimeline(lastClosed) : null;
 
   return (
-    <div className="flex flex-col gap-4">
-      {header}
-      <DecisionBanner
-        live={live}
-        stations={s.hello?.stations.length ?? 0}
-        detecting={!!s.state?.detecting}
-        commanded={commandedCounts(s)}
-        assetsTotal={assets.length}
-        assetsSafe={safeNow}
-        lastClosed={lastClosedTitle}
-        dismissed={s.bannerDismissed}
-        onDismiss={onDismiss}
-        stale={stale}
-        lastDataAt={s.lastDataAt}
-        mode={mode}
-        aborted={s.replayAborted && phase === "live" ? { ...s.replayAborted, name: corpusTitle(s.replayAborted.corpus_id, s.corpus)?.short } : undefined}
-        eventName={title?.short}
-        holding={holding}
-        assetsFaulted={faultedAssets(s, config.procs).size}
-      />
-      <DecisionTimeline timeline={liveTl ?? histTl} history={!liveTl && !!histTl} stale={stale} />
-      <div className="grid grid-cols-1 gap-4 md:grid-cols-[2fr_1fr]">
-        <div className="contents md:flex md:min-w-0 md:flex-col md:gap-4">
-          <Panel
-            className="order-3 md:order-none"
-            aria-label="Line twin"
-            title={<>{first.name} <span className="text-ink-2">→</span> {last.name}</>}
-            stamp={stamp}
-            bodyClassName={bodyCls}
-            meta={<span className="text-body"><span className="font-mono">{line.stations.length}</span> stations · <span className="font-mono">{trains}</span> trains · <span className="font-mono">{last.km.toFixed(1)}</span> km</span>}
-          >
-            <LineTwin line={line} assets={assets} orientation={phone ? "vertical" : "horizontal"} stale={stale} faulted={faultedAssets(s, config.procs)} />
-          </Panel>
-          <Panel className="order-4 md:order-none" title="Station waveforms" stamp={stamp} bodyClassName={bodyCls} meta={<span>Z accel · 50 Hz</span>}>
+    <div className="flex flex-col">
+      <div className="order-1">
+        <DecisionBanner
+          live={live}
+          stations={s.hello?.stations.length ?? 0}
+          detecting={!!s.state?.detecting}
+          commanded={commandedCounts(s)}
+          assetsTotal={assets.length}
+          assetsSafe={safeNow}
+          lastClosed={lastClosedTitle}
+          dismissed={s.bannerDismissed}
+          onDismiss={onDismiss}
+          stale={stale}
+          lastDataAt={s.lastDataAt}
+          mode={mode}
+          aborted={s.replayAborted && phase === "live" ? { ...s.replayAborted, name: corpusTitle(s.replayAborted.corpus_id, s.corpus)?.short } : undefined}
+          eventName={title?.short}
+          holding={holding}
+          assetsFaulted={faultedAssets(s, config.procs).size}
+        />
+      </div>
+      <div className="order-2">{header}</div>
+      <div className="order-5 md:order-3">
+        <DecisionTimeline timeline={liveTl ?? histTl} history={!liveTl && !!histTl} stale={stale} />
+      </div>
+      <section
+        aria-label="Line twin"
+        className={`order-3 pb-6 pt-6 md:order-4 md:pt-7 ${bodyCls}`}
+      >
+        <h2 className="sr-only">{first.name} to {last.name}: {line.stations.length} stations, {trains} trains, {last.km.toFixed(1)} km</h2>
+        {stale && <p className="mb-2 text-body text-ink-2">{stamp}</p>}
+        <LineTwin line={line} assets={assets} orientation={phone ? "vertical" : "horizontal"} stale={stale} faulted={faultedAssets(s, config.procs)} />
+      </section>
+      <div className="order-6 grid grid-cols-1 gap-x-10 md:order-5 md:grid-cols-[minmax(0,1fr)_400px] xl:grid-cols-[minmax(0,1fr)_440px]">
+        <div className="contents md:flex md:min-w-0 md:flex-col">
+          <Panel className="order-2 md:order-none" title="Station waveforms" stamp={stamp} bodyClassName={bodyCls} meta={<span>vertical acceleration, 50 Hz</span>}>
             <Waveforms
               stations={s.hello?.stations ?? []}
               waves={store.waves}
@@ -183,20 +186,20 @@ export function LineScreen() {
             />
           </Panel>
         </div>
-        <div className="contents md:flex md:min-w-0 md:flex-col md:gap-4">
+        <div className="contents md:flex md:min-w-0 md:flex-col">
           <Panel
-            className="order-2 md:order-none"
-            title="Timing budget"
+            className="order-1 md:order-none"
+            title="Decision to command"
             stamp={stamp}
             bodyClassName={bodyCls}
             meta={!live && lastClosed && budget ? <span>last event</span> : undefined}
           >
             <BudgetBar budget={budget} animate stale={stale} source={budgetSource} />
           </Panel>
-          <Panel className="order-5 md:order-none" title="Decision" stamp={stamp} bodyClassName={bodyCls} meta={!live && shown ? <span>last event</span> : undefined}>
+          <Panel className="order-3 md:order-none" title="Decision" stamp={stamp} bodyClassName={bodyCls} meta={!live && shown ? <span>last event</span> : undefined}>
             <DecisionPanel live={shown} mode={s.hello?.mode} stations={s.hello?.stations ?? []} voteK={voteK} />
           </Panel>
-          <Panel className="order-6 md:order-none" title="Command log" stamp={stamp} bodyClassName={bodyCls} meta={!live && shown ? <span>last event</span> : undefined}>
+          <Panel className="order-4 md:order-none" title="Command log" stamp={stamp} bodyClassName={bodyCls} meta={!live && shown ? <span>last event</span> : undefined}>
             <CommandSummary assets={assets} live={shown} stale={stale} eventHref={lastEv ? `/events/${encodeURIComponent(lastEv)}` : !live && shown?.event_id ? `/events/${encodeURIComponent(shown.event_id)}` : live ? undefined : "/events"} />
           </Panel>
         </div>
@@ -215,15 +218,15 @@ function LineSkeleton() {
         </div>
         <Skel className="ml-auto h-8 w-32" />
       </div>
-      <Skel className="h-20 w-full rounded-panel" />
+      <Skel className="h-20 w-full " />
       <div className="grid grid-cols-1 gap-4 md:grid-cols-[2fr_1fr]">
         <div className="flex flex-col gap-4">
-          <Skel className="h-[300px] rounded-panel" />
-          <Skel className="h-[360px] rounded-panel" />
+          <Skel className="h-[300px] " />
+          <Skel className="h-[360px] " />
         </div>
         <div className="flex flex-col gap-4">
-          <Skel className="h-[330px] rounded-panel" />
-          <Skel className="h-[120px] rounded-panel" />
+          <Skel className="h-[330px] " />
+          <Skel className="h-[120px] " />
         </div>
       </div>
     </Loading>

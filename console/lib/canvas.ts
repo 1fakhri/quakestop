@@ -1,10 +1,16 @@
 // Canvas text helpers. A canvas `font` string cannot hold `var(...)`: the assignment is ignored and the canvas keeps
-// its default 10px sans-serif (UI review 3, M2). So the Geist Mono family is read from its CSS variable here.
+// its default 10px sans-serif (UI review 3, M2). So the families are read from their CSS variables here.
 
-/** "<px>px <Geist Mono family>, ui-monospace, monospace", resolved from --font-geist-mono on `el` (or an ancestor). */
+/** "<px>px <mono family>", resolved from --font-mono on `el` (or an ancestor): machine data only (v2). */
 export function canvasMono(el: Element, px: number): string {
-  const fam = getComputedStyle(el).getPropertyValue("--font-geist-mono").trim();
-  return `${px}px ${fam ? `${fam}, ` : ""}ui-monospace, monospace`;
+  const fam = getComputedStyle(el).getPropertyValue("--font-mono").trim();
+  return `${px}px ${fam || "ui-monospace, monospace"}`;
+}
+
+/** "<weight> <px>px <sans family>" (Barlow, tabular figures come from the font): labels and numbers on canvases (v2). */
+export function canvasSans(el: Element, px: number, weight = 500): string {
+  const fam = getComputedStyle(el).getPropertyValue("--font-sans").trim();
+  return `${weight} ${px}px ${fam || "Barlow, system-ui, sans-serif"}`;
 }
 
 /**

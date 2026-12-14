@@ -91,14 +91,15 @@ export function StatusStrip({ system, systemLabel, systemHref, consoleMode = "li
       data-testid="strip"
       data-conn={lost ? "lost" : target.status === "connected" ? "ok" : "pending"}
       data-mode={consoleMode}
-      className={`relative flex h-14 shrink-0 items-center gap-3 border-b px-4 transition-colors duration-200 md:gap-5 md:px-6 ${
+      className={`relative flex h-14 shrink-0 items-center gap-2 border-b px-3 sm:gap-3 sm:px-4 transition-colors duration-200 md:gap-5 md:px-6 ${
         lost ? "border-divider bg-raised" : "border-divider bg-page"
       }`}
     >
       {notLive && <div data-testid="mode-hatch" aria-hidden className="mode-hatch absolute inset-x-0 top-0 h-1" />}
       <Link href="/line" className="flex shrink-0 items-center gap-2 text-ink">
         <Mark />
-        <span className="text-[18px] font-semibold leading-none tracking-[-0.005em]">QuakeStop</span>
+        <span className="hidden text-[18px] font-semibold leading-none tracking-[-0.005em] sm:inline">QuakeStop</span>
+        <span className="sr-only sm:hidden">QuakeStop</span>
         <span className="sr-only">, Line</span>
       </Link>
       <ScreenNav />
@@ -121,17 +122,17 @@ export function StatusStrip({ system, systemLabel, systemHref, consoleMode = "li
           className="stale-hatch inline-flex h-6 shrink-0 items-center gap-1.5 px-1.5 text-body font-medium text-ink"
           title="The connected target is the dev fixture player (console/dev/fake-target.ts), replaying a recorded file. Decisions shown are not made by QNX."
         >
-          <FlaskIcon size={14} weight={iconWeight(14)} className="text-ink-2" aria-hidden />
-          <span className="sm:hidden">Fixture · not QNX</span>
-          <span className="hidden sm:inline">Dev fixture · not from QNX</span>
+          <FlaskIcon size={14} weight={iconWeight(14)} className="hidden text-ink-2 sm:block" aria-hidden />
+          <span className="2xl:hidden">Fixture · not QNX</span>
+          <span className="hidden 2xl:inline">Dev fixture · not from QNX</span>
         </span>
       )}
 
-      <div className="ml-auto flex min-w-0 items-center gap-5">
+      <div className="ml-auto flex min-w-0 items-center gap-5 md:ml-0">
         {eventClock && (
-          <span data-testid="event-clock" className="hidden items-baseline gap-1.5 whitespace-nowrap xl:flex" title={eventName ? `Event: ${eventName}` : undefined}>
+          <span data-testid="event-clock" className="hidden items-baseline gap-1.5 whitespace-nowrap 2xl:flex" title={eventName ? `Event: ${eventName}` : undefined}>
             <span className="sr-only">Event</span>
-            {eventName && <span className="max-w-[220px] truncate text-body text-ink-2">{eventName}</span>}
+            
             <span className="text-em font-semibold text-ink">{eventClock.text}</span>
             <span className="text-body text-ink-2">{eventClock.base === "trigger" ? "after first trigger" : "into the replay"}</span>
           </span>
@@ -147,7 +148,7 @@ export function StatusStrip({ system, systemLabel, systemHref, consoleMode = "li
 function ModeSegment({ mode }: { mode: ConsoleMode }) {
   const label = CONSOLE_MODES.find((m) => m.id === mode)?.label ?? mode;
   return (
-    <span data-testid="mode" data-mode={mode} className="ml-auto inline-flex shrink-0 items-center text-body lg:ml-0" aria-label={`Mode: ${mode}`} role="img">
+    <span data-testid="mode" data-mode={mode} className="ml-auto hidden shrink-0 items-center text-body md:inline-flex" aria-label={`Mode: ${mode}`} role="img">
       <span aria-hidden className={mode === "live" ? "text-ink-2" : "font-semibold text-ink"}>{label}</span>
     </span>
   );
@@ -158,7 +159,7 @@ function SystemPill({ kind, label, href }: { kind: StatusKind; label?: string; h
   // phones: the state word only ("Unknown", "Fault"); the full label stays in the accessible name
   const short = full.split(" · ")[0];
   // v2: a word (+ the state's glyph when abnormal), no pill; normal is quiet ink-2
-  const cls = `inline-flex min-w-0 items-center gap-1.5 text-body ${kind === "normal" ? "font-medium text-ink-2" : kind === "unknown" ? "stale-hatch px-1 font-semibold text-ink-2" : "font-semibold text-ink"}`;
+  const cls = `inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-body ${kind === "normal" ? "font-medium text-ink-2" : kind === "unknown" ? "stale-hatch px-1 font-semibold text-ink-2" : "font-semibold text-ink"}`;
   const body = (
     <>
       <StatusIcon kind={kind} size={14} />
@@ -215,11 +216,11 @@ function TargetBadge({ target, now, lost }: { target: TargetInfo; now: number; l
       {/* phones (M3): a dot plus "QNX" or "Lost" */}
       <span className="flex items-center gap-1.5 sm:hidden" aria-hidden>
         {lost && <WarningOctagonIcon size={14} className="text-serious" aria-hidden />}
-        <span className={lost ? "font-medium text-ink" : "text-ink-2"}>{word}</span>
+        <span className={lost ? "font-medium text-ink" : "sr-only"}>{word}</span>
       </span>
       <span className="hidden items-center gap-1.5 sm:flex" aria-hidden>
         <Icon size={16} weight={iconWeight(16)} className={lost ? "text-serious" : "text-ink-2"} />
-        <span className="text-ink-2" title={`statusd at ${target.addr}`}>QNX 8.0 target{target.status === "connected" ? " connected" : ""}</span>
+        <span className="text-ink-2" title={`statusd at ${target.addr}`}>QNX target</span>
         <span className="sr-only">{target.addr}</span>
       </span>
       {target.status === "connected" && (

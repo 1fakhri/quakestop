@@ -24,19 +24,19 @@ export function DecisionTimeline({ timeline, history = false, stale = false }: D
       aria-label="Decision timeline"
       data-testid="decision-timeline"
       data-history={history || undefined}
-      className={`flex min-h-[88px] flex-col gap-x-4 gap-y-2 rounded-panel border border-hairline bg-panel px-4 py-2.5 md:min-h-[52px] md:flex-row md:items-center md:px-5 ${stale ? "stale-hatch" : ""}`}
+      className={`flex flex-col gap-x-5 gap-y-2 border-b border-divider py-3 md:flex-row md:items-baseline ${stale ? "stale-hatch" : ""}`}
     >
       <p className="flex shrink-0 flex-wrap items-baseline gap-x-2">
-        <span className="label-micro">{history ? "Last event" : "Decision timeline"}</span>
-        <span className="text-[12px] leading-4 text-ink-3">s after the first trigger</span>
+        <span className="text-em font-semibold text-ink">{history ? "Last event" : "Sequence"}</span>
+        <span className="text-body text-ink-2">s after the first trigger</span>
         {origin && !origin.pending && (
-          <span className="text-[12px] leading-4 text-ink-3 md:hidden">
-            · origin <span className="font-mono text-ink-2">{origin.value}</span>
+          <span className="text-body text-ink-2 md:hidden">
+            · origin <span className="text-ink">{origin.value}</span>
           </span>
         )}
       </p>
       {timeline ? (
-        <ol className="grid min-w-0 flex-1 grid-cols-2 gap-x-4 gap-y-2 md:flex md:flex-wrap md:items-center md:gap-x-3 md:gap-y-1">
+        <ol className="grid min-w-0 flex-1 grid-cols-2 gap-x-4 gap-y-2 md:flex md:flex-wrap md:items-center md:gap-x-4 md:gap-y-1">
           {origin && <Step step={origin} first live={!history && !stale} className="hidden md:flex" />}
           {rest.map((s) => (
             <Step key={s.key} step={s} first={false} live={!history && !stale} />
@@ -61,16 +61,16 @@ function Step({ step, first, live, className = "" }: { step: TimelineStep; first
       data-partial={step.partial || undefined}
       className={`min-w-0 items-center gap-3 ${className || "flex"}`}
     >
-      {!first && <ArrowRightIcon size={14} weight={iconWeight(14)} className="hidden shrink-0 text-ink-3 md:block" aria-hidden />}
+      {!first && <ArrowRightIcon size={14} weight={iconWeight(14)} className="hidden shrink-0 text-ink-2 md:block" aria-hidden />}
       <span
-        className={`flex min-w-0 flex-col gap-0.5 md:flex-row md:items-baseline md:gap-1.5 ${step.pending ? "rounded-[4px] border border-dashed border-control-border px-1.5 py-0.5 md:py-0" : "qs-step-in"}`}
+        className={`flex min-w-0 flex-col gap-0.5 md:flex-row md:items-baseline md:gap-1.5 ${step.pending ? "border-b border-dashed border-control-border pb-0.5" : "qs-step-in"}`}
       >
         <span className="flex items-center gap-1.5">
-          {done && live && <StatusIcon kind="safe" size={14} />}
-          <span className={`whitespace-nowrap text-body ${ours ? "font-medium text-ink" : "text-ink-2"}`}>{step.label}</span>
+          {done && live && <StatusIcon kind="safe" size={14} className="!text-ink" />}
+          <span className="whitespace-nowrap text-body text-ink-2">{step.label}</span>
         </span>
         {/* re-keyed when it settles, so the final value fades in once */}
-        <span key={step.pending ? "p" : step.partial ? "c" : "v"} className={`font-mono text-em ${step.pending ? "text-ink-2" : "qs-step-in text-ink"}`}>
+        <span key={step.pending ? "p" : step.partial ? "c" : "v"} className={`text-em ${step.pending ? "text-ink-2" : `qs-step-in text-ink ${ours ? "font-semibold" : "font-medium"}`}`}>
           {/* "+501 µs after decision" may wrap between its two halves in a phone cell, never inside one */}
           {step.value.split(" after ").map((part, i) => (
             <span key={i}>

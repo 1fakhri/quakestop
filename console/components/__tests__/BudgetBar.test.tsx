@@ -17,7 +17,8 @@ describe("BudgetBar", () => {
       const legend = screen.getByTestId(`budget-label-${key}`);
       expect(within(legend).getByText(label)).toBeInTheDocument();
       const v = within(legend).getByText(value);
-      expect(v.className).toMatch(/font-mono/);
+      // v2 (design-direction.md, "Visual identity v2"): numbers are Barlow tabular figures, mono is for machine IDs only
+      expect(v.className).not.toMatch(/font-mono/);
       expect(screen.getByTestId(`budget-seg-${key}`)).toBeInTheDocument();
     }
   });

@@ -1,11 +1,10 @@
 "use client";
-// Isolated rAF layer: train chips move by transform from the simulation state (pos_km + speed),
-// dead-reckoned between 10 Hz state lines. React renders the chips' content; only transforms change per frame.
+// Isolated rAF layer: trains are glyphs on their own track (v2: a 3-car body with its ID inside, a nose toward the
+// direction of travel), moved by transform from the simulation state (pos_km + speed), dead-reckoned between 10 Hz
+// state lines. React renders the glyphs' content; only transforms change per frame. The lanes are the track centres.
 import { memo, useEffect, useRef } from "react";
-import { ArrowDownIcon, ArrowLeftIcon, ArrowRightIcon, ArrowUpIcon } from "@/components/Glyphs";
 import type { AssetView } from "@/lib/types";
 import { assetLabel, assetStatus } from "@/lib/status";
-import { StatusIcon, STATUS_BORDER, STATUS_TINT, iconWeight } from "./Status";
 
 export interface TrainGeometry {
   orientation: "horizontal" | "vertical";
@@ -27,7 +26,7 @@ export interface TrainLayerProps {
   compact?: boolean;
 }
 
-const CHIP = { w: 108, h: 40, cw: 72 };
+const CHIP = { w: 96, h: 24, cw: 20 };
 
 function reducedMotion(): boolean {
   return typeof window !== "undefined" && !!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
@@ -58,7 +57,7 @@ function TrainLayerImpl({ trains, geometry, stale = false, compact = false }: Tr
       const { trains: ts, geometry: g, stale: st, compact: c } = data.current;
       const now = performance.timeOrigin + performance.now();
       const span = Math.max(1, extent - 2 * g.inset);
-      const w = c ? CHIP.cw : CHIP.w;
+      const { w, h } = dims(g.orientation === "horizontal", c);
       let moving = false;
       for (const t of ts) {
         const chip = chips.current.get(t.id);
@@ -70,8 +69,8 @@ function TrainLayerImpl({ trains, geometry, stale = false, compact = false }: Tr
         const lane = (t.dir ?? 1) >= 0 ? g.laneFwd : g.laneBack;
         chip.style.transform =
           g.orientation === "horizontal"
-            ? `translate3d(${(along - w / 2).toFixed(1)}px, ${(lane - CHIP.h / 2).toFixed(1)}px, 0)`
-            : `translate3d(${(lane - w / 2).toFixed(1)}px, ${(along - CHIP.h / 2).toFixed(1)}px, 0)`;
+            ? `translate3d(${(along - w / 2).toFixed(1)}px, ${(lane - h / 2).toFixed(1)}px, 0)`
+            : `translate3d(${(lane - w / 2).toFixed(1)}px, ${(along - h / 2).toFixed(1)}px, 0)`;
         chip.style.visibility = "visible";
       }
       return moving;
@@ -108,15 +107,14 @@ function TrainLayerImpl({ trains, geometry, stale = false, compact = false }: Tr
         const live = assetStatus(t.state);
         const status = stale ? "unknown" : live;
         const fwd = (t.dir ?? 1) >= 0;
-        const Arrow = horiz ? (fwd ? ArrowRightIcon : ArrowLeftIcon) : fwd ? ArrowDownIcon : ArrowUpIcon;
         const label = assetLabel(t.state).split(" · ")[0];
-        const w = compact ? CHIP.cw : CHIP.w;
+        const speed = `${Math.round(t.speed_kmh ?? 0)} km/h`;
+        const { w, h } = dims(horiz, compact);
+        // which side of the track the words go: between the two tracks (the upper/left track's train below/right of it)
         const lane = fwd ? geometry.laneFwd : geometry.laneBack;
-        // stem from the chip's near edge to the track; the marker sits on the track at the train's position
-        const half = horiz ? CHIP.h / 2 : w / 2;
-        const before = lane < geometry.track; // chip above (horizontal) / left of (vertical) the track
-        const stem = Math.max(0, Math.abs(geometry.track - lane) - half);
-        const quiet = status === "normal";
+        const otherLane = fwd ? geometry.laneBack : geometry.laneFwd;
+        // horizontal: the words go between the two tracks; vertical (phones): outside, away from the other track
+        const towardOther = horiz ? otherLane > lane : otherLane < lane;
         return (
           <div
             key={t.id}
@@ -127,59 +125,79 @@ function TrainLayerImpl({ trains, geometry, stale = false, compact = false }: Tr
             data-testid={`train-${t.id}`}
             data-status={status}
             role="img"
-            aria-label={`Train ${t.id}, ${stale ? `last known ${label}` : assetLabel(t.state)}, ${Math.round(t.speed_kmh ?? 0)} km/h`}
-            className={`pointer-events-auto absolute left-0 top-0 flex flex-col justify-center rounded-control border bg-raised px-2 will-change-transform ${quiet ? "border-control-border" : STATUS_BORDER[status]} ${quiet || stale ? "" : STATUS_TINT[status]}`}
-            style={{ width: w, height: CHIP.h, visibility: "hidden" }}
+            aria-label={`Train ${t.id}, ${stale ? `last known ${label}` : assetLabel(t.state)}, ${speed}`}
+            className="pointer-events-auto absolute left-0 top-0 will-change-transform"
+            style={{ width: w, height: h, visibility: "hidden" }}
           >
-            <span
-              aria-hidden
-              className="absolute bg-ink-2"
-              style={
-                horiz
-                  ? { left: "50%", width: 1, height: stem, ...(before ? { top: "100%" } : { bottom: "100%" }) }
-                  : { top: "50%", height: 1, width: stem, ...(before ? { left: "100%" } : { right: "100%" }) }
-              }
-            />
-            <span
-              aria-hidden
-              className={`absolute h-2 w-2 rotate-45 border ${quiet || stale ? "border-ink-2 bg-panel" : `${STATUS_BORDER[status]} bg-raised`}`}
-              style={
-                horiz
-                  ? { left: "calc(50% - 4px)", ...(before ? { top: `calc(100% + ${stem - 4}px)` } : { bottom: `calc(100% + ${stem - 4}px)` }) }
-                  : { top: "calc(50% - 4px)", ...(before ? { left: `calc(100% + ${stem - 4}px)` } : { right: `calc(100% + ${stem - 4}px)` }) }
-              }
-            />
-            {quiet && compact ? (
-              <>
-                <div className="flex items-center gap-1 text-[12px] leading-[14px]">
-                  <span className="font-mono text-ink">{t.id}</span>
-                  <Arrow size={12} weight={iconWeight(12)} className="ml-auto shrink-0 text-ink-3" aria-hidden />
-                </div>
-                <span className="whitespace-nowrap font-mono text-body text-ink-2">{`${Math.round(t.speed_kmh ?? 0)} km/h`}</span>
-              </>
-            ) : quiet ? (
-              <div className="flex items-baseline gap-1.5 whitespace-nowrap">
-                <span className="font-mono text-body text-ink">{t.id}</span>
-                <span className="font-mono text-body text-ink-2">{`${Math.round(t.speed_kmh ?? 0)} km/h`}</span>
-                <Arrow size={12} weight={iconWeight(12)} className="ml-auto shrink-0 self-center text-ink-3" aria-hidden />
-              </div>
-            ) : (
-              <>
-                <div className={`flex items-center gap-1 text-[12px] leading-[14px] ${stale ? "text-ink-2" : "text-ink"}`}>
-                  <StatusIcon kind={status} size={12} />
-                  {compact ? <span className="font-mono">{t.id}</span> : <span className="truncate">{label}</span>}
-                  <Arrow size={12} weight={iconWeight(12)} className="ml-auto shrink-0 text-ink-3" aria-hidden />
-                </div>
-                <div className="flex items-baseline gap-1.5 whitespace-nowrap">
-                  {!compact && <span className="font-mono text-[12px] text-ink-2">{t.id}</span>}
-                  <span className="font-mono text-body text-ink">{`${Math.round(t.speed_kmh ?? 0)} km/h`}</span>
-                </div>
-              </>
+            <TrainBody id={t.id} status={status} fwd={fwd} horiz={horiz} />
+            {/* the stop bar on the track ahead of a commanded or stopped train (red = the alarm; ink = held safe) */}
+            {(status === "decision" || status === "safe") && (
+              <span
+                aria-hidden
+                className={`absolute ${status === "decision" ? "bg-[#ff5a52]" : "bg-ink"}`}
+                style={
+                  horiz
+                    ? { top: -6, height: h + 12, width: 4, ...(fwd ? { left: w + 6 } : { right: w + 6 }) }
+                    : { left: -6, width: w + 12, height: 4, ...(fwd ? { top: h + 6 } : { bottom: h + 6 }) }
+                }
+              />
             )}
+            <span
+              className={`absolute flex whitespace-nowrap text-[15px] leading-[18px] ${horiz ? "items-baseline gap-1.5" : "flex-col"}`}
+              style={
+                horiz
+                  ? { left: "50%", transform: "translateX(-50%)", ...(towardOther ? { top: h + 6 } : { bottom: h + 6 }) }
+                  : { top: 0, ...(towardOther ? { left: w + 8 } : { right: w + 8, alignItems: "flex-end" }) }
+              }
+            >
+              {status !== "normal" && <span className={`font-semibold ${status === "decision" ? "text-[#fbb315]" : "text-ink"}`}>{stale ? `Last known ${label.toLowerCase()}` : label}</span>}
+              <span className={status === "normal" ? "text-ink-2" : "text-ink"}>{speed}</span>
+            </span>
           </div>
         );
       })}
     </div>
+  );
+}
+
+/** The train glyph's box: a 3-car body along the track (horizontal 96 × 24; phones 22 × 60, compact 20 × 52). */
+function dims(horiz: boolean, compact: boolean) {
+  return horiz ? { w: CHIP.w, h: CHIP.h } : compact ? { w: 20, h: 52 } : { w: 22, h: 60 };
+}
+
+// body fill by state: running = train grey, pointed nose; commanded = amber; held safe = ink with a blunt nose;
+// no data = hatched outline (ISA-101: colour + shape + word, never colour alone)
+const BODY: Record<string, string> = {
+  normal: "bg-train",
+  decision: "bg-[#fbb315]",
+  safe: "bg-ink",
+  fault: "bg-transparent border-2 border-[#fbb315]",
+  degraded: "bg-transparent border-2 border-[#fbb315]",
+  detecting: "bg-train",
+  unknown: "stale-hatch border-2 border-ink-2",
+};
+
+function TrainBody({ id, status, fwd, horiz }: { id: string; status: string; fwd: boolean; horiz: boolean }) {
+  const blunt = status === "safe" || status === "unknown" || status === "fault";
+  const n = "10px";
+  const clip = blunt
+    ? undefined
+    : horiz
+      ? fwd
+        ? `polygon(0 0, calc(100% - ${n}) 0, 100% 50%, calc(100% - ${n}) 100%, 0 100%)`
+        : `polygon(${n} 0, 100% 0, 100% 100%, ${n} 100%, 0 50%)`
+      : fwd
+        ? `polygon(0 0, 100% 0, 100% calc(100% - ${n}), 50% 100%, 0 calc(100% - ${n}))`
+        : `polygon(50% 0, 100% ${n}, 100% 100%, 0 100%, 0 ${n})`;
+  const dark = status === "normal" || status === "decision" || status === "safe" || status === "detecting";
+  return (
+    <span aria-hidden className={`absolute inset-0 flex items-center justify-center ${BODY[status] ?? BODY.normal}`} style={{ clipPath: clip }}>
+      {/* car joints */}
+      {[1, 2].map((k) => (
+        <span key={k} className="absolute bg-page" style={horiz ? { left: `${(k * 100) / 3}%`, top: 0, bottom: 0, width: 2 } : { top: `${(k * 100) / 3}%`, left: 0, right: 0, height: 2 }} />
+      ))}
+      <span className={`relative px-0.5 text-[13px] font-bold leading-none ${dark ? "text-page" : "text-ink"}`}>{id}</span>
+    </span>
   );
 }
 

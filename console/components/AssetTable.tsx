@@ -5,7 +5,7 @@ import Link from "next/link";
 import type { AssetView, LiveEvent } from "@/lib/types";
 import { fmtRel, fmtUs, nsCmp } from "@/lib/format";
 import { KIND_LABEL, assetLabel, assetStatus } from "@/lib/status";
-import { StatusIcon, STATUS_TINT } from "./Status";
+import { StatusIcon } from "./Status";
 import { relS } from "./DecisionBanner";
 
 export interface AssetTableProps {
@@ -51,7 +51,7 @@ export function AssetTable({ assets, live, stationNames, stale = false }: AssetT
         <thead className="sticky top-0 z-[1] bg-panel">
           <tr className="text-left">
             {["Asset", "Station", "State", "Command", "Decision → command", "Safe at"].map((h, i) => (
-              <th key={h} scope="col" className={`label-micro h-7 border-b border-hairline px-2 font-medium ${i >= 3 ? "text-right" : ""} ${i === 0 ? "pl-0" : ""}`}>
+              <th key={h} scope="col" className={`label-micro h-8 border-b border-divider px-2 font-medium ${i >= 3 ? "text-right" : ""} ${i === 0 ? "pl-0" : ""}`}>
                 {h}
               </th>
             ))}
@@ -63,19 +63,19 @@ export function AssetTable({ assets, live, stationNames, stale = false }: AssetT
             return (
               <tr key={a.id} data-testid={`row-${a.id}`} className="h-7 border-b border-divider">
                 <td className="pl-0 pr-2">
-                  <span className="font-mono text-ink">{a.id}</span>
-                  <span className="ml-2 text-ink-3">{KIND_LABEL[a.kind]}</span>
+                  <span className="font-semibold text-ink">{a.id}</span>
+                  <span className="ml-2 text-ink-2">{KIND_LABEL[a.kind]}</span>
                 </td>
                 <td className="truncate px-2 text-ink-2">{a.station ? stationNames[a.station] ?? a.station : "Line"}</td>
                 <td className="px-2">
-                  <span className={`inline-flex h-5 items-center gap-1.5 rounded-full px-2 ${STATUS_TINT[st]} ${st === "normal" ? "text-ink-2" : "text-ink"}`}>
+                  <span className={`inline-flex items-center gap-1.5 ${st === "normal" ? "text-ink-2" : "font-semibold text-ink"}`}>
                     <StatusIcon kind={st} size={12} />
                     {assetLabel(a.state)}
                   </span>
                 </td>
-                <td className="px-2 text-right font-mono text-ink-2">{tCmd && live ? fmtRel(relS(live, tCmd)) : "–"}</td>
-                <td className={`px-2 text-right font-mono ${d2cUs !== undefined ? "text-ink" : "text-ink-2"}`}>{d2cUs !== undefined ? fmtUs(d2cUs) : "–"}</td>
-                <td className="pl-2 text-right font-mono text-ink-2">{tSafe && live ? fmtRel(relS(live, tSafe)) : "–"}</td>
+                <td className="px-2 text-right font-medium text-ink-2">{tCmd && live ? fmtRel(relS(live, tCmd)) : "–"}</td>
+                <td className={`px-2 text-right font-medium ${d2cUs !== undefined ? "text-ink" : "text-ink-2"}`}>{d2cUs !== undefined ? fmtUs(d2cUs) : "–"}</td>
+                <td className="pl-2 text-right font-medium text-ink-2">{tSafe && live ? fmtRel(relS(live, tSafe)) : "–"}</td>
               </tr>
             );
           })}
@@ -91,20 +91,20 @@ export function AssetTable({ assets, live, stationNames, stale = false }: AssetT
               <StatusIcon kind={st} size={16} />
               <div className="min-w-0 flex-1">
                 <div className="flex items-baseline gap-2">
-                  <span className="font-mono text-ink">{a.id}</span>
-                  <span className="truncate text-ink-3">{KIND_LABEL[a.kind]} · {a.station ? stationNames[a.station] ?? a.station : "Line"}</span>
+                  <span className="font-semibold text-ink">{a.id}</span>
+                  <span className="truncate text-ink-2">{KIND_LABEL[a.kind]} · {a.station ? stationNames[a.station] ?? a.station : "Line"}</span>
                 </div>
                 <div className="text-ink-2">{assetLabel(a.state)}</div>
               </div>
-              <div className="text-right font-mono text-body">
+              <div className="text-right font-medium text-body">
                 <div className="text-ink">{d2cUs !== undefined ? fmtUs(d2cUs) : "–"}</div>
-                <div className="text-ink-3">{tSafe && live ? `safe ${fmtRel(relS(live, tSafe), 1)}` : tCmd && live ? `cmd ${fmtRel(relS(live, tCmd), 1)}` : "no command"}</div>
+                <div className="text-ink-2">{tSafe && live ? `safe ${fmtRel(relS(live, tSafe), 1)}` : tCmd && live ? `cmd ${fmtRel(relS(live, tCmd), 1)}` : "no command"}</div>
               </div>
             </li>
           );
         })}
       </ul>
-      {!anyCmd && <p className="mt-2 text-body text-ink-3">No commands in this event. Commands are listed in the order QNX sent them.</p>}
+      {!anyCmd && <p className="mt-2 text-body text-ink-2">No commands in this event. Commands are listed in the order QNX sent them.</p>}
     </div>
   );
 }
@@ -126,14 +126,14 @@ export function CommandSummary({ assets, live, eventHref, stale = false }: { ass
       ) : (
         <>
           <span className="text-ink-2">
-            <span className="font-mono text-ink">{sent.length}</span> of <span className="font-mono text-ink">{assets.length}</span> assets commanded
-            {first && live && <> from <span className="font-mono text-ink">{fmtRel(relS(live, first))}</span></>}
+            <span className="font-medium text-ink">{sent.length}</span> of <span className="font-medium text-ink">{assets.length}</span> assets commanded
+            {first && live && <> from <span className="font-medium text-ink">{fmtRel(relS(live, first))}</span></>}
           </span>
           <span className="text-ink-2">
-            worst decision → command <span className="font-mono text-ink">{fmtUs(worst)}</span>
+            worst decision → command <span className="font-medium text-ink">{fmtUs(worst)}</span>
           </span>
           <span className="text-ink-2">
-            <span className="font-mono text-ink">{safe.length}</span>/<span className="font-mono text-ink">{sent.length}</span> {stale ? "safe at last data" : "confirmed safe"}
+            <span className="font-medium text-ink">{safe.length}</span>/<span className="font-medium text-ink">{sent.length}</span> {stale ? "safe at last data" : "confirmed safe"}
           </span>
         </>
       )}
