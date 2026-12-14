@@ -378,7 +378,8 @@ export function reduce(s: ConsoleState, a: Action): ConsoleState {
 
 // ---------------------------------------------------------------- waveforms
 
-export const WAVE_WINDOW_S = 20;
+// the visible strip window: short enough that an event fills the frame (UI review 5 #12, taste test 7: "every chart fills its frame with signal")
+export const WAVE_WINDOW_S = 8;
 const WAVE_CAP = 50 * 48; // 48 s at 50 Hz
 const RATIO_CAP = 10 * 48;
 

@@ -56,7 +56,9 @@ export function Shell({ children }: { children: ReactNode }) {
   }
   const sys = systemOf(s, config.procs);
   const ev = eventClock(s);
-  const evName = ev ? corpusTitle(s.live?.corpus_id, s.corpus)?.short ?? s.live?.corpus_id ?? s.live?.event_id : undefined;
+  // the replayed event's human title ("M7.1 Searles Valley"); never a machine ID in the top bar (without a title the bar
+  // reads "Replay · t+N.NN s")
+  const evName = ev ? corpusTitle(s.live?.corpus_id, s.corpus)?.short : undefined;
   return (
     <div className="flex min-h-[100dvh]">
       <div className="flex min-w-0 flex-1 flex-col">

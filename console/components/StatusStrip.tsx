@@ -1,10 +1,11 @@
 "use client";
 // The console's one top bar (v2, design-direction.md "Rulings after taste test 4", 3): the mark, the six screens as
-// text tabs (a screen switcher on phones), then the mode, system state, event clock and QNX target link.
-// The state never shows green on stale data (B1); a replay or drill gets a hatched top border (B2).
+// text tabs (a screen switcher on phones), then the mode with the replayed event and its clock, the system state and
+// the QNX target link. The state never shows green on stale data (B1). A replay or drill is marked by the word and,
+// at xl and up, "Replay · <event> · t+N.NN s" (ruling 6 after UI review 5: no hatch, grey hatch means "unknown").
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { FlaskIcon, PlugsConnectedIcon, PlugsIcon, WarningOctagonIcon } from "@/components/Glyphs";
+import { FlaskIcon, PlugsIcon, WarningOctagonIcon } from "@/components/Glyphs";
 import type { StatusKind } from "@/lib/types";
 import type { ConsoleMode } from "@/lib/derive";
 import { fmtClock, fmtUptime } from "@/lib/format";
@@ -84,18 +85,16 @@ export function StatusStrip({ system, systemLabel, systemHref, consoleMode = "li
       : target.status === "identity_failed"
         ? `Not monitoring: statusd identity check failed · ${retry}`
         : `Not monitoring: ${who} lost${since} · ${retry}`;
-  const notLive = consoleMode !== "live";
 
   return (
     <header
       data-testid="strip"
       data-conn={lost ? "lost" : target.status === "connected" ? "ok" : "pending"}
       data-mode={consoleMode}
-      className={`relative flex h-14 shrink-0 items-center gap-2 border-b px-3 sm:gap-3 sm:px-4 transition-colors duration-200 md:gap-5 md:px-6 ${
+      className={`relative flex h-[56px] shrink-0 items-center gap-2 border-b px-3 sm:gap-3 sm:px-4 transition-colors duration-200 md:gap-5 md:px-6 xl:gap-4 ${
         lost ? "border-divider bg-raised" : "border-divider bg-page"
       }`}
     >
-      {notLive && <div data-testid="mode-hatch" aria-hidden className="mode-hatch absolute inset-x-0 top-0 h-1" />}
       <Link href="/line" className="flex shrink-0 items-center gap-2 text-ink">
         <Mark />
         <span className="hidden text-[18px] font-semibold leading-none tracking-[-0.005em] sm:inline">QuakeStop</span>
@@ -103,7 +102,7 @@ export function StatusStrip({ system, systemLabel, systemHref, consoleMode = "li
         <span className="sr-only">, Line</span>
       </Link>
       <ScreenNav />
-      <ModeSegment mode={consoleMode} />
+      <ModeSegment mode={consoleMode} eventClock={eventClock} eventName={eventName} />
       <SystemPill kind={system} label={systemLabel} href={systemHref} />
 
       {lost ? (
@@ -128,15 +127,7 @@ export function StatusStrip({ system, systemLabel, systemHref, consoleMode = "li
         </span>
       )}
 
-      <div className="ml-auto flex min-w-0 items-center gap-5 md:ml-0">
-        {eventClock && (
-          <span data-testid="event-clock" className="hidden items-baseline gap-1.5 whitespace-nowrap 2xl:flex" title={eventName ? `Event: ${eventName}` : undefined}>
-            <span className="sr-only">Event</span>
-            
-            <span className="text-em font-semibold text-ink">{eventClock.text}</span>
-            <span className="text-body text-ink-2">{eventClock.base === "trigger" ? "after first trigger" : "into the replay"}</span>
-          </span>
-        )}
+      <div className="ml-auto flex shrink-0 items-center gap-5 md:ml-0">
         <TargetBadge target={target} now={now} lost={lost} />
       </div>
     </header>
@@ -144,29 +135,47 @@ export function StatusStrip({ system, systemLabel, systemHref, consoleMode = "li
 }
 
 /** Read-only mode indicator (B2), v2: the current mode as one word (no boxed segmented control, ruling 3 after taste
- * test 3); a replay or drill is also marked by the hatched top edge. */
-function ModeSegment({ mode }: { mode: ConsoleMode }) {
+ * test 3). While an event runs in a replay or drill, at xl and up: "Replay · M7.1 Searles Valley · t+3.78 s" (ruling 6
+ * after UI review 5); the event name gives way first when the bar is short. Live events keep their clock beside "Live". */
+function ModeSegment({ mode, eventClock, eventName }: { mode: ConsoleMode; eventClock?: { text: string; base: "trigger" | "replay" }; eventName?: string }) {
   const label = CONSOLE_MODES.find((m) => m.id === mode)?.label ?? mode;
   return (
-    <span data-testid="mode" data-mode={mode} className="ml-auto hidden shrink-0 items-center text-body md:inline-flex" aria-label={`Mode: ${mode}`} role="img">
-      <span aria-hidden className={mode === "live" ? "text-ink-2" : "font-semibold text-ink"}>{label}</span>
+    <span className="ml-auto hidden min-w-0 items-baseline gap-1.5 whitespace-nowrap text-body md:inline-flex">
+      <span data-testid="mode" data-mode={mode} role="img" aria-label={`Mode: ${mode}`} className="shrink-0">
+        <span aria-hidden className={mode === "live" ? "text-ink-2" : "font-semibold text-ink"}>{label}</span>
+      </span>
+      {eventClock && (
+        <span data-testid="event-clock" className="hidden min-w-0 items-baseline gap-1.5 xl:flex" title={eventName ? `Event: ${eventName}` : undefined}>
+          {eventName && (
+            <>
+              <span aria-hidden className="text-ink-2">·</span>
+              <span className="min-w-0 truncate text-ink">{eventName}</span>
+            </>
+          )}
+          <span aria-hidden className="text-ink-2">·</span>
+          <span className="sr-only">event clock</span>
+          <span className="shrink-0 font-semibold text-ink">{eventClock.text}</span>
+          {eventClock.base === "replay" && <span className="shrink-0 text-ink-2">into the replay</span>}
+        </span>
+      )}
     </span>
   );
 }
 
 function SystemPill({ kind, label, href }: { kind: StatusKind; label?: string; href?: string }) {
   const full = label ?? kind;
-  // phones: the state word only ("Unknown", "Fault"); the full label stays in the accessible name
-  const short = full.split(" · ")[0];
-  // v2: a word (+ the state's glyph when abnormal), no pill; normal is quiet ink-2
+  // phones: the state word only ("Safe", "Fault"); the full label stays in the accessible name. The word always
+  // shows; if space is short the glyph goes, never the word (ruling 10 after UI review 5)
+  const short = phoneWord(full);
+  // v2: a word (+ the state's glyph when abnormal), no pill; normal is quiet ink-2. The glyph is ink: red is the
+  // alarm only (the band, stop bars, the decision line; UI review 5 #19)
   const cls = `inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-body ${kind === "normal" ? "font-medium text-ink-2" : kind === "unknown" ? "stale-hatch px-1 font-semibold text-ink-2" : "font-semibold text-ink"}`;
   const body = (
     <>
-      <StatusIcon kind={kind} size={14} />
+      <StatusIcon kind={kind} size={14} className={kind === "decision" || kind === "safe" ? "!text-ink" : ""} />
       <span className="hidden truncate whitespace-nowrap sm:inline">{full}</span>
-      {/* phones: calm states (normal, safe) keep only their glyph visible; alarms keep their word */}
-      <span className={`whitespace-nowrap sm:hidden ${kind === "normal" || kind === "safe" ? "sr-only" : ""}`} aria-hidden={kind === "normal" || kind === "safe" ? undefined : true}>{short}</span>
-      <span className="sr-only sm:hidden">{full.slice(short.length)}</span>
+      <span className="whitespace-nowrap sm:hidden" aria-hidden>{short}</span>
+      <span className="sr-only sm:hidden">{full}</span>
     </>
   );
   return href ? (
@@ -178,6 +187,12 @@ function SystemPill({ kind, label, href }: { kind: StatusKind; label?: string; h
       {body}
     </span>
   );
+}
+
+/** The phone top bar's one word for the system state: "Safe state" -> "Safe", "Decision · stop" -> "Decision". */
+function phoneWord(full: string): string {
+  const first = full.split(" · ")[0];
+  return first === "Safe state" ? "Safe" : first;
 }
 
 /** "<1 ms" under half a millisecond (it would round to a misleading "0 ms"), whole ms, then seconds from 1 s */
@@ -209,31 +224,44 @@ export function lagTitle(offsetMs: number | undefined): string {
 }
 
 function TargetBadge({ target, now, lost }: { target: TargetInfo; now: number; lost: boolean }) {
-  const Icon = target.status === "connected" ? PlugsConnectedIcon : PlugsIcon;
   const word = lost ? "Lost" : target.status === "connected" ? "QNX" : "Connecting…";
   const lag = shownLag(target.lagMs, target.stateAt, now);
+  const connected = target.status === "connected";
+  // "QNX 8.0 target connected · lag 1 ms" (ruling 3 after taste test 5): the bar names the target, not its socket;
+  // host:port is in the hover title and the accessible name only
   return (
-    <div role="status" data-testid="target" className="flex items-center gap-3 whitespace-nowrap text-body" aria-label={`QNX target ${target.addr}: ${lost ? "lost" : target.status === "connected" ? `connected${lag !== undefined ? `, lag ${lag < 0.5 ? "under 1 ms" : lagText(lag)}` : ""}` : "connecting"}`}>
-      {/* phones (M3): a dot plus "QNX" or "Lost" */}
+    <div
+      role="status"
+      data-testid="target"
+      title={`statusd at ${target.addr}`}
+      className="flex items-baseline gap-1.5 whitespace-nowrap text-body"
+      aria-label={`QNX target ${target.addr}: ${lost ? "lost" : connected ? `connected${lag !== undefined ? `, lag ${lag < 0.5 ? "under 1 ms" : lagText(lag)}` : ""}` : "connecting"}`}
+    >
+      {/* phones (M3): "Lost" only when lost; connected is quiet */}
       <span className="flex items-center gap-1.5 sm:hidden" aria-hidden>
         {lost && <WarningOctagonIcon size={14} className="text-serious" aria-hidden />}
         <span className={lost ? "font-medium text-ink" : "sr-only"}>{word}</span>
       </span>
-      <span className="hidden items-center gap-1.5 sm:flex" aria-hidden>
-        <Icon size={16} weight={iconWeight(16)} className={lost ? "text-serious" : "text-ink-2"} />
-        <span className="text-ink-2" title={`statusd at ${target.addr}`}>QNX target</span>
+      <span className="hidden items-center gap-1.5 self-center sm:flex" aria-hidden>
+        {lost && <PlugsIcon size={16} weight={iconWeight(16)} className="text-serious" />}
+        <span className="text-ink-2">
+          QNX 8.0 target{connected ? <> <span className="text-ink">connected</span></> : null}
+        </span>
         <span className="sr-only">{target.addr}</span>
       </span>
-      {target.status === "connected" && (
+      {connected && (
         <>
           {lag !== undefined && (
-            <span data-testid="lag" title={lagTitle(target.clockOffsetMs)} className="hidden items-baseline gap-1.5 md:flex" aria-hidden>
-              <span className="text-ink-2">lag</span>
-              <span className="font-semibold text-ink">{lagText(lag)}</span>
-            </span>
+            <>
+              <span aria-hidden className="hidden text-ink-2 md:inline">·</span>
+              <span data-testid="lag" title={lagTitle(target.clockOffsetMs)} className="hidden items-baseline gap-1.5 md:flex" aria-hidden>
+                <span className="text-ink-2">lag</span>
+                <span className="font-semibold text-ink">{lagText(lag)}</span>
+              </span>
+            </>
           )}
           {target.connectedAt !== undefined && (
-            <span data-testid="uptime" className="hidden items-baseline gap-1.5 xl:flex" aria-hidden>
+            <span data-testid="uptime" className="hidden items-baseline gap-1.5 pl-3 2xl:flex" aria-hidden>
               <span className="text-ink-2">up</span>
               <span className="font-semibold text-ink">{fmtUptime(Math.max(0, now - target.connectedAt))}</span>
             </span>

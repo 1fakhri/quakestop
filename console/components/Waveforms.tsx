@@ -1,12 +1,15 @@
 "use client";
-// Station waveforms (v2): up to 3 stacked strips, one neutral trace each (colour only on the amber trigger and red decision marks), STA/LTA ratio trace
-// under each with the trigger threshold, trigger and decision markers. Canvas redraws only when data arrives.
-import { useEffect, useRef, useState } from "react";
+// Station waveforms (v2): up to 3 stacked strips, one neutral trace each (colour only on the amber trigger and red
+// decision marks), STA/LTA ratio trace under each with the trigger threshold. Canvas redraws only when data arrives.
+// UI review 5 (#12, #21; ruling 8; taste test 7): an 8 s window so the event fills the frame; the marker labels sit
+// in a gutter above the plot, never on the trace; the amplitude scale is in the strip's header; when the window no
+// longer holds the trigger, the header says "live · no trigger in view", not the old trigger time. Chart text ≥ 14 px.
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { HelloStation } from "@/lib/types";
 import { WAVE_WINDOW_S, ratioAt, sampleAt, type WaveBuffers, type WaveTrack } from "@/lib/ws";
 import { fmtRel, nsDiffS, nsToMs } from "@/lib/format";
 import { T } from "@/lib/tokens";
-import { canvasSans, placeMarkerLabel } from "@/lib/canvas";
+import { canvasSans } from "@/lib/canvas";
 
 export interface WaveformsProps {
   stations: HelloStation[];
@@ -19,14 +22,26 @@ export interface WaveformsProps {
   stale?: boolean;
 }
 
-const WAVE_H = 52;
+/** the label gutter above the plot (marker labels live here, off the data) */
+const GUTTER_H = 20;
+const WAVE_H = 56;
 const RATIO_H = 18;
 const GAP = 4;
+const LABEL_PX = 14;
+/** time ticks under the strips: every 2 s back from now */
+const TICK_STEP_S = 2;
+
+/** What a strip's canvas found in its window: the amplitude scale and whether the trigger is in view. */
+interface StripView {
+  scale?: string;
+  trigInView: boolean;
+}
 
 export function Waveforms({ stations, waves, triggers, decisionT, threshold, stale = false }: WaveformsProps) {
   const shown = stations.slice(0, 3);
   const [hasData, setHasData] = useState(() => waves.tracks.size > 0);
   const [ratios, setRatios] = useState<Record<string, number>>({});
+  const [views, setViews] = useState<Record<string, StripView>>({});
   useEffect(() => {
     const update = () => {
       setHasData(waves.tracks.size > 0);
@@ -37,8 +52,13 @@ export function Waveforms({ stations, waves, triggers, decisionT, threshold, sta
     update();
     return waves.onChange(update);
   }, [waves]);
+  const onView = useCallback((id: string, v: StripView) => {
+    setViews((cur) => (cur[id]?.scale === v.scale && cur[id]?.trigInView === v.trigInView ? cur : { ...cur, [id]: v }));
+  }, []);
 
   const firstTrig = triggers[0]?.t_trigger;
+  const ticks: number[] = [];
+  for (let t = WAVE_WINDOW_S; t > 0; t -= TICK_STEP_S) ticks.push(t);
 
   return (
     <div data-stale={stale || undefined}>
@@ -49,19 +69,25 @@ export function Waveforms({ stations, waves, triggers, decisionT, threshold, sta
           const color = stale ? T.inkOff : T.trace;
           const trig = triggers.find((t) => t.station === id || t.station === s.id);
           const r = ratios[id] ?? ratios[s.id];
+          const view = views[id];
+          // a trigger the window has scrolled past is not "triggered t+…" on a plot that no longer shows it
+          const outOfView = !!trig && !!view && !view.trigInView;
           return (
             <li key={id} data-testid={`wave-${id}`}>
               <div className="flex items-baseline gap-2" data-color={color}>
                 <span className="text-em font-semibold text-ink">{id}</span>
-                {trig ? (
-                  <span className="text-body text-ink-2">
+                {trig && !outOfView ? (
+                  <span data-testid={`strip-${id}-state`} className="text-body text-ink-2">
                     triggered <span className="font-medium text-ink">{fmtRel(nsDiffS(firstTrig, trig.t_trigger))}</span>
                   </span>
                 ) : (
-                  <span className="text-body text-ink-2">no trigger</span>
+                  <span data-testid={`strip-${id}-state`} className="text-body text-ink-2">{outOfView ? "live · no trigger in view" : "no trigger"}</span>
                 )}
-                <span className="ml-auto whitespace-nowrap text-body text-ink-2">
-                  STA/LTA <span className={r !== undefined && r >= threshold ? "font-semibold text-ink" : "text-ink"}>{r !== undefined ? r.toFixed(1) : "–"}</span>
+                <span className="ml-auto flex items-baseline gap-4 whitespace-nowrap text-body text-ink-2">
+                  {view?.scale && <span data-testid={`strip-${id}-scale`} title="Amplitude scale: the strip's full height">{view.scale}</span>}
+                  <span>
+                    STA/LTA <span className={r !== undefined && r >= threshold ? "font-semibold text-ink" : "text-ink"}>{r !== undefined ? r.toFixed(1) : "–"}</span>
+                  </span>
                 </span>
               </div>
               <Strip
@@ -72,26 +98,47 @@ export function Waveforms({ stations, waves, triggers, decisionT, threshold, sta
                 trigMs={trig ? nsToMs(trig.t_trigger) : undefined}
                 decisionMs={nsToMs(decisionT)}
                 threshold={threshold}
+                onView={onView}
               />
             </li>
           );
         })}
       </ol>
-      <div className="mt-1.5 flex justify-between text-micro text-ink-2" aria-hidden>
-        <span>−{WAVE_WINDOW_S} s</span>
-        <span>−15 s</span>
-        <span>−10 s</span>
-        <span>−5 s</span>
-        <span>now</span>
+      <div className="relative mt-1.5 h-5 text-[14px] leading-5 text-ink-2" aria-hidden>
+        {ticks.map((t) => (
+          <span key={t} className="absolute" style={{ left: `${((WAVE_WINDOW_S - t) / WAVE_WINDOW_S) * 100}%`, transform: t === WAVE_WINDOW_S ? undefined : "translateX(-50%)" }}>
+            −{t} s
+          </span>
+        ))}
+        <span className="absolute right-0">now</span>
       </div>
-      {!hasData && (
-        <p className="mt-2 text-body text-ink-2">No live feed. The target streams waveforms only while a replay runs.</p>
-      )}
+      {!hasData && <p className="mt-2 text-body text-ink-2">No live feed. The target streams waveforms only while a replay runs.</p>}
     </div>
   );
 }
 
-function Strip(props: { waves: WaveBuffers; stationKey: string; altKey: string; color: string; trigMs?: number; decisionMs?: number; threshold: number }) {
+/** Marker labels in the gutter: each beside its own line (the trigger to the left when the decision is to its right),
+ * clamped to the strip, then pushed apart if they would touch. */
+export function gutterLabels(marks: { x: number; tw: number; preferLeft: boolean }[], w: number): number[] {
+  const pos = marks.map((m) => {
+    let lx = m.preferLeft ? m.x - 6 - m.tw : m.x + 6;
+    if (lx + m.tw > w) lx = m.x - 6 - m.tw;
+    if (lx < 0) lx = m.x + 6;
+    return Math.max(0, Math.min(w - m.tw, lx));
+  });
+  if (pos.length === 2) {
+    const [a, b] = pos[0] <= pos[1] ? [0, 1] : [1, 0];
+    const overlap = pos[a] + marks[a].tw + 8 - pos[b];
+    if (overlap > 0) {
+      const left = Math.min(overlap, pos[a]);
+      pos[a] -= left;
+      pos[b] = Math.min(w - marks[b].tw, pos[b] + overlap - left);
+    }
+  }
+  return pos;
+}
+
+function Strip(props: { waves: WaveBuffers; stationKey: string; altKey: string; color: string; trigMs?: number; decisionMs?: number; threshold: number; onView: (id: string, v: StripView) => void }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const p = useRef(props);
   p.current = props;
@@ -103,10 +150,10 @@ function Strip(props: { waves: WaveBuffers; stationKey: string; altKey: string; 
     let raf = 0;
     const draw = () => {
       raf = 0;
-      const { waves, stationKey, altKey, color, trigMs, decisionMs, threshold } = p.current;
+      const { waves, stationKey, altKey, color, trigMs, decisionMs, threshold, onView } = p.current;
       const dpr = window.devicePixelRatio || 1;
       const w = c.clientWidth;
-      const h = WAVE_H + GAP + RATIO_H;
+      const h = GUTTER_H + WAVE_H + GAP + RATIO_H;
       if (c.width !== Math.round(w * dpr) || c.height !== Math.round(h * dpr)) {
         c.width = Math.round(w * dpr);
         c.height = Math.round(h * dpr);
@@ -115,18 +162,22 @@ function Strip(props: { waves: WaveBuffers; stationKey: string; altKey: string; 
       if (!ctx) return;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, w, h);
-      // frames
+      const y0 = GUTTER_H;
+      const mid = y0 + WAVE_H / 2;
       // v2: no frames and no grid; one baseline under each trace (the only rule, it carries the zero)
       ctx.strokeStyle = T.divider;
       ctx.lineWidth = 1;
       ctx.beginPath();
-      ctx.moveTo(0, WAVE_H / 2 + 0.5);
-      ctx.lineTo(w, WAVE_H / 2 + 0.5);
-      ctx.moveTo(0, WAVE_H + GAP + RATIO_H - 0.5);
-      ctx.lineTo(w, WAVE_H + GAP + RATIO_H - 0.5);
+      ctx.moveTo(0, mid + 0.5);
+      ctx.lineTo(w, mid + 0.5);
+      ctx.moveTo(0, h - 0.5);
+      ctx.lineTo(w, h - 0.5);
       ctx.stroke();
       const tr: WaveTrack | undefined = waves.tracks.get(stationKey) ?? waves.tracks.get(altKey);
-      if (!tr || tr.n === 0) return;
+      if (!tr || tr.n === 0) {
+        onView(stationKey, { scale: undefined, trigInView: trigMs !== undefined });
+        return;
+      }
       const endMs = tr.endMs;
       const startMs = endMs - WAVE_WINDOW_S * 1000;
       const xOf = (ms: number) => ((ms - startMs) / (WAVE_WINDOW_S * 1000)) * w;
@@ -145,8 +196,8 @@ function Strip(props: { waves: WaveBuffers; stationKey: string; altKey: string; 
       let col = -1, lo = 0, hi = 0, started = false;
       const flush = () => {
         if (col < 0) return;
-        const y1 = WAVE_H / 2 - (hi / scale) * (WAVE_H / 2 - 2);
-        const y2 = WAVE_H / 2 - (lo / scale) * (WAVE_H / 2 - 2);
+        const y1 = mid - (hi / scale) * (WAVE_H / 2 - 2);
+        const y2 = mid - (lo / scale) * (WAVE_H / 2 - 2);
         if (!started) {
           ctx.moveTo(col + 0.5, y1);
           started = true;
@@ -169,18 +220,8 @@ function Strip(props: { waves: WaveBuffers; stationKey: string; altKey: string; 
       }
       flush();
       ctx.stroke();
-      // amplitude scale (direct label): top-left, the oldest data, because the newest samples (and so the trigger and
-      // decision markers of a live replay) arrive at the right edge; drawn last, on an opaque chip, so no marker line
-      // or label ever runs over it (final captures, defect 3)
-      // 12/16 Geist Mono for every annotation on the strip (UI review 3, M2): resolved from the CSS variable, since a
-      // canvas font string cannot hold var(...)
-      ctx.font = canvasSans(c, 13);
-      const ampText = `±${scale.toFixed(scale < 1 ? 3 : 2)} m/s²`;
-      const ampW = ctx.measureText(ampText).width;
-      /** the chip's right edge, px */
-      const ampRight = ampW + 7;
-      // STA/LTA ratio, log-ish scale 0..max(2·threshold)
-      const top = WAVE_H + GAP;
+      // STA/LTA ratio, 0..max(2·threshold), with the threshold dashed
+      const top = y0 + WAVE_H + GAP;
       const rMax = Math.max(threshold * 2, 4);
       const yR = (r: number) => top + RATIO_H - (Math.min(r, rMax) / rMax) * (RATIO_H - 2) - 1;
       ctx.setLineDash([3, 3]);
@@ -202,58 +243,49 @@ function Strip(props: { waves: WaveBuffers; stationKey: string; altKey: string; 
         any = true;
       }
       ctx.stroke();
-      // markers: trigger (warning, label at the top), decision (critical, label at the foot), so two close markers'
-      // chips sit at different heights. Each chip goes beside its line, away from the other marker, and never over
-      // any marker line: when both sides of its own line are blocked (a line near the edge with the other marker
-      // close by: the live re-capture's CI.LRL), past the other line, with a leader back to its own (placeMarkerLabel).
-      // The lines are drawn after the chips, so a chip never hides a marker (UI review 3, M3).
+      // markers: the trigger (amber) and the decision (red) as lines through the plot; their labels in the gutter
+      // above it, beside their own line, so no label ever sits on the trace (UI review 5 #21)
+      const inView = (ms: number | undefined): ms is number => ms !== undefined && ms >= startMs && ms <= endMs;
       const marks = [
-        { ms: trigMs, c: T.warning, label: "trigger", top: true },
-        { ms: decisionMs, c: "#ff5a52", label: "stop decided", top: false },
+        { ms: trigMs, c: T.warning, label: "trigger" },
+        { ms: decisionMs, c: "#ff5a52", label: "stop decided" },
       ]
-        .filter((m): m is typeof m & { ms: number } => m.ms !== undefined && m.ms >= startMs && m.ms <= endMs)
+        .filter((m): m is typeof m & { ms: number } => inView(m.ms))
         .map((m) => ({ ...m, x: Math.round(xOf(m.ms)) + 0.5 }));
-      ctx.lineWidth = 1;
+      ctx.font = canvasSans(c, LABEL_PX);
+      ctx.textBaseline = "middle";
       ctx.textAlign = "left";
-      /** each chip's box, for its leader: left, right, vertical middle */
-      const leaders: { m: (typeof marks)[number]; l: number; r: number; y: number }[] = [];
-      for (const m of marks) {
-        ctx.textBaseline = m.top ? "top" : "bottom";
-        const tw = ctx.measureText(m.label).width;
-        const { lx, leader } = placeMarkerLabel(m.x, tw, w, marks.filter((o) => o !== m).map((o) => o.x));
-        // a top label that would run into the amplitude scale (top left) drops one line
-        const ly = m.top ? (lx - 2 < ampRight + 4 ? 19 : 2) : WAVE_H - 1;
-        const boxTop = m.top ? ly - 1 : ly - 16;
-        ctx.fillStyle = "rgba(15,17,19,0.9)";
-        ctx.fillRect(lx - 2, boxTop, tw + 4, 16);
-        ctx.fillStyle = T.ink2;
-        ctx.fillText(m.label, lx, m.top ? ly + 1 : ly - 2);
-        if (leader) leaders.push({ m, l: lx - 2, r: lx + tw + 2, y: Math.round(boxTop + 8) + 0.5 });
-      }
-      for (const m of marks) {
+      const sized = marks.map((m) => ({ ...m, tw: ctx.measureText(m.label).width }));
+      const lxs = gutterLabels(
+        sized.map((m) => ({ x: m.x, tw: m.tw, preferLeft: sized.some((o) => o !== m && o.x > m.x) })),
+        w,
+      );
+      for (const m of sized) {
         ctx.strokeStyle = m.c;
         ctx.lineWidth = 1.5;
         ctx.beginPath();
-        ctx.moveTo(m.x, 0);
+        ctx.moveTo(m.x, y0 - 6);
         ctx.lineTo(m.x, h);
         ctx.stroke();
       }
-      // a chip set apart from its line: a leader in the line's colour from the chip's near edge to the line
-      for (const { m, l, r, y } of leaders) {
-        ctx.strokeStyle = m.c;
-        ctx.lineWidth = 1.5;
-        ctx.beginPath();
-        ctx.moveTo(r < m.x ? r : l, y);
-        ctx.lineTo(m.x, y);
-        ctx.stroke();
-      }
-      ctx.lineWidth = 1;
-      ctx.fillStyle = T.panel;
-      ctx.fillRect(1, 1, ampW + 6, 16);
-      ctx.fillStyle = T.ink2;
-      ctx.textBaseline = "top";
-      ctx.textAlign = "left";
-      ctx.fillText(ampText, 4, 3);
+      sized.forEach((m, i) => {
+        const lx = lxs[i];
+        const ly = y0 / 2 - 1;
+        ctx.fillStyle = T.ink2;
+        ctx.fillText(m.label, lx, ly);
+        // a label pushed away from its line gets a leader in the line's colour along the gutter's foot
+        const near = Math.min(Math.abs(lx - m.x), Math.abs(lx + m.tw - m.x));
+        if (near > 8) {
+          const from = lx > m.x ? lx - 2 : lx + m.tw + 2;
+          ctx.strokeStyle = m.c;
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          ctx.moveTo(from, y0 - 6);
+          ctx.lineTo(m.x, y0 - 6);
+          ctx.stroke();
+        }
+      });
+      onView(stationKey, { scale: `±${scale.toFixed(scale < 1 ? 3 : 2)} m/s²`, trigInView: trigMs === undefined || inView(trigMs) });
     };
     const schedule = () => {
       if (!raf) raf = requestAnimationFrame(draw);
@@ -276,8 +308,8 @@ function Strip(props: { waves: WaveBuffers; stationKey: string; altKey: string; 
   return (
     <canvas
       ref={canvas}
-      className="mt-1 block w-full"
-      style={{ height: WAVE_H + GAP + RATIO_H }}
+      className="mt-0.5 block w-full"
+      style={{ height: GUTTER_H + WAVE_H + GAP + RATIO_H }}
       role="img"
       aria-label={`${props.stationKey} vertical acceleration, last ${WAVE_WINDOW_S} seconds, with STA/LTA ratio`}
     />

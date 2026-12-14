@@ -4,6 +4,9 @@
 // "holding safe state" state with the reset to run on the target (N6, N7). Target lost: "Not monitoring" on a hatch,
 // never a green or safe claim (B1). A replay or drill is prefixed (B2). An aborted replay is an inline notice (M11),
 // worded for who stopped it (N12).
+// UI review 5: the acting band has no × (an acting alarm clears with its state, ruling 9); its second line is one
+// sentence (commands reached, safe confirmed), the trigger/MMI caption sits by the big number; the holding band is
+// one line with the reset commands in a collapsed "How to reset" disclosure.
 // Layout (N3): the band grows with its content (min height, never a fixed height or a clip); every tinted state is a
 // grid `24px 1fr auto`: the icon in its own column aligned to the first line, never inline in the text.
 // Times: seconds after the first trigger, from lib/timeline (the same functions the timeline strip uses, N1).
@@ -11,7 +14,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { XIcon } from "@/components/Glyphs";
 import type { LiveEvent, StatusKind } from "@/lib/types";
 import type { ConsoleMode } from "@/lib/derive";
-import { fmtClock, fmtRel, nsCmp, nsDiffS } from "@/lib/format";
+import { fmtClock, fmtRel, fmtUs, nsCmp, nsDiffS } from "@/lib/format";
 import { decisionRel } from "@/lib/timeline";
 import { StatusIcon, iconWeight } from "./Status";
 import { Button } from "./ui";
@@ -106,14 +109,17 @@ export function DecisionBanner(props: DecisionBannerProps) {
     return () => cancelAnimationFrame(id);
   }, [key]);
 
+  // Esc closes the holding band, or acknowledges a live stop (its Acknowledge button). A replayed acting alarm has no
+  // close: it clears when its state clears (ruling 9 after UI review 5)
+  const escCloses = showHolding || (show && mode === "live");
   useEffect(() => {
-    if (!show && !showHolding) return;
+    if (!escCloses) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape" && !e.defaultPrevented) onDismiss();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [show, showHolding, onDismiss]);
+  }, [escCloses, onDismiss]);
 
   const prefix = MODE_PREFIX[mode];
   const safeBy = live ? lastSafeT(live) : undefined;
@@ -122,6 +128,12 @@ export function DecisionBanner(props: DecisionBannerProps) {
   let body: ReactNode;
   if (stale) body = <Lost lastDataAt={props.lastDataAt} />;
   else if (show && decision && live) {
+    const caption = (
+      <>
+        after the first trigger
+        {decision.est_mmi !== undefined && <> · est. <span className="whitespace-nowrap font-semibold">MMI {decision.est_mmi.toFixed(1)}</span></>}
+      </>
+    );
     body = (
       <Band
         role="alert"
@@ -129,7 +141,7 @@ export function DecisionBanner(props: DecisionBannerProps) {
         status={allSafe ? "safe" : "decision"}
         raised
         style={{ opacity: entered ? 1 : 0 }}
-        onClose={mode === "live" ? undefined : onDismiss}
+        iconClass="md:mt-[22px]"
         action={mode === "live" ? <Button onClick={onDismiss} title="Acknowledge (Esc)" className="!border-white/70 !text-white hover:!bg-black/15">Acknowledge</Button> : undefined}
       >
         {allSafe ? (
@@ -141,30 +153,22 @@ export function DecisionBanner(props: DecisionBannerProps) {
             </span>
           </p>
         ) : (
-          <p data-testid="banner-headline" className="flex flex-wrap items-baseline gap-x-5 text-white">
+          <p data-testid="banner-headline" className="flex flex-wrap items-baseline gap-x-5 gap-y-1 text-white">
             <span className="text-[20px] font-bold leading-7 tracking-[0.02em] md:text-[24px]">{prefix}{LEVEL_TEXT[decision.level as 1 | 2]}</span>
             <span className="sr-only"> · </span>
             <span className="whitespace-nowrap text-[40px] font-semibold leading-none tracking-[-0.01em] md:text-[56px]">{fmtRel(dRel, 2)}</span>
+            {/* the caption belongs to the big number (UI review 5 #20) */}
+            <span data-testid="banner-caption" className="basis-full text-body text-white sm:basis-auto md:text-em">{caption}</span>
           </p>
         )}
-        <p className={`mt-2 text-body md:text-em ${allSafe ? "text-ink" : "text-white"}`}>
+        <p data-testid="banner-sentence" className={`mt-2 text-body md:text-em ${allSafe ? "text-ink" : "text-white"}`}>
           {allSafe ? (
             <>
               {decision.level === 2 ? "Safe-stop" : "Slow-down"} commanded <span className="whitespace-nowrap font-semibold">{fmtRel(dRel, 2)}</span> after the first trigger
+              {decision.est_mmi !== undefined && <> · est. <span className="whitespace-nowrap font-semibold">MMI {decision.est_mmi.toFixed(1)}</span></>}
             </>
           ) : (
-            <>after the first trigger</>
-          )}
-          {decision.est_mmi !== undefined && <> · est. shaking <span className="whitespace-nowrap font-semibold">MMI {decision.est_mmi.toFixed(1)}</span></>}
-          {!allSafe && (
-            <>
-              {" · "}
-              {commanded.total === 0 ? (
-                "commands going out to every asset"
-              ) : (
-                <><span className="font-semibold">{commanded.safe}</span> of <span className="font-semibold">{commanded.total}</span> commanded assets confirmed safe</>
-              )}
-            </>
+            <CommandsSentence live={live} commanded={commanded} assetsTotal={props.assetsTotal} />
           )}
         </p>
       </Band>
@@ -181,18 +185,19 @@ export function DecisionBanner(props: DecisionBannerProps) {
 }
 
 /** One tinted band: grid `24px 1fr auto`, the icon in its own column aligned to the first line (N3). */
-function Band({ status, children, action, onClose, testId, role, raised = false, style }: {
+function Band({ status, children, action, onClose, testId, role, raised = false, style, iconClass = "", className = "" }: {
   status: StatusKind; children: ReactNode; action?: ReactNode; onClose?: () => void; testId?: string; role?: "alert" | "status"; raised?: boolean; style?: React.CSSProperties;
+  iconClass?: string; className?: string;
 }) {
   return (
     <div
       role={role}
       data-testid={testId}
       data-status={status}
-      className={`grid grid-cols-[24px_1fr_auto] items-start gap-x-3 px-4 py-4 transition-opacity duration-150 ease-out md:gap-x-4 md:px-6 md:py-5 ${status === "decision" ? "bg-alarm text-white" : "bg-raised"}`}
+      className={`grid grid-cols-[24px_1fr_auto] items-start gap-x-3 px-4 transition-opacity duration-150 ease-out md:gap-x-4 md:px-6 ${className || "py-4 md:py-5"} ${status === "decision" ? "bg-alarm text-white" : "bg-raised"}`}
       style={style}
     >
-      <span className="flex h-7 items-center md:mt-[25px]" aria-hidden>
+      <span className={`flex h-7 items-center ${iconClass}`} aria-hidden>
         <StatusIcon kind={status} size={22} className={status === "decision" ? "!text-white" : status === "safe" ? "!text-ink" : undefined} />
       </span>
       <div className="min-w-0 self-center">{children}</div>
@@ -204,7 +209,7 @@ function Band({ status, children, action, onClose, testId, role, raised = false,
             onClick={onClose}
             aria-label="Close banner (Esc)"
             title="Close (Esc)"
-            className={`grid h-9 w-9 shrink-0 place-items-center rounded-control ${status === "decision" ? "text-white hover:bg-black/15" : "text-ink-2 hover:bg-white/5 hover:text-ink"}`}
+            className={`-my-1 grid h-9 w-9 shrink-0 place-items-center rounded-control ${status === "decision" ? "text-white hover:bg-black/15" : "text-ink-2 hover:bg-white/5 hover:text-ink"}`}
           >
             <XIcon size={16} weight={iconWeight(16)} aria-hidden />
           </button>
@@ -214,28 +219,67 @@ function Band({ status, children, action, onClose, testId, role, raised = false,
   );
 }
 
-/** N6 + N7: the assets hold their safe state after the event; the reset is run on the target, never from here. */
+/** N6 + N7: the assets hold their safe state after the event; the reset is run on the target, never from here.
+ * Compact (ruling 9 after UI review 5): the headline, "5 of 5 assets · after the replay of <event>", and the reset
+ * commands in a collapsed "How to reset" disclosure. One line on desktop, three on a phone. */
 function Holding({ h, onDismiss }: { h: HoldingInfo; onDismiss: () => void }) {
-  const after = h.name ? `after ${h.replay ? "replay of " : ""}${h.name}` : `after the last ${h.replay ? "replay" : "event"}`;
+  const after = h.name ? `after ${h.replay ? "the replay of " : ""}${h.name}` : `after the last ${h.replay ? "replay" : "event"}`;
   return (
-    <Band role="status" testId="banner-holding" status="safe" onClose={onDismiss}>
-      <p className="text-[20px] font-bold leading-7 tracking-[0.02em] text-ink md:text-[24px]">HOLDING SAFE STATE</p>
-      <p className="mt-1 text-em text-ink">
-        {after} · <span className="font-semibold">{h.safe}</span> of <span className="font-semibold">{h.total}</span> assets · reset on the target
-      </p>
-      <div data-testid="reset-note" className="mt-3 flex flex-col gap-2 border-t border-divider pt-3">
-        <p className="text-body text-ink-2">Assets hold their safe state until a reset on the target (as root). Resets are not sent from this console.</p>
-        <div className="grid gap-2 sm:grid-cols-2">
-          <CodeLine code="qsctl reset" title="/data/quakestop/bin/qsctl reset" />
-          <CodeLine code="qsctl reset force" title="/data/quakestop/bin/qsctl reset force" />
+    <Band role="status" testId="banner-holding" status="safe" onClose={onDismiss} className="py-3">
+      <div className="flex flex-wrap items-baseline gap-x-4 gap-y-0.5">
+        <p className="text-[20px] font-bold leading-7 tracking-[0.02em] text-ink">HOLDING SAFE STATE</p>
+        <div className="min-w-0 text-body text-ink md:text-em">
+          <span className="font-semibold">{h.safe}</span> of <span className="font-semibold">{h.total}</span> assets · {after}
+          <span aria-hidden className="text-ink-2"> · </span>
+          <details className="group inline open:mt-2 open:block">
+            <summary className="inline cursor-pointer list-none whitespace-nowrap text-ink underline decoration-ink-2 underline-offset-4 hover:decoration-ink [&::-webkit-details-marker]:hidden">
+              How to reset<span aria-hidden className="ml-1 inline-block text-ink-2 transition-transform duration-150 group-open:rotate-90">›</span>
+            </summary>
+            <div data-testid="reset-note" className="mt-2 flex max-w-[880px] flex-col gap-2 border-t border-divider pt-3">
+              <p className="text-body text-ink-2">Assets hold their safe state until a reset on the target (as root). Resets are not sent from this console.</p>
+              <div className="grid gap-2 sm:grid-cols-2">
+                <CodeLine code="qsctl reset" title="/data/quakestop/bin/qsctl reset" />
+                <CodeLine code="qsctl reset force" title="/data/quakestop/bin/qsctl reset force" />
+              </div>
+              <p className="text-body text-ink-2">
+                <code className="font-mono text-ink" title="/data/quakestop/bin/qsctl reset force">qsctl reset force</code> skips the detector’s confirmation; it is refused unless the detector process is down.{" "}
+                <span className="text-ink-2">qsctl is in <code className="font-mono">/data/quakestop/bin/</code>.</span>
+              </p>
+            </div>
+          </details>
         </div>
-        <p className="text-body text-ink-2">
-          <code className="font-mono text-ink" title="/data/quakestop/bin/qsctl reset force">qsctl reset force</code> skips the detector’s confirmation; it is refused unless the detector process is down.{" "}
-          <span className="text-ink-2">qsctl is in <code className="font-mono">/data/quakestop/bin/</code>.</span>
-        </p>
       </div>
     </Band>
   );
+}
+
+/** The acting band's one sentence (ruling 6 after taste test 5): "Commands reached all 5 assets within 96 µs of the
+ * decision. 0 of 5 have confirmed their safe state." Every number from the event record. */
+function CommandsSentence({ live, commanded, assetsTotal }: { live: LiveEvent; commanded: { total: number; safe: number }; assetsTotal: number }) {
+  if (commanded.total === 0) return <>Commands going out to every asset.</>;
+  const worst = worstD2cUs(live);
+  const reached = commanded.total >= assetsTotal && assetsTotal > 0 ? <>all <span className="font-semibold">{commanded.total}</span> assets</> : <><span className="font-semibold">{commanded.total}</span> of <span className="font-semibold">{assetsTotal}</span> assets</>;
+  return (
+    <>
+      Commands reached {reached}
+      {worst !== undefined && <> within <span className="whitespace-nowrap font-semibold">{fmtUs(worst)}</span> of the decision</>}.{" "}
+      <span className="font-semibold">{commanded.safe}</span> of <span className="font-semibold">{commanded.total}</span> {commanded.safe === 1 ? "has confirmed its" : "have confirmed their"} safe state.
+    </>
+  );
+}
+
+/** Worst decision → command among the commands out (µs, measured on the target). */
+function worstD2cUs(live: LiveEvent): number | undefined {
+  const per = live.budget?.decide_to_cmd_us;
+  const vals: number[] = [];
+  for (const [id, c] of Object.entries(live.commands)) {
+    if (!c.t_cmd) continue;
+    const v = c.d2c_us ?? (per && typeof per === "object" ? per[id] : undefined);
+    if (typeof v === "number" && Number.isFinite(v)) vals.push(v);
+  }
+  if (vals.length) return Math.max(...vals);
+  const w = live.budget?.decide_to_cmd_us_worst ?? (typeof per === "number" ? per : undefined);
+  return typeof w === "number" && Number.isFinite(w) ? w : undefined;
 }
 
 function Lost({ lastDataAt }: { lastDataAt?: number }) {

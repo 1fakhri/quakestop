@@ -124,14 +124,18 @@ describe("N5 · the strip fills in from the first trigger", () => {
 });
 
 describe("N6/N7 · one state for 'assets holding a safe state after a replay'", () => {
-  it("after the replay ends: HOLDING SAFE STATE with the replay's name, the reset to run on the target and a close button", () => {
+  it("after the replay ends: HOLDING SAFE STATE with the replay's name, the reset to run on the target in a collapsed disclosure, and a close button", () => {
     line(base({ live: decided("ended"), assets: assets("stopped") }));
     const band = screen.getByTestId("banner-holding");
     expect(band).toHaveTextContent("HOLDING SAFE STATE");
-    expect(band).toHaveTextContent("after replay of M7.1 Searles Valley · 3 of 3 assets · reset on the target");
+    expect(band).toHaveTextContent("3 of 3 assets · after the replay of M7.1 Searles Valley");
+    // ruling 9 after UI review 5: the reset commands sit in a "How to reset" disclosure, collapsed by default
+    const how = within(band).getByText("How to reset").closest("details")!;
+    expect(how).not.toHaveAttribute("open");
     expect(band).toHaveAttribute("data-status", "safe");
     // N7: the reset copy, the commands as copyable code, the full path on hover
     const note = within(band).getByTestId("reset-note");
+    expect(how).toContainElement(note);
     expect(note).toHaveTextContent("qsctl reset force skips the detector’s confirmation; it is refused unless the detector process is down.");
     expect(within(note).getByRole("button", { name: "Copy qsctl reset" })).toBeInTheDocument();
     expect(within(note).getByRole("button", { name: "Copy qsctl reset force" })).toBeInTheDocument();
@@ -150,7 +154,7 @@ describe("N6/N7 · one state for 'assets holding a safe state after a replay'", 
       commands: [{ asset_id: "T1", t_cmd: at(1.8703), t_safe: at(24.1) }],
     };
     line(base({ live: null, events: [stored], assets: assets("stopped") }));
-    expect(screen.getByTestId("banner-holding")).toHaveTextContent("after replay of M7.1 Searles Valley");
+    expect(screen.getByTestId("banner-holding")).toHaveTextContent("after the replay of M7.1 Searles Valley");
     expect(screen.queryByText(/Idle · no live feed/)).toBeNull();
     expect(screen.getByTestId("command-summary")).not.toHaveTextContent("No event in this session");
     expect(screen.getByTestId("command-summary")).toHaveTextContent("1 of 3 assets commanded from t+1.87 s");

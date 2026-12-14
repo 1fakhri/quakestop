@@ -1,7 +1,8 @@
 "use client";
 // Line twin (v2): a rail schematic of one metro line. Two running tracks (one per direction, chevrons for the
-// direction of travel), an island platform per station between them, trains as glyphs on their track (TrainLayer),
-// and each station's assets (lift, escalator, platform doors) hanging from its platform as open-stroke glyphs.
+// direction of travel), an island platform per station filling the gap between them (touching both, a lighter
+// platform-edge line along each track side), trains as glyphs on their track (TrainLayer), and each station's assets
+// (lift, escalator, platform doors) as one compact row of open-stroke glyphs + state word under its label.
 // State is on the object, colour + shape + word (ISA-101): words only for abnormal or acting states (M7).
 // Stale data is shown hatched and neutral, never a safe claim (B1).
 import { DoorIcon, ElevatorIcon, EscalatorUpIcon, type Icon } from "@/components/Glyphs";
@@ -24,12 +25,14 @@ const STATION_KINDS: AssetKind[] = ["elevator", "escalator", "doors"];
 const KIND_ICON: Record<Exclude<AssetKind, "train">, Icon> = { elevator: ElevatorIcon, escalator: EscalatorUpIcon, doors: DoorIcon };
 const ROW_LABEL: Record<Exclude<AssetKind, "train">, string> = { elevator: "Elevators", escalator: "Escalators", doors: "Doors" };
 
-// horizontal geometry (px): station names, the two running tracks (64 px apart, island platforms between them),
-// station code + km under the lower track, then the station assets hanging from the platform
-const H = { gutter: 112, inset: 64, trackA: 66, trackB: 132, code: 150, assets: 186, row: 30 };
-// vertical geometry (px): words for the left train | left track | platform | right track | words | station info
-const V = { inset: 40, labelW: 72, gap: 40, minGap: 84, infoBelow: 8 };
+// horizontal geometry (px; ruling 1 after UI review 5): station names (19 px) above, the two running tracks (7 px,
+// a 64 px gap between them that the island platforms fill exactly), station code + km under the lower track, then
+// each station's assets as one row, then the legend
 const TRACK = 7;
+const GAP = 64;
+const H = { gutter: 116, inset: 72, name: 10, trackA: 100, trackB: 100 + TRACK + GAP, code: 206, assets: 244, legend: 298, height: 324 };
+// vertical geometry (px): words for the left train | left track | platform | right track | words | station info
+const V = { inset: 40, labelW: 72, gap: 40, minGap: 84, infoBelow: 8, track: 5 };
 
 export function LineTwin({ line, assets, orientation = "horizontal", stale = false, faulted }: LineTwinProps) {
   const stations = [...line.stations].sort((a, b) => a.km - b.km);
@@ -85,12 +88,13 @@ function Chevrons({ stations, lengthKm, inset, horiz, at, forward }: { stations:
 }
 
 function Horizontal({ stations, lengthKm, trains, byStation, stale }: ViewProps) {
-  const geometry: TrainGeometry = { orientation: "horizontal", lengthKm, inset: H.inset, laneFwd: H.trackA, laneBack: H.trackB, track: (H.trackA + H.trackB) / 2 };
-  const rows = Math.max(1, ...stations.map((s) => STATION_KINDS.filter((k) => byStation.get(s.id)?.[k]).length));
-  const height = H.assets + rows * H.row + 4;
+  const geometry: TrainGeometry = { orientation: "horizontal", lengthKm, inset: H.inset, laneFwd: H.trackA, laneBack: H.trackB, track: (H.trackA + H.trackB) / 2, trackW: TRACK };
   // name cells and platforms never wider than the closest station spacing allows
   const minGapFrac = stations.slice(1).reduce((m, s, i) => Math.min(m, (s.km - stations[i].km) / lengthKm), 1);
   const cell = (max: number) => `min(${max}px, calc((100% - ${2 * H.inset}px) * ${minGapFrac.toFixed(5)} - 12px))`;
+  const anyAssets = stations.some((s) => STATION_KINDS.some((k) => byStation.get(s.id)?.[k]));
+  const height = anyAssets ? H.height : H.height - (H.legend - H.assets);
+  const platTop = H.trackA + TRACK / 2;
   return (
     <div className="relative" style={{ height }} data-orientation="horizontal" data-stale={stale || undefined}>
       <div className="absolute left-0 top-0 h-full" style={{ width: H.gutter }} aria-hidden>
@@ -111,25 +115,25 @@ function Horizontal({ stations, lengthKm, trains, byStation, stale }: ViewProps)
           const present = STATION_KINDS.filter((k) => group[k]);
           return (
             <div key={s.id} data-testid={`station-${s.id}`} role="group" aria-label={present.length ? `${s.name} station` : `${s.name}: no assets`}>
-              {/* island platform: fills the gap between the two tracks */}
-              <div className="absolute -translate-x-1/2 bg-platform" style={{ left: x, width: cell(112), top: H.trackA + TRACK / 2 + 3, height: H.trackB - H.trackA - TRACK - 6 }} aria-hidden />
-              <div className="absolute top-[14px] flex -translate-x-1/2 justify-center text-center" style={{ left: x, width: cell(150) }}>
-                <span className="w-full truncate text-[17px] font-semibold leading-[22px] text-ink">{s.name}</span>
+              {/* island platform: fills the gap between the two tracks exactly, touching both; a 2 px platform-edge
+                  line along each track side is the rail-drawing finish (no outline box, no gradient) */}
+              <div className="absolute -translate-x-1/2 bg-platform" style={{ left: x, width: cell(112), top: platTop, height: GAP }} aria-hidden>
+                <span className="absolute inset-x-0 top-[3px] h-[2px] bg-platform-edge" />
+                <span className="absolute inset-x-0 bottom-[3px] h-[2px] bg-platform-edge" />
               </div>
-              <div className="absolute flex -translate-x-1/2 justify-center gap-1 whitespace-nowrap text-body text-ink-2" style={{ left: x, top: H.code }}>
+              <div className="absolute flex -translate-x-1/2 justify-center text-center" style={{ left: x, top: H.name, width: cell(170) }}>
+                <span className="w-full truncate text-[19px] font-semibold leading-[26px] text-ink">{s.name}</span>
+              </div>
+              <div className="absolute flex -translate-x-1/2 justify-center gap-1 whitespace-nowrap text-[16px] leading-[22px] text-ink-2" style={{ left: x, top: H.code }}>
                 <span className="font-semibold text-ink">{s.id}</span>
                 <span>· {s.km.toFixed(1)} km</span>
               </div>
               {present.length > 0 && (
-                <>
-                  <div className="absolute w-px bg-platform-edge" style={{ left: x, top: H.code + 22, height: H.assets - H.code - 22 + (present.length - 1) * H.row + 12 }} aria-hidden />
-                  {present.map((k, i) => (
-                    <div key={k} className="absolute flex items-center" style={{ left: `calc(${x} - 0.5px)`, top: H.assets + i * H.row }}>
-                      <span className="h-px w-3 bg-platform-edge" aria-hidden />
-                      <AssetGlyph asset={group[k]!} kind={k as Exclude<AssetKind, "train">} stale={stale} />
-                    </div>
+                <div className="absolute flex -translate-x-1/2 items-center gap-5" style={{ left: x, top: H.assets }}>
+                  {present.map((k) => (
+                    <AssetGlyph key={k} asset={group[k]!} kind={k as Exclude<AssetKind, "train">} stale={stale} />
                   ))}
-                </>
+                </div>
               )}
             </div>
           );
@@ -137,14 +141,36 @@ function Horizontal({ stations, lengthKm, trains, byStation, stale }: ViewProps)
 
         <TrainLayer trains={trains} geometry={geometry} stale={stale} />
       </div>
+      {anyAssets && <Legend top={H.legend} left={H.gutter} />}
     </div>
   );
 }
 
-function Toward({ y, name, x = 0, width, align = "left" }: { y: number; name: string; x?: number; width?: number; align?: "left" | "right" }) {
+/** The state vocabulary, stated once under the mimic (v2 tokens: "stated in the Line legend"); shape + word. */
+function Legend({ top, left }: { top: number; left: number }) {
+  const item = "flex items-center gap-2 whitespace-nowrap";
+  const body = (cls: string, blunt = false) => (
+    <span aria-hidden className={`inline-block h-3 w-7 ${cls}`} style={blunt ? undefined : { clipPath: "polygon(0 0, calc(100% - 5px) 0, 100% 50%, calc(100% - 5px) 100%, 0 100%)" }} />
+  );
   return (
-    <span data-testid="toward" className={`absolute -translate-y-1/2 text-body leading-[18px] text-ink-2 ${align === "right" ? "text-right" : ""}`} style={{ top: y, left: x, width }}>
-      to <span className="text-ink">{name}</span>
+    <ul aria-label="Legend" className="absolute right-0 flex flex-wrap items-center gap-x-7 gap-y-1 text-body text-ink-2" style={{ top, left: left + H.inset }}>
+      <li className={item}>{body("bg-train")}Running</li>
+      <li className={item}>{body("bg-[#fbb315]")}Acting on a command</li>
+      <li className={item}>
+        <span aria-hidden className="flex items-center gap-1">{body("bg-ink-2", true)}<span className="inline-block h-4 w-[3px] bg-ink" /></span>
+        Held in its safe state
+      </li>
+      <li className={item}><span aria-hidden className="inline-block h-4 w-[3px] bg-[#ff5a52]" />Stop commanded</li>
+      <li className={item}>{body("stale-hatch border border-ink-2", true)}No data</li>
+    </ul>
+  );
+}
+
+function Toward({ y, name, x = 0, width, align = "left", arrow }: { y: number; name: string; x?: number; width?: number; align?: "left" | "right"; arrow?: "up" | "down" }) {
+  // phones: "↓ Ridgeway" / "↑ Harbour", never wrapped (UI review 5 #33)
+  return (
+    <span data-testid="toward" className={`absolute -translate-y-1/2 whitespace-nowrap text-body leading-[18px] text-ink-2 ${align === "right" ? "text-right" : ""}`} style={{ top: y, left: x, width }}>
+      {arrow ? <span aria-hidden>{arrow === "up" ? "↑" : "↓"}</span> : "to"} <span className="text-ink">{name}</span>
     </span>
   );
 }
@@ -160,7 +186,7 @@ function Vertical({ stations, lengthKm, trains, byStation, stale }: ViewProps) {
   const height = 2 * V.inset + span + V.infoBelow;
   const xA = V.labelW + 10;
   const xB = xA + V.gap;
-  const geometry: TrainGeometry = { orientation: "vertical", lengthKm, inset: V.inset, laneFwd: xA, laneBack: xB, track: (xA + xB) / 2 };
+  const geometry: TrainGeometry = { orientation: "vertical", lengthKm, inset: V.inset, laneFwd: xA, laneBack: xB, track: (xA + xB) / 2, trackW: V.track };
   const infoLeft = xB + V.labelW + 10;
   // trains keep their real km, mapped onto the even schematic between their neighbouring stations
   const mapKm = (km: number) => {
@@ -174,15 +200,15 @@ function Vertical({ stations, lengthKm, trains, byStation, stale }: ViewProps) {
   return (
     <div className="relative" style={{ height }} data-orientation="vertical" data-stale={stale || undefined}>
       {[xA, xB].map((x) => (
-        <div key={x} className="absolute bg-track" style={{ left: x - 2.5, width: 5, top: 24, bottom: 0 }} aria-hidden />
+        <div key={x} className="absolute bg-track" style={{ left: x - V.track / 2, width: V.track, top: 24, bottom: 0 }} aria-hidden />
       ))}
       <div className="absolute inset-x-0 top-0" style={{ height: height - V.infoBelow }}>
         <Chevrons stations={even} lengthKm={lengthKm} inset={V.inset} horiz={false} at={xA} forward />
         <Chevrons stations={even} lengthKm={lengthKm} inset={V.inset} horiz={false} at={xB} forward={false} />
       </div>
       <div aria-hidden>
-        <Toward y={10} name={toward(stations.at(-1))} width={V.labelW} align="right" />
-        <Toward y={10} name={toward(stations[0])} x={xB + 12} width={V.labelW + 60} />
+        <Toward y={10} name={toward(stations.at(-1))} x={xA - V.labelW - 4} width={V.labelW} align="right" arrow="down" />
+        <Toward y={10} name={toward(stations[0])} x={xB - 4} width={V.labelW + 60} arrow="up" />
       </div>
       {even.map((s) => {
         const y = `calc(${V.inset}px + ${span}px * ${(s.km / lengthKm).toFixed(5)})`;
@@ -190,8 +216,12 @@ function Vertical({ stations, lengthKm, trains, byStation, stale }: ViewProps) {
         const real = stations.find((x) => x.id === s.id)!;
         return (
           <div key={s.id} data-testid={`station-${s.id}`} role="group" aria-label={STATION_KINDS.every((k) => !group[k]) ? `${s.name}: no assets` : `${s.name} station`}>
-            <div className="absolute -translate-y-1/2 bg-platform" style={{ left: xA + 5, width: V.gap - 10, top: y, height: 40 }} aria-hidden />
-            <div className="absolute right-0 -translate-y-[11px]" style={{ left: infoLeft, top: y }}>
+            {/* island platform: fills the gap between the tracks exactly, a platform-edge line along each track */}
+            <div className="absolute -translate-y-1/2 bg-platform" style={{ left: xA + V.track / 2, width: V.gap - V.track, top: y, height: 40 }} aria-hidden>
+              <span className="absolute inset-y-0 left-[3px] w-[2px] bg-platform-edge" />
+              <span className="absolute inset-y-0 right-[3px] w-[2px] bg-platform-edge" />
+            </div>
+            <div className="absolute right-0 -translate-y-[11px] pr-[2px]" style={{ left: infoLeft, top: y }}>
               <div className="flex flex-wrap items-baseline gap-x-2">
                 <span className="truncate text-[17px] font-semibold leading-[22px] text-ink">{s.name}</span>
                 <span className="whitespace-nowrap text-body text-ink-2"><span className="font-semibold text-ink">{s.id}</span> · {real.km.toFixed(1)} km</span>
@@ -216,26 +246,24 @@ function AssetGlyph({ asset, kind, stale = false, compact = false }: { asset: As
   // stale: the state word only, neutral; never a safe claim on last-known data
   const status = stale ? "unknown" : live;
   const label = stale ? assetLabel(asset.state).split(" · ")[0] : assetLabel(asset.state);
-  const floor = kind === "elevator" && asset.floor !== undefined ? <span data-testid={`floor-${asset.id}`} className="shrink-0 text-ink-2">floor {asset.floor}</span> : null;
-  // v2: an open-stroke glyph of the asset itself; the glyph takes the state colour (amber acting, ink held safe,
-  // amber fault), the word is always in ink, the ID in ink-2. Normal: the glyph and ID only, quiet.
+  const floor = kind === "elevator" && asset.floor !== undefined ? (
+    <span data-testid={`floor-${asset.id}`} className={`shrink-0 text-ink-2 ${compact ? "basis-full pl-[28px]" : ""}`}>floor {asset.floor}</span>
+  ) : null;
+  // v2: an open-stroke glyph of the asset itself; the glyph takes the state colour (amber acting or faulted, ink held
+  // safe), the word is always in ink. Normal: the glyph only, quiet. The asset's ID is in its accessible name only
+  // (ruling 1 after UI review 5: one compact row of glyph + state word per station).
   const glyphCls = status === "decision" || status === "fault" || status === "degraded" ? "text-[#fbb315]" : status === "safe" ? "text-ink" : "text-ink-2";
   return (
     <div
       data-testid={`asset-${asset.id}`}
       data-status={status}
       title={`${KIND_LABEL[kind]} ${asset.id} · ${label}${stale ? " (last known)" : ""}`}
-      className={`flex h-[26px] items-center gap-2 whitespace-nowrap pl-1.5 text-[15px] ${stale ? "stale-hatch" : ""}`}
+      className={`flex items-center gap-x-2 ${compact ? "min-h-[26px] flex-wrap text-[15px]" : "h-[28px] whitespace-nowrap text-[16px]"} ${stale ? "stale-hatch" : ""}`}
     >
-      <KindIcon size={18} weight={iconWeight(18)} className={`shrink-0 ${glyphCls}`} aria-label={KIND_LABEL[kind]} />
-      {status === "normal" ? (
-        <span className="sr-only">{label}</span>
-      ) : (
-        <span className="font-semibold text-ink">{label}</span>
-      )}
+      <KindIcon size={20} weight={iconWeight(20)} className={`shrink-0 ${glyphCls}`} aria-label={KIND_LABEL[kind]} />
+      {status === "normal" ? <span className="sr-only">{label}</span> : <span className="font-semibold text-ink">{label}</span>}
       {floor}
-      {/* phones: an acting asset's ID moves to its title, so the row fits beside the track */}
-      <span className={compact && status !== "normal" ? "sr-only" : "text-ink-2"}>{asset.id}</span>
+      <span className="sr-only">{asset.id}</span>
     </div>
   );
 }

@@ -23,14 +23,14 @@ describe("decision timeline strip", () => {
     expect(screen.getByTestId("decision-timeline")).toHaveTextContent("s after the first trigger");
     rerender(<DecisionTimeline timeline={decisionTimeline({ level: 2, budget, firstTriggerNs: at(0), decisionNs: at(2.96), commands: [{ t_safe: at(3) }, { t_safe: at(25) }] })} />);
     expect(screen.getByTestId("tl-safe")).toHaveTextContent("All 2 safet+25.00 s");
-    expect(screen.getByTestId("tl-safe").querySelectorAll("svg")).toHaveLength(2); // the arrow and the safe icon
+    expect(screen.getByTestId("tl-safe").querySelectorAll('svg[data-glyph="safe"]')).toHaveLength(1); // the safe mark
   });
 
   it("between events: the last event as history (no live colour); before any: what will fill in", () => {
     const tl = decisionTimeline({ level: 2, budget: { wave_s: 1, vote_s: 2, worst_us: 300 }, firstTriggerNs: at(0), commands: [{ t_safe: at(5) }] });
     const { rerender } = render(<DecisionTimeline timeline={tl} history />);
     expect(screen.getByTestId("decision-timeline")).toHaveTextContent("Last event");
-    expect(screen.getByTestId("tl-safe").querySelectorAll("svg")).toHaveLength(1); // the arrow only
+    expect(screen.getByTestId("tl-safe").querySelectorAll('svg[data-glyph="safe"]')).toHaveLength(0); // history: no live mark
     rerender(<DecisionTimeline timeline={null} />);
     expect(screen.getByTestId("decision-timeline")).toHaveTextContent("Fills in from the next first trigger");
   });

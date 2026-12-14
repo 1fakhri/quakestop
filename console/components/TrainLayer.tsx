@@ -16,6 +16,8 @@ export interface TrainGeometry {
   laneBack: number;
   /** the track's cross-axis coordinate (px): each chip's stem ends on it, at the train's position (M7) */
   track: number;
+  /** the running rail's drawn width (px); a horizontal label's knock-out is flush with its inner edge */
+  trackW?: number;
 }
 
 export interface TrainLayerProps {
@@ -26,7 +28,10 @@ export interface TrainLayerProps {
   compact?: boolean;
 }
 
-const CHIP = { w: 96, h: 24, cw: 20 };
+// ruling 1 after UI review 5: trains ≈ 128 × 32 on the desktop mimic
+const CHIP = { w: 128, h: 32, cw: 26 };
+/** label text: 16 px, its knock-out patch exactly the text height (ruling 5 after UI review 5) */
+const LABEL_H = 16;
 
 function reducedMotion(): boolean {
   return typeof window !== "undefined" && !!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
@@ -142,20 +147,28 @@ function TrainLayerImpl({ trains, geometry, stale = false, compact = false }: Tr
                 className={`absolute ${status === "decision" ? "bg-[#ff5a52]" : "bg-ink"}`}
                 style={
                   horiz
-                    ? { top: -6, height: h + 12, width: 4, ...(fwd ? { left: w + 6 } : { right: w + 6 }) }
+                    ? { top: -4, height: h + 8, width: 4, ...(fwd ? { left: w + 6 } : { right: w + 6 }) }
                     : { left: -6, width: w + 12, height: 4, ...(fwd ? { top: h + 6 } : { bottom: h + 6 }) }
                 }
               />
             )}
+            {/* horizontal: the words ride on the train's own track, behind it; the knock-out patch is exactly the
+                text height and sits flush with the track's inner edge, so it never reaches the island platform
+                between the tracks (ruling 5 after UI review 5). The state word is ink; amber lives on the body. */}
             <span
-              className={`absolute flex whitespace-nowrap text-[15px] leading-[18px] ${horiz ? "items-baseline gap-1.5 bg-page px-1.5" : "flex-col"}`}
+              className={`absolute flex whitespace-nowrap ${horiz ? "items-center gap-1.5 bg-page px-1.5 text-[16px]" : "flex-col text-[15px] leading-[18px]"}`}
               style={
                 horiz
-                  ? { top: "50%", transform: "translateY(-50%)", ...(leftOfBody ? { right: w + (fwd ? 8 : 20) } : { left: w + (fwd ? 20 : 8) }) }
+                  ? {
+                      height: LABEL_H,
+                      lineHeight: `${LABEL_H}px`,
+                      top: patchTop(h, lane, otherLane, geometry.trackW ?? 7),
+                      ...(leftOfBody ? { right: w + (fwd ? 8 : 20) } : { left: w + (fwd ? 20 : 8) }),
+                    }
                   : { top: 0, ...(towardOther ? { left: w + 8 } : { right: w + 8, alignItems: "flex-end" }) }
               }
             >
-              {status !== "normal" && <span className={`font-semibold ${status === "decision" ? "text-[#fbb315]" : "text-ink"}`}>{stale ? `Last known ${label.toLowerCase()}` : label}</span>}
+              {status !== "normal" && <span className="font-semibold text-ink">{stale ? `Last known ${label.toLowerCase()}` : label}</span>}
               <span className={status === "normal" ? "text-ink-2" : "text-ink"}>{speed}</span>
             </span>
           </div>
@@ -165,17 +178,24 @@ function TrainLayerImpl({ trains, geometry, stale = false, compact = false }: Tr
   );
 }
 
-/** The train glyph's box: a 3-car body along the track (horizontal 96 × 24; phones 22 × 60, compact 20 × 52). */
+/** The label patch's top in the chip's box: flush with the track's inner edge (toward the other track), extending
+ * outward, away from the platform. */
+function patchTop(h: number, lane: number, otherLane: number, trackW: number): number {
+  return otherLane > lane ? h / 2 + trackW / 2 - LABEL_H : h / 2 - trackW / 2;
+}
+
+/** The train glyph's box: a 3-car body along the track (horizontal 128 × 32; phones 22 × 60, compact 20 × 52). */
 function dims(horiz: boolean, compact: boolean) {
   return horiz ? { w: CHIP.w, h: CHIP.h } : compact ? { w: 20, h: 52 } : { w: 22, h: 60 };
 }
 
-// body fill by state: running = train grey, pointed nose; commanded = amber; held safe = ink with a blunt nose;
+// body fill by state: running = train grey, pointed nose; acting on a command = amber; held safe = ink-2 with a blunt
+// nose and the ink stop bar (ruling 7 after UI review 5: safe trains are quiet);
 // no data = hatched outline (ISA-101: colour + shape + word, never colour alone)
 const BODY: Record<string, string> = {
   normal: "bg-train",
   decision: "bg-[#fbb315]",
-  safe: "bg-ink",
+  safe: "bg-ink-2",
   fault: "bg-transparent border-2 border-[#fbb315]",
   degraded: "bg-transparent border-2 border-[#fbb315]",
   detecting: "bg-train",
@@ -184,7 +204,7 @@ const BODY: Record<string, string> = {
 
 function TrainBody({ id, status, fwd, horiz }: { id: string; status: string; fwd: boolean; horiz: boolean }) {
   const blunt = status === "safe" || status === "unknown" || status === "fault";
-  const n = "10px";
+  const n = horiz ? "13px" : "10px";
   const clip = blunt
     ? undefined
     : horiz
@@ -201,7 +221,7 @@ function TrainBody({ id, status, fwd, horiz }: { id: string; status: string; fwd
       {[1, 2].map((k) => (
         <span key={k} className="absolute bg-page" style={horiz ? { left: `${(k * 100) / 3}%`, top: 0, bottom: 0, width: 2 } : { top: `${(k * 100) / 3}%`, left: 0, right: 0, height: 2 }} />
       ))}
-      <span className={`relative px-0.5 text-[13px] font-bold leading-none ${dark ? "text-page" : "text-ink"}`}>{id}</span>
+      <span className={`relative px-0.5 font-bold leading-none ${horiz ? "text-[16px]" : "text-[13px]"} ${dark ? "text-page" : "text-ink"}`}>{id}</span>
     </span>
   );
 }

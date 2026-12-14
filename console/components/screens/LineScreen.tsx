@@ -1,11 +1,11 @@
 "use client";
 // Line (live / replay). Primary action: Replay event.
-// v2 (design-direction.md, Layout v2 + rulings after taste tests 1-6): the annunciator band across the top (dark at
-// rest, the red alarm fill while a stop is commanded), the page title, the decision sequence as one ruled row, then
-// the line diagram full width as the hero; under it one unequal row: waveforms | decision to command (budget with the
-// µs inset), decision, command log. Phones: band -> diagram (vertical) -> budget -> sequence -> waveforms -> the rest.
+// v2 (design-direction.md, Layout v2 + rulings after taste tests 1-6 and UI review 5): the annunciator band across
+// the top (dark at rest, the red alarm fill while a stop is commanded), one title row (title, source and the Replay
+// button on one line), then the line diagram full width as the screen; under it one unequal row: waveforms | the
+// right column (the decision sequence, decision to command as a sentence row, decision, command log).
+// Phones: band -> title row -> diagram (vertical) -> decision to command -> sequence -> waveforms -> the rest.
 import { useCallback, useState } from "react";
-import { StopIcon } from "@/components/Glyphs";
 import { useConsole, useConsoleStore } from "../ConsoleProvider";
 import { assetList, commandedCounts, corpusTitle, faultedAssets, isDevFixture, lineOf, modeOf, phaseOf } from "@/lib/derive";
 import { assetStatus, SAFE_STATES } from "@/lib/status";
@@ -25,7 +25,6 @@ import { EmptyTarget } from "../EmptyTarget";
 import { ReplayPicker } from "../ReplayPicker";
 import { Loading, Panel, Skel } from "../ui";
 import { ConfirmButton } from "../Confirm";
-import { iconWeight } from "../Status";
 
 export function LineScreen() {
   const s = useConsole();
@@ -66,13 +65,12 @@ export function LineScreen() {
       "Source: waiting for the target"
     );
 
+  // one line on desktop (ruling 1 after UI review 5); phones: title and the Replay button on the first line
   const header = (
-    <div className="flex flex-wrap items-center gap-x-4 gap-y-3 pt-5">
-      <div className="min-w-0">
-        <h1 className="text-[26px] font-semibold leading-8 tracking-[-0.01em] text-ink md:text-[28px]">{line?.name ?? "Line"}</h1>
-        <p data-testid="line-subtitle" className="text-body text-ink-2">{subtitle}</p>
-      </div>
-      <div className="ml-auto flex items-start gap-2">
+    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pt-[18px] md:flex-nowrap md:items-baseline md:pt-[22px]">
+      <h1 className="shrink-0 text-[26px] font-semibold leading-8 tracking-[-0.01em] text-ink md:text-[28px]">{line?.name ?? "Line"}</h1>
+      <p data-testid="line-subtitle" className="order-last min-w-0 basis-full text-body text-ink-2 md:order-none md:basis-auto md:truncate">{subtitle}</p>
+      <div className="ml-auto flex shrink-0 items-start gap-2 md:self-center">
         {replaying && phase === "live" && (
           <ConfirmButton
             testId="stop-replay"
@@ -82,12 +80,15 @@ export function LineScreen() {
             onArmedChange={setStopArmed}
             onConfirm={() => store.command("stop")}
           >
-            <StopIcon size={14} weight={iconWeight(14)} aria-hidden />
             Stop replay
           </ConfirmButton>
         )}
+        {/* while a replay runs, "Stop replay" beside the button says why it is disabled; the reason stays its description.
+            Phones: the disabled button steps aside so "Stop replay" stays on the title row */}
+        <div className={replaying && phase === "live" ? "hidden md:block" : "contents"}>
         <ReplayPicker corpus={s.corpus} loaded={s.corpusLoaded} error={s.corpusError} onRetry={() => store.retryHistory()} disabled={phase !== "live" || replaying} onReplay={onReplay}
-          reason={phase !== "live" ? "Needs a connected target" : replaying ? "A replay is running" : undefined} hideReason={stopArmed} />
+          reason={phase !== "live" ? "Needs a connected target" : replaying ? "A replay is running" : undefined} hideReason={stopArmed || (replaying && phase === "live")} />
+        </div>
       </div>
     </div>
   );
@@ -162,20 +163,14 @@ export function LineScreen() {
         />
       </div>
       <div className="order-2">{header}</div>
-      <div className="order-5 md:order-3">
-        <DecisionTimeline timeline={liveTl ?? histTl} history={!liveTl && !!histTl} stale={stale} />
-      </div>
-      <section
-        aria-label="Line twin"
-        className={`order-3 pb-6 pt-6 md:order-4 md:pt-7 ${bodyCls}`}
-      >
+      <section aria-label="Line twin" className={`order-3 pb-6 pt-5 md:pb-7 md:pt-6 ${bodyCls}`}>
         <h2 className="sr-only">{first.name} to {last.name}: {line.stations.length} stations, {trains} trains, {last.km.toFixed(1)} km</h2>
         {stale && <p className="mb-2 text-body text-ink-2">{stamp}</p>}
         <LineTwin line={line} assets={assets} orientation={phone ? "vertical" : "horizontal"} stale={stale} faulted={faultedAssets(s, config.procs)} />
       </section>
-      <div className="order-6 grid grid-cols-1 gap-x-10 md:order-5 md:grid-cols-[minmax(0,1fr)_400px] xl:grid-cols-[minmax(0,1fr)_440px]">
+      <div className="order-4 grid grid-cols-1 gap-x-10 md:grid-cols-[minmax(0,1fr)_400px] xl:grid-cols-[minmax(0,1fr)_440px]">
         <div className="contents md:flex md:min-w-0 md:flex-col">
-          <Panel className="order-2 md:order-none" title="Station waveforms" stamp={stamp} bodyClassName={bodyCls} meta={<span>vertical acceleration, 50 Hz</span>}>
+          <Panel className="order-3 md:order-none" title="Station waveforms" stamp={stamp} bodyClassName={bodyCls} meta={<span>vertical acceleration, 50 Hz</span>}>
             <Waveforms
               stations={s.hello?.stations ?? []}
               waves={store.waves}
@@ -187,6 +182,10 @@ export function LineScreen() {
           </Panel>
         </div>
         <div className="contents md:flex md:min-w-0 md:flex-col">
+          {/* ruling 2 after UI review 5: the sequence left the top of Line for the right column */}
+          <div className="order-2 md:order-none">
+            <DecisionTimeline timeline={liveTl ?? histTl} history={!liveTl && !!histTl} stale={stale} />
+          </div>
           <Panel
             className="order-1 md:order-none"
             title="Decision to command"
@@ -196,10 +195,10 @@ export function LineScreen() {
           >
             <BudgetBar budget={budget} animate stale={stale} source={budgetSource} />
           </Panel>
-          <Panel className="order-3 md:order-none" title="Decision" stamp={stamp} bodyClassName={bodyCls} meta={!live && shown ? <span>last event</span> : undefined}>
+          <Panel className="order-4 md:order-none" title="Decision" stamp={stamp} bodyClassName={bodyCls} meta={!live && shown ? <span>last event</span> : undefined}>
             <DecisionPanel live={shown} mode={s.hello?.mode} stations={s.hello?.stations ?? []} voteK={voteK} />
           </Panel>
-          <Panel className="order-4 md:order-none" title="Command log" stamp={stamp} bodyClassName={bodyCls} meta={!live && shown ? <span>last event</span> : undefined}>
+          <Panel className="order-5 md:order-none" title="Command log" stamp={stamp} bodyClassName={bodyCls} meta={!live && shown ? <span>last event</span> : undefined}>
             <CommandSummary assets={assets} live={shown} stale={stale} eventHref={lastEv ? `/events/${encodeURIComponent(lastEv)}` : !live && shown?.event_id ? `/events/${encodeURIComponent(shown.event_id)}` : live ? undefined : "/events"} />
           </Panel>
         </div>

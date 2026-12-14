@@ -74,8 +74,8 @@ export const PlayIcon = glyph("play", P("M5 3 V13 L13 8 Z"));
 export const PlugsConnectedIcon = glyph("linked", P("M1.5 8 H14.5 M6 5 V11 M10 5 V11"));
 export const PlugsIcon = glyph("unlinked", P("M1.5 8 H5 M11 8 H14.5 M5 5 V11 M11 5 V11"));
 export const QuestionIcon = glyph("unknown", P("M5.75 5.75 A2.4 2.4 0 1 1 8 8.4 V10 M8 12.5 V12.6"));
-/** confirmed safe: a check in a square (the asset reports its safe state) */
-export const ShieldCheckIcon = glyph("safe", P("M2 2 H14 V14 H2 Z M4.75 8.25 L7 10.5 L11.25 5.5"));
+/** confirmed safe: the product's stroke check, never boxed (a boxed check reads as a form control; UI review 5 #10) */
+export const ShieldCheckIcon = glyph("safe", P("M2 8.75 L6 12.75 L14 3.5"));
 export const ShieldIcon = glyph("held", P("M2 2 H14 V14 H2 Z"));
 export const ShieldWarningIcon = glyph("degraded", P("M2 2 H14 V14 H2 Z M8 4.75 V9 M8 11.25 V11.35"));
 /** stop: the rail buffer stop (⊣) */
