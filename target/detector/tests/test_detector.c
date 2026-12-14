@@ -298,6 +298,11 @@ static void settings_validate_and_parse(void)
     c2.s = s; CHECK(qs_det_conf_parse("assets=a/b\n", &c2, msg, sizeof msg) == -1);   /* no '/' in names */
     c2.s = s; CHECK(qs_det_conf_parse("stations=CI.LRL;rm -rf\n", &c2, msg, sizeof msg) == -1);
     c2.s = s; CHECK(qs_det_conf_parse("vote_k=2.5\n", &c2, msg, sizeof msg) == -1);
+    /* the revision statusd stamps is read at start-up, so decisions after a restart carry it */
+    c2.s = s; c2.s.rev = 0;
+    CHECK(qs_det_conf_parse("# settings_rev=5\nmmi_stop=4.5\n", &c2, msg, sizeof msg) == 0 && c2.s.rev == 5 && c2.s.mmi_stop == 4.5f);
+    c2.s = s; c2.s.rev = 3;
+    CHECK(qs_det_conf_parse("# settings_rev=x\n# other comment\n", &c2, msg, sizeof msg) == 0 && c2.s.rev == 3);
 }
 
 static void apply_settings_keeps_old_on_error(void)

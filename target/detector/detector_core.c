@@ -135,6 +135,12 @@ int qs_det_conf_parse(const char *text, qs_det_conf_t *out, char *err, size_t er
         p += n;
         if (*p == '\n') p++;
         char *l = trim(line);
+        if (!strncmp(l, "# settings_rev=", 15)) {   /* statusd stamps the revision it wrote (cmd.c) */
+            char *end;
+            unsigned long v = strtoul(l + 15, &end, 10);
+            if (end != l + 15 && !*end && v <= 0xFFFFFFFFul) out->s.rev = (uint32_t)v;
+            continue;
+        }
         if (!*l || *l == '#') continue;
         char *eq = strchr(l, '=');
         if (!eq) { snprintf(err, errlen, "line %d: expected key=value", lineno); return -1; }
