@@ -6,7 +6,7 @@ QuakeStop reads the seismometers near a metro line, decides from the first secon
 
 - **Target:** QNX 8.0 for x86_64 in QEMU/KVM, an image built with the SDP's `mkqnximage` (`scripts/make-image.sh`). **Toolchain:** QNX SDP 8.0 (`qcc`).
 - **Data:** real recordings from public seismic networks (SCEDC, NCEDC, GEOFON), replayed at their true timing.
-- **Demo video:** [[NEEDS REAL: YouTube link to the public demo video (under 3 min) | user]]
+- **Demo video:** https://youtu.be/wVoZQoKbFXs
 
 ![The Line screen live on QNX 8.0: 2.96 s after the first trigger the stop is decided and both trains brake from 77 km/h; the elevator, escalator and platform doors follow.](docs/img/line-midstop-1440.png)
 
@@ -45,7 +45,7 @@ Run the commands below from `app/` in Git Bash, except where it says WSL. `<app>
 
 ## QNX evidence
 - **On-target logs and results:** `evidence/smoke/` has the smoke log from our QNX 8.0 image (196 checks passed, 0 failed, 0 known) and `uname -a`. The 73-event validation run is `evidence/validation/run-mxk9dw4f-b7323c.json`. Drill results: `evidence/drills/dr-1797097850411-all.json` (the "all four" drill: same stop decision as the clean run, 0.05 ms apart, decide-to-command median 111 µs and worst 168 µs, 5/5 assets safe, the killed T2 resumed its stop 166 ms after the kill).
-- **In the video:** the QNX terminal at 0:42 (`uname -a`, `pidin` with the priorities, the `/dev/qs/station` devices), the non-root FIFO 63 spinner case at 0:55, and the drill with a restarted process at 1:07.
+- **In the video:** `uname -a` on the QNX 8.0 target at 0:49, the same replay timed on one stop clock at 0:56 (normal load, four non-root FIFO 63 spinners, and the detector moved down to priority 60), and the drill at 1:10 (four faults injected mid-quake, the faulted run braking at the same moment as the clean one).
 - **In the code:** the section below maps each QNX mechanism to its file and function.
 
 ## Where QNX is used
