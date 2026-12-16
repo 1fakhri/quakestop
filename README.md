@@ -7,6 +7,7 @@ QuakeStop reads the seismometers near a metro line, decides from the first secon
 - **Target:** QNX 8.0 for x86_64 in QEMU/KVM, an image built with the SDP's `mkqnximage` (`scripts/make-image.sh`). **Toolchain:** QNX SDP 8.0 (`qcc`).
 - **Data:** real recordings from public seismic networks (SCEDC, NCEDC, GEOFON), replayed at their true timing.
 - **Demo video:** https://youtu.be/f1Fpb7KqzO8
+- **Devpost:** https://devpost.com/software/quakestop
 
 ![The Line screen live on QNX 8.0: 2.96 s after the first trigger the stop is decided and both trains brake from 77 km/h; the elevator, escalator and platform doors follow.](docs/img/line-midstop-1440.png)
 
